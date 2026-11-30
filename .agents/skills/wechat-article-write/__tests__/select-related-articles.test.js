@@ -108,6 +108,120 @@ describe("select-related-articles", () => {
     expect(md).toContain("claude-loops-control-rights");
   });
 
+  test("provides the latest five editorial excerpts independently of related matches", () => {
+    const fx = makeFixture();
+    cleanup.push(fx.root);
+    const slug = "2026-11-30-current";
+    const postDir = join(fx.postsRoot, slug);
+    mkdirSync(postDir, { recursive: true });
+    writeFileSync(join(postDir, "materials.md"), "Unmatchedword");
+    for (let i = 1; i <= 7; i++) {
+      writeArticle(fx.articlesRoot, "article-" + i, {
+        title: "标题 " + i, date: "2026-11-0" + i, description: "摘要 " + i,
+      }, [
+        "开篇 " + i, "", "![图片](https://example.com/cover.png)", "",
+        "## 正文标题", "", "中段", "", "~~~md", "## 代码内标题", "~~~", "",
+        "## 收束", "", "结尾 " + i, "", "## 参考资料", "", "- [参考](https://example.com/ref)",
+      ].join("\n"));
+    }
+    const r = runSelect(slug, fx, ["--limit", "1"]);
+    expect(r.status, r.stderr).toBe(0);
+    const data = JSON.parse(readFileSync(join(postDir, "blog-memory.json"), "utf8"));
+    expect(data.candidates).toEqual([]);
+    expect(data.recent_articles.map((item) => item.slug)).toEqual([
+      "article-7", "article-6", "article-5", "article-4", "article-3",
+    ]);
+    expect(data.recent_articles[0]).toMatchObject({
+      title: "标题 7", summary: "摘要 7", opening: "开篇 7",
+      headings: ["正文标题", "收束"], ending: "结尾 7",
+    });
+    const md = readFileSync(join(postDir, "blog-memory.md"), "utf8");
+    expect(md).toContain("## 最近文章的编辑上下文");
+    expect(md).toContain("正文 H2（2）: 正文标题 / 收束");
+    expect(md).not.toContain("代码内标题");
+    expect(md).not.toContain("cover.png");
+    expect(md).not.toContain("example.com/ref");
+  });
+
+  test("ignores URL, file and image noise and prioritizes meaningful visible terms", () => {
+    const fx = makeFixture();
+    cleanup.push(fx.root);
+    const slug = "2026-11-30-current";
+    const postDir = join(fx.postsRoot, slug);
+    mkdirSync(postDir, { recursive: true });
+    writeFileSync(join(postDir, "materials.md"), [
+      "## 原始来源", "- url: https://example.com/irrelevant-slug",
+      "![unrelatedword](https://example.com/noise.png)",
+      "transcript.srt", "## 内容", "蛋白质结构 [folding](https://example.com/unrelatedword)",
+    ].join("\n"));
+    writeArticle(fx.articlesRoot, "noise", {
+      title: "irrelevant-slug unrelatedword transcript noise",
+      date: "2026-11-29",
+    }, "unrelatedword");
+    writeArticle(fx.articlesRoot, "protein", {
+      title: "蛋白质结构与 folding", date: "2026-11-01",
+    }, "蛋白质结构预测的实验");
+    const r = runSelect(slug, fx);
+    expect(r.status, r.stderr).toBe(0);
+    const data = JSON.parse(readFileSync(join(postDir, "blog-memory.json"), "utf8"));
+    expect(data.candidates.map((item) => item.slug)).toEqual(["protein"]);
+    expect(data.query_terms).toContain("folding");
+    for (const term of ["irrelevant-slug", "unrelatedword", "transcript", "noise", "png"]) {
+      expect(data.query_terms).not.toContain(term);
+    }
+    expect(data.same_source_matches).toEqual([]);
+  });
+
+  test("matches exact words rather than substrings and discounts corpus-wide terms", () => {
+    const fx = makeFixture();
+    cleanup.push(fx.root);
+    const slug = "2026-11-30-current";
+    const postDir = join(fx.postsRoot, slug);
+    mkdirSync(postDir, { recursive: true });
+    writeFileSync(join(postDir, "materials.md"), "agent routing");
+    for (let i = 0; i < 20; i++) {
+      writeArticle(fx.articlesRoot, "generic-" + i, {
+        title: "agent rerouting", date: "2026-11-01",
+      }, "agent");
+    }
+    writeArticle(fx.articlesRoot, "routing", {
+      title: "agent routing", date: "2026-11-01",
+    }, "agent routing");
+    const r = runSelect(slug, fx);
+    expect(r.status, r.stderr).toBe(0);
+    const data = JSON.parse(readFileSync(join(postDir, "blog-memory.json"), "utf8"));
+    expect(data.query_terms).toEqual(["routing"]);
+    expect(data.candidates.map((item) => item.slug)).toEqual(["routing"]);
+  });
+
+  test("ranks topic-focused prose above research logistics and incidental long-document overlap", () => {
+    const fx = makeFixture();
+    cleanup.push(fx.root);
+    const slug = "2026-11-30-current";
+    const postDir = join(fx.postsRoot, slug);
+    mkdirSync(postDir, { recursive: true });
+    writeFileSync(join(postDir, "materials.md"), [
+      "## 原始来源", "- url: https://example.com/topic",
+      "## 访谈要点", "acoustic localization microphone calibration microphone acoustic",
+      "## 媒体与引用资源", "download rendering compression preview watermark",
+    ].join("\n"));
+    writeArticle(fx.articlesRoot, "topic", {
+      title: "acoustic localization", date: "2026-11-01", description: "microphone calibration",
+    }, "acoustic localization microphone calibration microphone");
+    writeArticle(fx.articlesRoot, "logistics", {
+      title: "download rendering compression preview watermark", date: "2026-11-29",
+    }, "download rendering compression preview watermark");
+    writeArticle(fx.articlesRoot, "incidental", {
+      title: "unrelated topic", date: "2026-11-29",
+    }, "acoustic " + Array.from({ length: 100 }, (_, i) => "unrelated" + i).join(" "));
+    const r = runSelect(slug, fx);
+    expect(r.status, r.stderr).toBe(0);
+    const data = JSON.parse(readFileSync(join(postDir, "blog-memory.json"), "utf8"));
+    expect(data.candidates[0].slug).toBe("topic");
+    expect(data.candidates.some((item) => item.slug === "logistics")).toBe(false);
+    expect(data.query_terms).not.toContain("watermark");
+  });
+
   test("fails when materials.md is missing", () => {
     const fx = makeFixture();
     cleanup.push(fx.root);

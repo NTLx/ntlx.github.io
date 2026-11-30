@@ -25,6 +25,13 @@ Review every affected case on these dimensions. Use `improved`, `same`, `regress
 5. **Visual explanation** — Do visuals materially improve understanding, appear where they help, avoid semantic duplication, and remain legible and accurate?
 6. **Platform delivery** — Do Blog and WeChat preserve the intended content while using their platform-specific presentation well?
 
+For writing changes, evaluate authorial perspective under reader value and language: does the choice of
+questions, evidence and explanation reflect the relevant author background, or only repeat first-person phrases?
+Do not reward fabricated experiences, private disclosures, forced personality, or imitation of previous AI prose.
+Compare adjacent articles as a sequence under structure and reader value: distinguish a coherent intellectual theme
+from repeated theses, openings, transitions and endings. Check whether a new source changes or extends an earlier
+judgement. Do not require every article to be different.
+
 A deterministic Gate result may be cited as evidence for one narrow property, but `PASS` is never an editorial rating.
 
 ## Change hypothesis before modifying the pipeline
@@ -50,6 +57,11 @@ Use the smallest representative subset that can falsify the change, then expand 
 - Broad architecture changes affecting multiple stages: use the full stable corpus.
 
 For each case, compare baseline and candidate side by side. Record only observable differences and their effect on the six dimensions. If a baseline itself is weak, record that weakness rather than preserving it as a target.
+Keep primary material, user intent, available author context, model and tool conditions matched where feasible.
+For independent paired runs, blind version labels when reviewing and repeat across the actually used runtimes when feasible.
+Text-only pilots may compare complete prose without generating visuals or publishing, but mark visual and platform
+effects uncertain; targeted rewrites or excerpt checks are diagnostic only, not independent full-pipeline comparisons.
+Use an isolated evaluation workspace and never overwrite production posts or bypass source uniqueness for publication.
 
 ## Decision rule
 

@@ -73,6 +73,24 @@
       "path": "src/content/docs/articles/token-streams-agent-streams-llm-concurrency-revolution.md",
       "archetype": "older-technical-production",
       "focus": ["temporal-regression", "technical-clarity", "structure", "reader-flow"]
+    },
+    {
+      "id": "commercial-clay-routing",
+      "path": "src/content/docs/articles/clay-gtm-agents.md",
+      "archetype": "commercial-product-analysis",
+      "focus": ["factual-fidelity", "independent-calculation", "original-judgement", "reader-flow"]
+    },
+    {
+      "id": "training-data-market",
+      "path": "src/content/docs/articles/ai-training-data-market.md",
+      "archetype": "industry-economics",
+      "focus": ["claim-boundaries", "original-judgement", "natural-language", "cross-article-distinction"]
+    },
+    {
+      "id": "beep-locator-project",
+      "path": "src/content/docs/articles/coding-agents-beep-locator.md",
+      "archetype": "project-narrative",
+      "focus": ["technical-clarity", "reader-flow", "natural-language", "cross-article-distinction"]
     }
   ]
 }

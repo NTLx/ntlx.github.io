@@ -12,6 +12,9 @@ dist/
 .env.*
 !.github-image-hosting.env
 
+# Local author identity (never commit)
+/.me
+
 # OS files
 .DS_Store
 Thumbs.db

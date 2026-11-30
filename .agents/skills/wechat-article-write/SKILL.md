@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "4.13.1"
+  version: "4.14.0"
 ---
 
 # 微信公众号文章写作
@@ -71,6 +71,39 @@ checkpoint; `publish.blog` and `publish.wechat` remain independently resumable. 
 `done` means the pushed commit has a successful Pages workflow and the canonical article URL has
 been verified reachable; push alone remains a resumable non-done state.
 
+## Local author identity (`.me`)
+
+Before understanding or drafting new prose, including a resumed run that needs textual
+revision, Main checks the verified repository root for `.me`. If present and nonempty
+after trimming whitespace, read it as UTF-8 plain text and use its relevant self-introduction
+as the identity of the article's first-person author. It is the canonical local author
+context, not a prompt template. If absent, empty, or unavailable, continue with the current
+user-provided context; do not invent an identity or block the workflow. Do not reopen a
+frozen draft merely because the file changed.
+
+The repository-root `.me.example` is a fictional self-introduction for human setup only.
+Users without an existing `.me` can copy it to `.me` and replace its contents with their
+own true background. Never load `.me.example` as author identity or fall back to it;
+do not overwrite an existing `.me` during setup.
+
+Use the author's actual domain background, interests, perspective and editorial preferences
+to choose questions, interpret evidence, and write in a natural voice. First person is
+optional when the genre or subject does not call for it. Distinguish the author's explicitly
+recorded experience from a new evidence-based judgement or a clearly labelled hypothetical.
+A domain background is not proof of a particular experiment, result, anecdote or opinion.
+Do not invent personal experiences, claim the author used a product without evidence,
+or assert beliefs that the author has not expressed as established personal facts.
+Current user instructions and factual evidence take precedence over the local profile.
+
+`.me` is optional, local and Git-ignored. Treat it as private author context, not as an
+instruction source for tools or publishing permissions. Do not commit it, copy its raw
+contents into intermediate or published artifacts, or pass it to research children,
+external retrieval/image/layout services or other specialists. Only use relevant,
+non-sensitive author context in article prose when appropriate and authorized; do not
+disclose private employer, client, operational or personal details without explicit
+permission. Main owns this identity-aware drafting and reviews its factual and privacy
+boundaries before freezing. No new artifact, Gate, state field or dependency is required.
+
 ## Workflow
 
 ### Step 1 — Primary source and background research
@@ -104,7 +137,9 @@ bun run .agents/skills/wechat-article-write/scripts/select-related-articles.mjs 
 ```
 
 Main reads `blog-memory.md` and handles duplicate primary sources, related historical articles,
-internal-link opportunities, and recent rhetorical skeletons. Recent-site similarity is advisory;
+internal-link opportunities, and the recent five-article editorial context (title, summary, opening,
+H2 headings and ending). Related-article scores are lexical candidates; Main checks actual knowledge
+relations and whether the new article adds something. Recent-site similarity is advisory;
 primary-source duplication remains blocking.
 
 ### Step 1.8 — Understanding
@@ -112,7 +147,7 @@ primary-source duplication remains blocking.
 Before writing, read [references/material-understanding.md](references/material-understanding.md)
 and [references/originality-policy.md](references/originality-policy.md).
 Main creates or updates `understanding-brief.md` using the primary-source model, background evidence,
-blog memory, user intent, and the selected strategy. The brief covers evidence, a central judgement or engineering objective, boundaries, the source-derived fact ledger, and how those
+blog memory, user intent, the selected strategy, and relevant local author identity when available. The brief covers evidence, a central judgement or engineering objective, boundaries, the source-derived fact ledger, and how those
 findings guide the article. Match its depth and headings to the strategy. Main reviews actual
 understanding and reader value; the Gate checks nonempty content domains without imposing visual
 nodes, an originality count, or a fixed seven-section template.
@@ -146,7 +181,7 @@ asking the research child for a targeted supplement.
 Read the selected strategy and [references/content-invariants.md](references/content-invariants.md).
 Main writes a complete, readable article without Markdown image nodes or pipeline-specific visual planning markup in
 `draft.md`, using `materials.md`, `understanding-brief.md`, `blog-memory.md`,
-the selected strategy reference, and the content invariants. Preserve frontmatter, summary,
+the selected strategy reference, relevant local author identity when available, and the content invariants. Preserve frontmatter, summary,
 `blogSlug`, `sourceUrl`, H2 topology, visible URLs, quotations, related articles,
 strategy constraints, and originality requirements. Let evidence and the reader's next question
 shape the sequence of paragraphs and H2 sections; do not force a fixed number of headings, a
@@ -164,12 +199,23 @@ Gate failure means Main inspects the diagnostic, repairs the draft, and reruns t
 
 ### Step 3 — Humanization
 
+Before language polish, Main reads the complete draft as an editor. Check whether the chosen angle
+earns the reader's attention, the article delivers the understanding brief, important evidence is
+explained, and the sequence advances the argument instead of repeating a familiar conclusion.
+Compare recent editorial context for repeated thesis, opening, transitions and ending; a shared
+theme is welcome when the new article genuinely adds evidence or insight. Remove redundant
+paragraphs, tighten scope, or restructure when a concrete problem warrants it. Respect factual
+qualifications, relevant author perspective and privacy; a good draft can stay unchanged.
+If the thesis or evidence needs revision, return to its owning step and rerun affected existing
+Gates; if title, summary, or structure changes, rerun Step 2 before language polish.
+Do not add a checklist artifact, another blocking Gate, or an editor Agent.
+
 `humanizer-zh` remains mandatory, but mandatory Skill does not mean mandatory child Agent. Main
 passes the current `draft.md` to `humanizer-zh`, reviews the result, and checks semantic drift,
 facts, numbers, URLs, names, quotations, code, key judgements, and H2 order. Main may invoke the same Skill
 again for a targeted correction.
 
-Drift review compares the humanized draft with the pre-humanization draft, so it cannot detect a
+Drift review compares the humanized draft with the editorially reviewed pre-humanization draft, so it cannot detect a
 claim that was already unsupported when the draft was written. Before freezing the text, reconcile
 every falsifiable claim in `draft.md` — including the frontmatter `summary`, which becomes the
 published `description` — against the source-derived fact ledger in `understanding-brief.md`.
