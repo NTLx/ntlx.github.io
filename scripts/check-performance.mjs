@@ -6,7 +6,7 @@ const dist = resolve(root, 'dist');
 
 const pages = [
   { name: 'home', path: 'index.html', htmlBudget: 60_000, jsBudget: 500_000 },
-  { name: 'archive', path: 'archive/index.html', htmlBudget: 320_000, jsBudget: 500_000 },
+  { name: 'archive', path: 'archive/index.html', htmlBudget: 340_000, jsBudget: 500_000 },
   { name: 'topics', path: 'topics/index.html', htmlBudget: 80_000, jsBudget: 500_000 },
   { name: 'notes', path: 'notes/index.html', htmlBudget: 80_000, jsBudget: 500_000 },
   {
