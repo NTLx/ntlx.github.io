@@ -2,14 +2,16 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
-import { chromium } from 'playwright';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE ?? 'playwright');
 
 const origin = 'http://127.0.0.1:4321';
 const article = '/articles/recursive-self-improvement-bottleneck/';
 const note = '/ai-tools/install-cli-tools/';
-const out = '.qa/editorial';
+const out = 'editorial-qa';
 await mkdir(out,{recursive:true});
-const server = spawn('npm',['run','preview','--','--host','127.0.0.1','--port','4321'],{stdio:'inherit'});
+const server = spawn('node_modules/.bin/astro',['preview','--host','127.0.0.1','--port','4321'],{stdio:'inherit'});
 let browser;
 try {
   let ready=false;

@@ -16,3 +16,5 @@ The design direction is a unified independent technology journal: warm paper / c
 
 ## Browser QA
 PR CI installs a pinned Playwright version only in the runner, exercises Chromium in six light/dark viewport combinations, and uploads screenshots. Third-party resources are blocked for deterministic smoke tests; the screenshots are not production CDN or real-user performance measurements.
+
+The QA runner is pinned to Ubuntu 24.04 for compatibility with the browser version. Browser tooling lives in RUNNER_TEMP, outside the site's installed dependencies.
