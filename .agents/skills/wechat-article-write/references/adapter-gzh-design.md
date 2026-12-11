@@ -46,6 +46,8 @@ ERROR 是 blocking Gate；包括 platform-breaking markup、unsupported CSS、�
 validator non-zero。WARNING 默认不阻断 Parent workflow；只要 source-visible text 与 source 一致，
 半角标点、ASCII quote、英文 apostrophe 和中英文混排字符可以保留。
 
+调用 capsule 是传给 Specialist 的明确项目级约束，不是事后审查清单。Main 在首次调用及每次 repair 时原样传入下方 Project constraints；若通过读取 SKILL.md 原地执行，则先明确采用本 capsule 的约束。
+
 调用 capsule 必须明确包含：
 
 ```text
@@ -62,6 +64,9 @@ Native output:
 - matching _预览.html
 
 Project constraints:
+- This is presentation-only layout of a frozen source. Override native Chinese punctuation normalization and WARNING-zero requirements for source-derived text.
+- Preserve every source-visible literal character: ASCII quotes and apostrophes, full-width and half-width punctuation, proper names, identifiers, URLs, numbers and code.
+- Do not convert straight quotes to curly quotes or normalize punctuation in source text. Cosmetic native WARNING is advisory; ERROR must be zero. If a native warning reveals actual platform breakage, repair markup without rewriting source.
 - preserve all substantive H2 order
 - preserve paragraph/list/code semantics
 - preserve image order
@@ -83,7 +88,7 @@ HTML 不使用普通 `<a href>`。作者事实从本技能 `EXTEND.md` 读取：
 
 实测高频失败点（调用时必须写明）：
 
-- 加载技能后必须继续执行到产出 `article-wechat.html`；只加载不交付视为未完成。
+- 加载技能后必须继续执行到原生 clean HTML 和 matching preview；稳定名只由 Parent finalize 生成。
 - source 的可见文字逐字保留：整段改造成引用卡片或金句卡时，不得丢弃归因句、引导句。
 - 不得做字符级替换：不把 `'` 转成 `’`，不做全角/半角转换。gzh-design 自身对半角标点的 WARNING 在
   英文专名（如 `Lenny's`）处按本仓库 parity 契约保留原样，不要为消除 WARNING 改写字符。

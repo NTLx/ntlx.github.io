@@ -29,15 +29,15 @@ describe("project-wide generated-image tone", () => {
   });
 
   test("hands the tone to every visual owner from the Step 4 contract", () => {
-    expect(skill).toContain(TONE_ZH);
-    expect(skill).toContain(TONE_EN);
-    expect(skill).toContain("It is an art-direction overlay");
+    expect(skill).not.toContain(TONE_ZH);
+    expect(skill).not.toContain(TONE_EN);
+    expect(imagePolicy).toContain("Main passes it as an explicit requirement whenever it");
   });
 
   test("reviews tone coherence and returns deviations to the owning Skill", () => {
     expect(imagePolicy).toContain("project-wide tone coherence");
     expect(imagePolicy).toContain("交回同一 owner");
-    expect(skill).toContain("tone deviations");
+    expect(imagePolicy).toContain("tone deviations");
   });
 
   test("keeps the raster backend free of style, palette, and tone configuration", () => {
@@ -119,7 +119,7 @@ describe("generation batch size", () => {
   });
 
   test("explains batch size as serial dispatch, not inter-image approval", () => {
-    for (const text of [skill, imagePolicy]) {
+    for (const text of [imagePolicy]) {
       expect(text).toContain("raster dispatch");
       expect(text).not.toContain("reviewed before the next is dispatched");
     }
@@ -134,30 +134,26 @@ describe("generation batch size", () => {
 
 describe("global raster generation serialization", () => {
   test("declares raster generation globally serial in both the workflow and the policy", () => {
-    for (const text of [skill, imagePolicy]) {
+    for (const text of [imagePolicy]) {
       expect(text).toContain("globally serial");
       expect(text).toContain("sequentially");
       expect(text).toContain("MUST NOT");
     }
-    expect(skill).toContain("MUST NOT dispatch parallel");
+    expect(imagePolicy).toContain("do not issue parallel");
     expect(imagePolicy).toContain("only one raster-producing Specialist at a time");
   });
 
   test("orders the raster owners cover, infographic, illustrator", () => {
-    const line = skill.split("\n").find((entry) => entry.startsWith("Normal sequence:"));
-    expect(line).toBeDefined();
-    const positions = ["baoyu-cover-image", "baoyu-infographic", "baoyu-article-illustrator"]
-      .map((name) => line.indexOf(name));
-    expect(positions.every((position) => position >= 0)).toBe(true);
-    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    const workflow=JSON.parse(readFileSync(resolve(skillDir,"workflow.json"),"utf8"));
+    const owners=workflow.stages.find(s=>s.id==="visuals").actions.filter(a=>a.mode==="required").map(a=>a.skill);
+    expect(owners).toEqual(["baoyu-cover-image","baoyu-infographic","baoyu-article-illustrator"]);
   });
 
   test("keeps retries and every owner inside one serial lane", () => {
     expect(imagePolicy).toContain("Retries remain inside the same serial lane");
-    expect(skill).toContain("Finish the current owner's generation");
-    expect(skill).toContain("Do not run any two of these generation workflows concurrently");
-    expect(skill).toContain("owner-local retry before moving to the next raster owner");
-    expect(skill).toContain("Finish any infographic regeneration before invoking the body");
+    expect(imagePolicy).toContain("an owner must finish its current");
+    expect(imagePolicy).toContain("owner-local retry before moving to the next raster owner");
+    expect(imagePolicy).toContain("Finish any infographic regeneration before invoking the body");
   });
 
   test("does not treat downstream compression as a second generation lane", () => {

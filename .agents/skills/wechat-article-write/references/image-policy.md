@@ -128,6 +128,48 @@ Cover and lead do not count as body illustrations. Source evidence may be select
 when its own workflow supports that choice. Step 4 verifies the installed Specialist contract against
 the native `imgs/outline.md` and actual non-lead body visuals.
 
+## Native invocation details
+
+1. Invoke `baoyu-cover-image` with the final article, quick mode, aspect `2.35:1`, text `none`,
+   language `zh`, and backend `baoyu-image-gen`. Honor the project EXTEND preferences, including the
+   `bright-vivid-warm` palette and bold mood, and apply the project-wide generated-image tone. The
+   cover Skill still chooses its own type and rendering. Normalize the chosen raster to exactly one
+   `cover.png` or `cover.jpg` in the post root. Complete cover generation and inspect the selected
+   final raster before dispatching the lead infographic workflow; if regeneration is required, finish
+   that owner-local retry before moving to the next raster owner.
+2. Invoke `baoyu-infographic` for the lead infographic only, using `draft.md` and necessary
+   semantic context from `understanding-brief.md`. Invoke this workflow only after the cover
+   generation lane is complete. Honor the project EXTEND defaults — claymation style, landscape
+   aspect, language `zh`, backend `baoyu-image-gen` — and use `--no-confirm` so it generates directly.
+   Apply the project-wide tone as an overlay on claymation rather than replacing it. The Skill owns
+   content analysis, information layout, semantic structure, style, and prompt: do not preselect a
+   layout. Finish any infographic regeneration before invoking the body illustrator. Integrate its
+   selected raster as `imgs/00-infographic-core-summary.png` (or another supported raster extension),
+   after the opening prose and before the first substantive H2, as the first body image.
+3. Invoke `baoyu-article-illustrator` on `visual-draft.md` and execute its current `SKILL.md`
+   workflow as the authority for body illustration analysis, density, outline format, prompt records,
+   generation, and Markdown insertion. Do not restate or replace its density/image-count semantics in
+   this parent Skill. Honor the project EXTEND defaults — notion style, macaron palette, language `zh`,
+   `imgs/` output, backend `baoyu-image-gen`, one image generated at a time — and apply the project-wide
+   tone only as an art-direction overlay. The invocation must explicitly say `直接生成` so the
+   Specialist's own Confirmation Policy can proceed without another user round-trip, and must also
+   preserve the existing lead infographic, avoid duplicating it, and leave article prose untouched.
+   Main must not create a substitute `imgs/outline.md`, invent a different outline schema, preselect a
+   density, or override the Specialist's resulting image count. If the Specialist contract changes,
+   follow the installed Skill rather than preserving an older parent interpretation.
+4. Inspect every exact final raster. When size, format, platform rejection, explicit optimization,
+   or publishing performance requires compression, invoke `baoyu-compress-image` and inspect the
+   resulting raster again. Prefer same-format compression; update `visual-draft.md` if the extension
+   changes. Otherwise skip compression.
+
+All three visual Skills use the project `preferred_image_backend: baoyu-image-gen` preference.
+Main must not bypass them with direct runtime image generation or call the backend to imitate cover,
+infographic, or body illustration design. Provider, model, transport, and generation retries belong
+to `baoyu-image-gen`; compression implementation belongs to `baoyu-compress-image`. Keep only final
+article rasters at the top of `imgs/`; auxiliary outline/prompts and comparison candidates remain
+Specialist-private and outside the hosting collection. Main reviews and returns failed visuals to the
+same owning Skill for targeted regeneration, including text errors and project-wide tone deviations.
+
 ## Evidence reuse
 
 正文已有高价值原图直接承载讨论结果时优先复用。来源依据保留在 `materials.md`、
@@ -171,6 +213,6 @@ Main 不维护 prompt registry、producer metadata、backend receipt 或 review 
 `step4-images.mjs` 只验证：冻结 draft hash、去除新增 image nodes 后的 visual-draft parity、
 root cover 唯一性与 MIME/比例/可用 raster、头部 infographic 唯一性与位置、全部图片路径位于
 `imgs/` 内且文件存在并为已知 MIME 的可用 raster。
-正文插图数量不设 hard gate。封面改变后必须重新查看并通过 Step 4，再 prepare / finalize；
+正文插图数量由 installed illustrator 的 native density / outline 契约决定，不另设 Parent 数量下限。封面改变后必须重新查看并通过 Step 4，再 prepare / finalize；
 封面计入发布 freshness，但不导致正文重新 hosting。
-脚本不判断设计风格和语义质量，也不读取 Specialist 的 outline、prompt 或执行记录。
+脚本不判断设计风格和语义质量，不读取 prompt 或执行记录；正文插图完成性由当前 native outline 契约与最终图片共同验证。

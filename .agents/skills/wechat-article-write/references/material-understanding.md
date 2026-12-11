@@ -16,7 +16,7 @@
 - Main 直接读过的 Primary Source 正文；不可用时说明缺失并阻断依赖该内容的判断；
 - `posts/{date-slug}/materials.md`；
 - `posts/{date-slug}/blog-memory.md` 或 `blog-memory.json`（若已生成）；
-- 用户要求、目标读者和限制；若根目录 `.me` 非空，使用其相关作者背景（隐私边界见主 SKILL.md）；
+- 用户要求、目标读者和限制；若根目录 `.me` 非空，使用其相关作者背景（隐私边界见 author-identity.md）；
 - 当前 strategy、已有 artifacts、上一 Gate 结果；
 - 当前任务实际可用的研究或理解能力；候选清单是封闭的，清单外不再新增 understanding 能力目录。
 

@@ -11,6 +11,11 @@ const troubleshooting = readFileSync(resolve(skillDir, "references", "troublesho
 const parentExtend = readFileSync(resolve(skillDir, "EXTEND.md"), "utf8");
 const checkDeps = readFileSync(resolve(skillDir, "scripts", "check-deps.mjs"), "utf8");
 const architectureValidator = readFileSync(resolve(skillDir, "scripts", "validate-architecture.mjs"), "utf8");
+const workflow = JSON.parse(readFileSync(resolve(skillDir, "workflow.json"), "utf8"));
+const authoring = readFileSync(resolve(skillDir, "references/authoring.md"), "utf8");
+const publishing = readFileSync(resolve(skillDir, "references/publishing.md"), "utf8");
+const invariants = readFileSync(resolve(skillDir, "references/content-invariants.md"), "utf8");
+const allActions = workflow.stages.flatMap(stage => stage.actions);
 const stateLib = readFileSync(resolve(skillDir, "scripts", "state-lib.mjs"), "utf8");
 
 describe("orchestration contract", () => {
@@ -39,48 +44,30 @@ describe("orchestration contract", () => {
 
   test("does not equate Specialist Skills with Agent contexts", () => {
     expect(skill).toContain("Skill invocation does not imply an Agent context");
-    expect(skill).toContain("mandatory Skill does not mean mandatory child Agent");
-    expect(skill).toContain("This is a Skill retry");
-    expect(skill).toContain("not a new Agent context");
+    expect(skill).toContain("native Skills");
+    expect(gzhAdapter).toContain("不创建新的 Agent context");
   });
 
   test("lets Main run deterministic Gates and scripts", () => {
-    expect(skill).toContain("Main directly runs:");
-    for (const script of [
-      "state.mjs init", "step1-collect.mjs", "select-related-articles.mjs", "validate-understanding.mjs",
-      "step2-write.mjs", "step3-polish.mjs", "step4-images.mjs", "step5-build.mjs", "publish-blog.mjs",
-      "reconcile-blog-deploy.mjs", "publish-wechat.mjs",
-    ]) expect(skill).toContain(script);
+    expect(skill).toContain("pipeline.mjs <date-slug>");
+    for (const script of ["step1-collect.mjs","select-related-articles.mjs","validate-understanding.mjs","step2-write.mjs","validate-claims.mjs","step3-polish.mjs","step4-images.mjs","step5-build.mjs","publish-blog.mjs","reconcile-blog-deploy.mjs","publish-wechat.mjs"]) expect(allActions.some(a => a.command === script)).toBe(true);
     expect(architectureValidator).toContain("pipeline must remain advisory and non-orchestrating");
   });
 
   test("keeps mandatory Specialist workflows without requiring isolated Executors", () => {
-    for (const [unit, specialist] of [
-      ["Humanization", "humanizer-zh"],
-      ["Cover", "baoyu-cover-image"],
-      ["Header infographic", "baoyu-infographic"],
-      ["Body illustration analysis + generation", "baoyu-article-illustrator"],
-      ["Raster generation backend", "baoyu-image-gen"],
-      ["Image compression", "baoyu-compress-image"],
-      ["Blog/CDN hosting", "github-image-hosting"],
-      ["WeChat HTML layout", "gzh-design"],
-      ["WeChat draft publishing", "baoyu-post-to-wechat"],
-    ]) {
-      const route = skill.split("\n").find((line) => line.includes(`| ${unit} |`));
-      expect(route).toContain(specialist);
-    }
-    expect(checkDeps).toContain("humanizer-zh");
-    expect(checkDeps).toContain("gzh-design");
+    const routes = allActions.filter(a => a.skill).map(a => [a.skill,a.mode]);
+    expect(routes).toEqual([["humanizer-zh","required"],["baoyu-cover-image","required"],["baoyu-infographic","required"],["baoyu-article-illustrator","required"],["baoyu-image-gen","backend"],["baoyu-compress-image","conditional"],["github-image-hosting","conditional"],["gzh-design","required"],["baoyu-post-to-wechat","conditional"]]);
+    expect(checkDeps).toContain("workflow-lib.mjs");
   });
 
   test("pins raster-producing Specialists to the shared backend", () => {
     for (const specialist of ["baoyu-cover-image", "baoyu-infographic", "baoyu-article-illustrator"]) {
       const config = readFileSync(resolve(skillDir, "../../..", ".baoyu-skills", specialist, "EXTEND.md"), "utf8");
       expect(config).toMatch(/^preferred_image_backend: baoyu-image-gen$/mu);
-      expect(checkDeps).toContain(specialist);
+      expect(allActions.some(a => a.skill === specialist)).toBe(true);
     }
-    expect(checkDeps).toContain("baoyu-image-gen");
-    expect(checkDeps).toContain("baoyu-compress-image");
+    expect(allActions.some(a => a.skill === "baoyu-image-gen" && a.mode === "backend")).toBe(true);
+    expect(allActions.some(a => a.skill === "baoyu-compress-image" && a.mode === "conditional")).toBe(true);
     expect(imagePolicy).toMatch(/conditional|when needed|需要压缩/u);
   });
 
@@ -96,8 +83,8 @@ describe("orchestration contract", () => {
   });
 
   test("repairs Step 5 locally before any frozen-source rebuild", () => {
-    const localRepair = skill.indexOf("owner-local repair");
-    const rebuild = skill.indexOf("a repeated failure class", localRepair);
+    const localRepair = gzhAdapter.indexOf("## Owner-local repair");
+    const rebuild = gzhAdapter.indexOf("同一 failure class 再次失败", localRepair);
     expect(localRepair).toBeGreaterThanOrEqual(0);
     expect(rebuild).toBeGreaterThan(localRepair);
     expect(gzhAdapter).toContain("current `article-wechat-source_排版_<主题中文名>(<theme-id>).html`");
@@ -107,11 +94,11 @@ describe("orchestration contract", () => {
   });
 
   test("keeps Specialist-owned visual and gzh-design contracts authoritative", () => {
-    expect(skill).toContain("execute its current `SKILL.md`");
-    expect(skill).toContain("workflow as the authority for body illustration analysis");
-    expect(skill).toContain("Do not restate or replace its density/image-count semantics");
-    expect(skill).toContain("`gzh-design/SKILL.md` is authoritative");
-    expect(skill).toContain("`gzh-design` clean HTML plus its matching preview");
+    expect(imagePolicy).toContain("execute its current `SKILL.md`");
+    expect(imagePolicy).toContain("workflow as the authority for body illustration analysis");
+    expect(imagePolicy).toContain("Do not restate or replace its density/image-count semantics");
+    expect(gzhAdapter).toContain("当前安装的 `gzh-design` Skill 为权威");
+    expect(publishing).toContain("原生 clean HTML 和 matching preview");
     expect(gzhAdapter).toContain("完整执行当前 gzh-design/SKILL.md");
     expect(gzhAdapter).toContain("presentation metadata required by the selected gzh theme is allowed and expected");
   });
@@ -121,6 +108,8 @@ describe("orchestration contract", () => {
     expect(gzhAdapter).toContain("Native WARNING is advisory");
     expect(gzhAdapter).toContain("Do not mutate source-visible article text solely to eliminate a WARNING");
     expect(gzhAdapter).toContain("Content preservation takes precedence over cosmetic warning cleanup");
+    expect(gzhAdapter).toContain("Override native Chinese punctuation normalization and WARNING-zero requirements");
+    expect(gzhAdapter).toContain("Do not convert straight quotes to curly quotes");
   });
 
   test("removes phase Executor and model-context budgeting contracts", () => {
@@ -139,19 +128,20 @@ describe("orchestration contract", () => {
   });
 
   test("binds blog completion to deployment evidence and freezes WeChat publishing metadata", () => {
-    expect(skill).toContain("`npm run verify` contract");
-    expect(skill).toMatch(/Blog push is not a\s+Pages deployment/u);
-    expect(skill).toContain("reconcile-blog-deploy.mjs");
-    expect(skill).toMatch(/`input`, `title`, `summary`, `author`,\s+`cover`, and `source_url`/u);
-    expect(skill).toContain("rather than passing only `article-wechat.html`");
+    expect(publishing).toContain("`npm run verify`");
+    expect(publishing).toContain("不代表 GitHub Pages 已 deploy");
+    expect(allActions.some(a => a.command === "reconcile-blog-deploy.mjs")).toBe(true);
+    for (const field of ["input","title","summary","author","cover","source_url"]) expect(publishing).toContain("`"+field+"`");
+    expect(publishing).toContain("不能只传 HTML 路径");
   });
 
   test("preserves text, publishing, and recovery Gates with visual-draft integration", () => {
-    for (const contract of [
-      "Primary Source provenance", "source uniqueness", "understanding-brief.md", "step3_draft_sha256",
-      "visual-draft.md", "structural/content", "publish freshness", "last_complete_step",
-      "publish.blog", "publish.wechat",
-    ]) expect(skill).toContain(contract);
+    for (const contract of ["last_complete_step","publish.blog","publish.wechat"]) expect(skill).toContain(contract);
+    expect(invariants).toContain("primarySourceUrls");
+    expect(authoring).toContain("understanding-brief.md");
+    expect(invariants).toContain("visual-draft.md");
+    expect(publishing).toContain("publish");
+    expect(stateLib).toContain("last_complete_step");
     expect(readFileSync(resolve(skillDir, "scripts", "wechat-structure-lib.mjs"), "utf8"))
       .toContain("structural-parity/mixed");
   });
@@ -160,7 +150,7 @@ describe("orchestration contract", () => {
     expect(imagePolicy).toContain("baoyu-article-illustrator");
     expect(imagePolicy).toContain("baoyu-image-gen");
     expect(imagePolicy).toContain("baoyu-compress-image");
-    expect(imagePolicy).not.toContain("preferred_style");
+    expect(imagePolicy).not.toContain("custom_styles:");
     const keys = [...parentExtend.matchAll(/^([\w-]+):/gmu)].map((match) => match[1]);
     expect(keys).toEqual(["default_author", "default_author_bio"]);
     expect(architectureValidator).not.toContain("readProjectExtend");

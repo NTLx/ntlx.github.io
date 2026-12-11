@@ -1,0 +1,250 @@
+{
+  "schema_version": 1,
+  "stages": [
+    {
+      "id": "research",
+      "steps": [
+        1
+      ],
+      "references": [
+        "references/author-identity.md",
+        "references/research.md",
+        "references/material-understanding.md",
+        "references/originality-policy.md"
+      ],
+      "strategy": true,
+      "actions": [
+        {
+          "task": "Main reads primary source directly; collect strategy-appropriate evidence in materials.md. Reuse fresh existing artifacts."
+        },
+        {
+          "command": "step1-collect.mjs",
+          "args": [
+            "$slug"
+          ]
+        },
+        {
+          "command": "select-related-articles.mjs",
+          "args": [
+            "$slug"
+          ]
+        },
+        {
+          "task": "Review blog-memory.md; resolve duplicate-source or evidence gaps; produce understanding-brief.md with fact ledger."
+        },
+        {
+          "command": "validate-understanding.mjs",
+          "args": [
+            "$slug"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "draft",
+      "steps": [
+        2
+      ],
+      "references": [
+        "references/author-identity.md",
+        "references/authoring.md",
+        "references/content-invariants.md"
+      ],
+      "strategy": true,
+      "actions": [
+        {
+          "task": "Main writes and reviews text-only draft.md from materials, brief and blog memory."
+        },
+        {
+          "command": "step2-write.mjs",
+          "args": [
+            "$slug"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "humanization",
+      "steps": [
+        3
+      ],
+      "references": [
+        "references/author-identity.md",
+        "references/authoring.md",
+        "references/content-invariants.md"
+      ],
+      "actions": [
+        {
+          "task": "Reuse current draft.md; editorial review before humanization. Do not regenerate unless evidence requires returning to its owner."
+        },
+        {
+          "skill": "humanizer-zh",
+          "mode": "required",
+          "task": "Apply native workflow to draft.md; zero edits are legal. Review semantic drift and ledger coverage."
+        },
+        {
+          "command": "validate-claims.mjs",
+          "args": [
+            "$slug"
+          ]
+        },
+        {
+          "command": "step3-polish.mjs",
+          "args": [
+            "$slug"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "visuals",
+      "steps": [
+        4
+      ],
+      "references": [
+        "references/image-policy.md"
+      ],
+      "actions": [
+        {
+          "command": "step4-images.mjs",
+          "args": [
+            "$slug",
+            "--initialize-only"
+          ]
+        },
+        {
+          "skill": "baoyu-cover-image",
+          "mode": "required",
+          "task": "Generate and inspect root cover."
+        },
+        {
+          "skill": "baoyu-infographic",
+          "mode": "required",
+          "task": "Generate and integrate lead infographic; inspect final raster."
+        },
+        {
+          "skill": "baoyu-article-illustrator",
+          "mode": "required",
+          "task": "Native analysis, outline, generation and insertion into visual-draft.md; inspect."
+        },
+        {
+          "skill": "baoyu-image-gen",
+          "mode": "backend",
+          "task": "Shared serial raster backend invoked by the three visual owners, not a separate Main generation step."
+        },
+        {
+          "skill": "baoyu-compress-image",
+          "mode": "conditional",
+          "task": "Compress and reopen exact final raster; update references if needed.",
+          "when": "Compression is needed"
+        },
+        {
+          "command": "step4-images.mjs",
+          "args": [
+            "$slug"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "build",
+      "steps": [
+        5
+      ],
+      "references": [
+        "references/publishing.md",
+        "references/adapter-gzh-design.md"
+      ],
+      "actions": [
+        {
+          "command": "step5-build.mjs",
+          "args": [
+            "$slug",
+            "--hosting-status"
+          ]
+        },
+        {
+          "skill": "github-image-hosting",
+          "mode": "conditional",
+          "task": "Host final referenced body rasters and produce image-map.json.",
+          "when": "Hosting status is NEEDED"
+        },
+        {
+          "command": "step5-build.mjs",
+          "args": [
+            "$slug",
+            "--prepare-only"
+          ],
+          "when": "Track artifacts need preparation; skip for existing fresh prepared layout recovery"
+        },
+        {
+          "skill": "gzh-design",
+          "mode": "required",
+          "task": "Native clean HTML and matching preview; use content-preserving adapter capsule verbatim. On layout failure repair locally, not upstream."
+        },
+        {
+          "command": "step5-build.mjs",
+          "args": [
+            "$slug",
+            "--finalize-only"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "publish",
+      "steps": [
+        6,
+        6.1,
+        6.2
+      ],
+      "references": [
+        "references/publishing.md"
+      ],
+      "actions": [
+        {
+          "command": "publish-blog.mjs",
+          "args": [
+            "$slug"
+          ],
+          "when": "Blog authorized and pending/failed without a pushed commit"
+        },
+        {
+          "command": "reconcile-blog-deploy.mjs",
+          "args": [
+            "$slug",
+            "--wait"
+          ],
+          "when": "Blog authorized and pushed but not deployment-verified; reconcile rather than republish"
+        },
+        {
+          "command": "publish-wechat.mjs",
+          "args": [
+            "$slug",
+            "--prepare-only"
+          ],
+          "when": "WeChat authorized and incomplete; blog done/blocked or blog not authorized"
+        },
+        {
+          "skill": "baoyu-post-to-wechat",
+          "mode": "conditional",
+          "task": "Use entire frozen publishing capsule; require actual draft creation evidence.",
+          "when": "WeChat authorized and incomplete; prepared capsule available"
+        },
+        {
+          "command": "publish-wechat.mjs",
+          "args": [
+            "$slug",
+            "--finalize-only"
+          ],
+          "when": "WeChat native draft creation confirmed; include --media-id when returned"
+        }
+      ]
+    }
+  ],
+  "optional_understanding": [
+    "ljg-structure",
+    "ljg-paper",
+    "ljg-constraint"
+  ]
+}
