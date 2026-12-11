@@ -124,12 +124,15 @@ title: 表格测试
       ['他说 "Agent", 然后退出。', '他说 “Agent”, 然后退出。'],
       ['调用 A,B 是有效形式。', '调用 A，B 是有效形式。'],
       ['注意：这个字段是 optional!', '注意：这个字段是 optional！'],
+      ['字段 A: 字段 B。', '字段 A：字段 B。'],
+      ['可选：是。否！', '可选：是。'],
+      ['这是原始句子？！', '这是原始句子？'],
     ];
     for (const [original, mutated] of cases) {
       const sourceMarkdown = "---\ntitle: mixed punctuation\n---\n\n## A\n\n" + original + "\n";
       const render = text => '<section><h2>A</h2><p><span leaf="">' + text.replaceAll('"', '&quot;') + '</span></p></section>';
       expect(validateWechatStructuralParity(sourceMarkdown, render(original)).ok).toBe(true);
-      expect(validateWechatStructuralParity(sourceMarkdown, render(mutated)).ok).toBe(false);
+      expect(validateWechatStructuralParity(sourceMarkdown, render(mutated)).ok, original + " → " + mutated).toBe(false);
     }
   });
 
@@ -361,6 +364,9 @@ title: 卡片测试
       + '<section style="border-left:4px solid #DC2626;"><p>检查系统也要有失败测试。</p></section>'
       + "<p>这当然不是评估。它只是说明了一件事：对 scorer 来说是一枚锚。</p></section>";
     expect(validateWechatStructuralParity(calloutSource, rendered).ok).toBe(true);
+
+    // Moving an intact clause is allowed, mutating its punctuation is not.
+    expect(validateWechatStructuralParity(calloutSource, rendered.replace("检查系统也要有失败测试。", "检查系统也要有失败测试!")).ok).toBe(false);
 
     // Dropping the hoisted clause entirely is still content loss.
     const lost = rendered.replace("<section style=\"border-left:4px solid #DC2626;\"><p>检查系统也要有失败测试。</p></section>", "");
