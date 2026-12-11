@@ -11,6 +11,9 @@ import { resolve } from "node:path";
 import { loadState, markStepDone, markStepFailed } from "./state-lib.mjs";
 import { postDir } from "./path-resolver.mjs";
 import { contentSections, LEDGER_HEADINGS } from "./claim-ledger-lib.mjs";
+import { spawnSync } from "node:child_process";
+import { sha256File } from "./artifact-integrity-lib.mjs";
+import { extractPrimarySourceUrlsFromMaterials, sameNormalizedSourceSet } from "./source-provenance-lib.mjs";
 
 const args = process.argv.slice(2);
 const slug = args.find((arg) => !arg.startsWith("--"));
@@ -53,6 +56,15 @@ const missing = areas.filter(({ headings }) => !sections.some(
 ));
 if (missing.length > 0) fail(`missing or empty content areas: ${missing.map(({ name }) => name).join(", ")}`);
 
+// The checkpoint, not the caller's action list, owns prerequisite validity.
+const base=postDir(slug), materialsPath=resolve(base,"materials.md"), memoryPath=resolve(base,"blog-memory.json");
+const materialsCheck=spawnSync(process.execPath,["run",resolve(import.meta.dir,"step1-collect.mjs"),slug],{encoding:"utf8",shell:false});
+if(materialsCheck.status!==0)fail("materials validation failed: "+(materialsCheck.stderr||materialsCheck.stdout||materialsCheck.error?.message||"unknown").trim().slice(-900));
+if(!existsSync(memoryPath)||!existsSync(resolve(base,"blog-memory.md")))fail("blog memory missing; rerun select-related-articles");
+let memory;
+try {memory=JSON.parse(readFileSync(memoryPath,"utf8"));} catch(error){fail("invalid blog-memory.json: "+error.message);}
+if(memory.materials_sha256!==sha256File(materialsPath)||!Array.isArray(memory.primary_source_urls)||!sameNormalizedSourceSet(memory.primary_source_urls,extractPrimarySourceUrlsFromMaterials(readFileSync(materialsPath,"utf8"))))fail("blog memory stale; rerun select-related-articles for current materials");
+if(!Array.isArray(memory.same_source_matches)||memory.same_source_matches.length)fail("source uniqueness unresolved; review blog-memory.md");
 const result = { slug, ok: true, brief: briefPath, sections: sections.length };
 markStepDone(slug, 1, {
   understanding_brief: briefPath,

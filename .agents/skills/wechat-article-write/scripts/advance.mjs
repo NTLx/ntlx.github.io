@@ -116,6 +116,7 @@ function main(o){
         return emit({status:"READY_FOR_PUBLICATION",publish:state.publish});
       }
       let c=state.workflow_cursor;
+      if(c&&c.revision!==revision&&(c.pending||c.wechatConfirmation))throw Error("unfinished task was issued by another workflow revision; finish or explicitly reconcile it before upgrading");
       if(c?.stage!==stage.id){
         if(c?.pending&&c.stage==="publish")throw Error("unresolved publication task; reconcile before changing stage");
         if(request)throw Error("no pending task in current stage");
@@ -146,7 +147,8 @@ function main(o){
           if(request==="retry"&&o.retry!==c.pending.token)throw Error("stale retry token");
           delete c.pending;c.index++;saveCursor(o.slug,c);request=null;continue;
         }
-        if(request==="retry"&&o.retry===c.pending.token){delete c.pending;saveCursor(o.slug,c);request=null;continue;}
+        if(request==="retry"&&o.retry===c.pending.token){delete c.pending;delete c.failed;saveCursor(o.slug,c);request=null;continue;}
+        if(request)throw Error("pending blog operation requires verified recovery or its matching retry token");
         return blocked(stage.id,"blog command may have produced an external side effect; inspect Git target, commit and remote before retry. If and only if no commit/push or conflicting file exists, --retry TOKEN permits a new attempt; otherwise recover the existing commit.",{action:c.pending.id,token:c.pending.token});
       }
       if(c.pending){
@@ -172,6 +174,8 @@ function main(o){
         if(request==="skip"&&!a.skippable)throw Error("mandatory task cannot be skipped");
         if((o.mediaId||o.confirmed)&&a.id!=="publish.wechat")throw Error("draft confirmation is only valid for WeChat");
         if(request==="complete"){
+          const absent=(a.inputs??[]).filter(p=>!existsSync(resolve(base,p)));
+          if(absent.length)return blocked(stage.id,"missing task input: "+absent.join(", "),{action:a.id});
           if(a.skill&&missingSkills(repoRoot(),[a.skill]).length)throw Error("required native Skill unavailable: "+a.skill);
           const missing=(a.outputs??[]).filter(p=>!outputExists(base,p));
           if(missing.length)return blocked(stage.id,"missing expected output: "+missing.join(", "),{action:a.id});

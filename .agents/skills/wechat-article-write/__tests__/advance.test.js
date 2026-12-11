@@ -1,0 +1,144 @@
+import {afterEach,describe,expect,test} from "bun:test";
+import {mkdtempSync,mkdirSync,existsSync,readFileSync,writeFileSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join,resolve} from "node:path";
+import {spawnSync} from "node:child_process";
+import {createHash} from "node:crypto";
+import sharp from "sharp";
+import {writePreparedArtifactManifest,writeFinalizedArtifactManifest} from "../scripts/artifact-integrity-lib.mjs";
+
+const PROJECT=resolve(import.meta.dir,"../../../..");
+const SCRIPT=resolve(import.meta.dir,"../scripts/advance.mjs");
+const SLUG="2026-12-11-kernel-conformance-fixture";
+const roots=[];
+const draft="---\ntitle: 控制器测试\ndate: 2026-12-11\nsummary: 可恢复的文章工作流。\ncategory: ai-agents\nblogSlug: kernel-conformance-fixture\ncoverImage: cover.png\nsourceUrl: https://ntlx.github.io/articles/kernel-conformance-fixture\n---\n\n开头。\n\n## 机制\n\n服务处理 95% 的请求。\n";
+const materials="## 原始来源\n- pasted: 本地测试材料\n\n## 背景调研\n本地证据。\n";
+const brief="## 证据\n本地测试。\n## 工程目标\n验证控制器。\n## 边界\n测试材料。\n## 工程步骤\n先测试再验收。\n## 允许援引的事实\n- 服务处理 95% 的请求 ← 本地测试\n";
+const hash=s=>createHash("sha256").update(s).digest("hex");
+function fixture(step=0,publish={blog:"pending",wechat:"pending"}){
+  const root=mkdtempSync(join(tmpdir(),"article-v5-"));roots.push(root);
+  const dir=join(root,SLUG);mkdirSync(dir,{recursive:true});
+  const statePath=join(dir,".pipeline-state.json");
+  const write=(name,data)=>writeFileSync(join(dir,name),data);
+  const readState=()=>JSON.parse(readFileSync(statePath,"utf8"));
+  const state={slug:SLUG,strategy:"tutorial",last_complete_step:step,publish,failed_step:null,...(step>=2?{allow_no_references:true}:{}),...(step>=3?{step3_draft_sha256:hash(draft)}:{})};
+  if(step>0){
+    write(".pipeline-state.json",JSON.stringify(state));write("draft.md",draft);write("materials.md",materials);write("understanding-brief.md",brief);
+    write("blog-memory.md","测试站内记忆。");write("blog-memory.json",JSON.stringify({materials_sha256:hash(materials),primary_source_urls:[],same_source_matches:[],candidates:[]}));
+  }
+  const run=(...args)=>{
+    const result=spawnSync("bun",["run",SCRIPT,SLUG,...args],{cwd:PROJECT,env:{...process.env,PIPELINE_POSTS_ROOT:root},encoding:"utf8"});
+    let data;try{data=JSON.parse(result.stdout);}catch{throw Error("controller did not emit JSON: "+result.stdout+" "+result.stderr);}
+    return {...data,exit:result.status};
+  };
+  const ack=(r,...args)=>run("--complete",r.action.token,...args);
+  return {root,dir,statePath,write,readState,run,ack};
+}
+afterEach(()=>{for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true});});
+function action(r,id){expect(r.status,JSON.stringify(r)).toBe("ACTION_REQUIRED");expect(r.action.id).toBe(id);return r;}
+function blocked(r){expect(r.status,JSON.stringify(r)).toBe("BLOCKED");expect(r.exit).not.toBe(0);return r;}
+async function raster(dir,name){await sharp({create:{width:235,height:100,channels:3,background:"white"}}).png().toFile(join(dir,name));}
+describe("v5 controller conformance (isolated, no live external writes)",()=>{
+  test("empty workspace: one task at a time, actual research commands and freeze; stale token and mandatory skip rejected",()=>{
+    const f=fixture();
+    const first=action(f.run("--strategy","tutorial"),"research.collect");
+    const resumed=action(f.run(),"research.collect");
+    expect(resumed.action.token).toBe(first.action.token);
+    blocked(f.run("--skip",first.action.token));blocked(f.run("--complete","stale"));
+    blocked(f.ack(first));expect(f.readState().last_complete_step).toBe(0);
+    f.write("materials.md",materials);
+    const understand=action(f.ack(first),"research.understand");
+    expect(existsSync(join(f.dir,"blog-memory.json"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(f.dir,"blog-memory.json"),"utf8")).materials_sha256).toBe(hash(materials));
+    f.write("understanding-brief.md",brief);
+    const write=action(f.ack(understand),"draft.write");
+    expect(f.readState().last_complete_step).toBe(1);
+    f.write("draft.md",draft);
+    const editor=action(f.ack(write),"humanization.editorial-review");
+    expect(f.readState().last_complete_step).toBe(2);
+    expect(f.readState().allow_no_references).toBe(true);
+    const humanizer=action(f.ack(editor),"humanization.humanize");
+    expect(humanizer.action.skill).toBe("humanizer-zh");
+    // Zero changes are allowed. Coverage is checked by the freeze command itself.
+    f.write("understanding-brief.md",brief.replace("服务处理 95% 的请求","无关事实"));
+    const fail=blocked(f.ack(humanizer,"--through","humanization"));
+    expect(fail.failed_action).toBe("humanization.freeze");expect(f.readState().last_complete_step).toBe(2);
+    f.write("understanding-brief.md",brief);
+    const stopped=f.run("--through","humanization");
+    expect(stopped.status,JSON.stringify(stopped)).toBe("STOPPED");
+    expect(f.readState().last_complete_step).toBe(3);
+    expect(f.readState().step3_draft_sha256).toBe(hash(draft));
+    expect(f.readState().workflow_cursor).toBeUndefined();
+  });
+  test("research drift fails closed and returns to earlier owner on explicit repair",()=>{
+    const f=fixture();const first=action(f.run("--strategy","tutorial"),"research.collect");
+    f.write("materials.md",materials);const understand=action(f.ack(first),"research.understand");
+    f.write("understanding-brief.md",brief);f.write("materials.md",materials+"补充证据。\n");
+    expect(blocked(f.ack(understand)).failed_action).toBe("research.validate-understanding");
+    const repaired=action(f.run("--repair","research.collect"),"research.collect");
+    expect(repaired.action.token).not.toBe(first.action.token);
+    const next=action(f.ack(repaired),"research.understand");
+    expect(next.action.id).toBe("research.understand");
+    expect(JSON.parse(readFileSync(join(f.dir,"blog-memory.json"),"utf8")).materials_sha256).toBe(hash(materials+"补充证据。\n"));
+  });
+  test("visual owners are serial, optional compression only is skippable, repair returns to failed Gate",async()=>{
+    const f=fixture(3);
+    const cover=action(f.run("--through","visuals"),"visuals.cover");
+    expect(readFileSync(join(f.dir,"visual-draft.md"),"utf8")).toBe(draft);
+    blocked(f.run("--skip",cover.action.token));blocked(f.ack(cover));
+    await raster(f.dir,"cover.png");const lead=action(f.ack(cover),"visuals.infographic");
+    mkdirSync(join(f.dir,"imgs"),{recursive:true});await raster(f.dir,"imgs/00-infographic-core-summary.png");
+    f.write("visual-draft.md",draft.replace("## 机制","![导读](imgs/00-infographic-core-summary.png)\n\n## 机制"));
+    const illustrate=action(f.ack(lead),"visuals.illustrate");
+    f.write("imgs/outline.md","bad outline");
+    const compress=action(f.ack(illustrate),"visuals.compress");
+    expect(compress.action.skippable).toBe(true);
+    const failure=blocked(f.run("--skip",compress.action.token,"--through","visuals"));
+    expect(failure.failed_action).toBe("visuals.validate-visuals");
+    const repair=action(f.run("--repair","visuals.illustrate"),"visuals.illustrate");
+    await raster(f.dir,"imgs/mechanism.png");
+    f.write("visual-draft.md",readFileSync(join(f.dir,"visual-draft.md"),"utf8")+"\n![机制](imgs/mechanism.png)\n");
+    f.write("imgs/outline.md","---\ntype: flowchart\ndensity: minimal\nstyle: notion\npalette: macaron\nimage_count: 1\n---\n\n## Illustration 1\n**Position**: 机制\n**Purpose**: explain\n**Visual Content**: mechanism\n**Filename**: mechanism.png\n");
+    const stop=f.ack(repair,"--through","visuals");expect(stop.status,JSON.stringify(stop)).toBe("STOPPED");
+    expect(f.readState().last_complete_step).toBe(4);
+  });
+  test("frozen text drift prevents dispatch before raster generation",()=>{
+    const f=fixture(3);f.write("draft.md",draft+"changed");
+    expect(blocked(f.run()).error).toContain("Step 3 checkpoint");
+    expect(existsSync(join(f.dir,"visual-draft.md"))).toBe(false);
+    expect(f.readState().last_complete_step).toBe(3);
+  });
+  test("a publication scope is mandatory, an unconfirmed draft cannot be replayed or finalized",()=>{
+    const f=fixture(6,{blog:"done",wechat:"pending"});
+    const state=f.readState();state.publish_result={blog:{site_deployed:true,deployed_commit:"abc123",remote_pushed:true}};state.commit="abc123";state.pushed=true;f.write(".pipeline-state.json",JSON.stringify(state));
+    mkdirSync(join(f.dir,"imgs"));f.write("cover.png","synthetic cover");
+    f.write("visual-draft.md",draft);f.write("article.md",draft);f.write("article-wechat-source.md","测试。");f.write("image-map.json","{}");
+    // This is a fixture of a previously finalized artifact, not an assertion of successful real layout.
+    f.write("article-wechat.html","<section><p>测试。</p><p>我是 NTLx，热衷于分享 AI 观察与干货。</p></section>");
+    writePreparedArtifactManifest(f.dir);writeFinalizedArtifactManifest(f.dir);
+    expect(f.run().status).toBe("READY_FOR_PUBLICATION");
+    expect(f.run("--channels","blog").status).toBe("DONE");
+    const dispatch=action(f.run("--channels","wechat"),"publish.wechat");
+    expect(dispatch.action.capsule.input).toBe(join(f.dir,"article-wechat.html"));
+    expect(dispatch.action.capsule.cover).toBe(join(f.dir,"cover.png"));
+    expect(dispatch.action.capsule.title).toBe("控制器测试");
+    const token=dispatch.action.token;
+    const uncertain=blocked(f.run("--channels","wechat"));expect(uncertain.token).toBe(token);
+    blocked(f.run("--channels","blog,wechat"));blocked(f.run("--complete",token,"--channels","wechat"));
+    expect(f.readState().publish.wechat).toBe("pending");
+    blocked(f.run("--retry","wrong","--channels","wechat"));
+    const next=action(f.run("--retry",token,"--channels","wechat"),"publish.wechat");
+    expect(next.action.token).not.toBe(token);
+    blocked(f.run("--complete",token,"--media-id","synthetic-media","--channels","wechat"));
+    const done=f.ack(next,"--media-id","synthetic-media","--channels","wechat");
+    expect(done.status,JSON.stringify(done)).toBe("DONE");
+    expect(f.readState().publish_result.wechat).toEqual({draft_created:true,confirmation_source:"native-result-reported",media_id:"synthetic-media"});
+  });
+  test("no authorized WeChat operation while blog is pending; corrupted state is not replaced",()=>{
+    const f=fixture(5);
+    expect(f.run().status).toBe("READY_FOR_PUBLICATION");
+    blocked(f.run("--channels","wechat"));expect(f.readState().last_complete_step).toBe(5);
+    f.write(".pipeline-state.json","{broken");blocked(f.run("--channels","blog"));
+    expect(readFileSync(f.statePath,"utf8")).toBe("{broken");
+  });
+});

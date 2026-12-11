@@ -27,7 +27,7 @@ function makeFixture({
     "---",
     "title: Source uniqueness test",
     "date: 2026-07-02",
-    "summary: 用于测试来源唯一性。",
+    "summary: 用于测试来源校验。",
     "category: ai-agents",
     "blogSlug: source-uniqueness-test",
     "coverImage: cover.png",
