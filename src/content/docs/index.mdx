@@ -4,62 +4,7 @@ description: AI Agent、AI Native 工程与真实系统实践
 template: splash
 lastUpdated: false
 editUrl: false
-hero:
-  title: "NTLx's Blog"
-  tagline: AI Agent、AI Native 工程，以及真实系统里的判断与实践
-  actions:
-    - text: 最新文章
-      link: /archive/
-      icon: right-arrow
-      variant: primary
-    - text: 关于本站
-      link: /about/
-      icon: information
-      variant: secondary
 ---
+import EditorialHome from '../../components/EditorialHome.astro';
 
-import { LinkCard, CardGrid } from '@astrojs/starlight/components';
-import { getCollection } from 'astro:content';
-import ArticleList from '../../components/ArticleList.astro';
-
-export const articles = (await getCollection(
-  'docs',
-  ({ id, data }) => id.startsWith('articles/') && Boolean(data.date && data.category),
-))
-  .sort((a, b) => +b.data.date - +a.data.date);
-
-export const latestPosts = articles.slice(0, 8);
-
-export const categoryCount = (category) =>
-  articles.filter((post) => post.data.category === category).length;
-
-## 最近写的
-
-<ArticleList posts={latestPosts} />
-
-<p style="text-align:right;margin-top:1rem;"><a href="/archive/">查看全部 {articles.length} 篇文章 →</a></p>
-
-## 长期关注
-
-<p style="text-align:right;margin-top:-0.75rem;"><a href="/topics/">查看全部专题 →</a></p>
-
-<CardGrid>
-  <LinkCard title={`Agent 与工具链 · ${categoryCount('ai-agents')}`} href="/articles/ai-agents/" description="Agent 架构、MCP、Harness、记忆、评估与长期运行" />
-  <LinkCard title={`AI 行业洞察 · ${categoryCount('ai-industry')}`} href="/articles/ai-industry/" description="企业 AI、产品、组织、商业模型与产业变化" />
-  <LinkCard title={`AI 编程实践 · ${categoryCount('ai-coding')}`} href="/articles/ai-coding/" description="AI Coding、工程方法论、开发效率与技术债" />
-  <LinkCard title={`模型与研究 · ${categoryCount('ai-models')}`} href="/articles/ai-models/" description="模型能力、评测、论文与前沿研究" />
-  <LinkCard title={`安全 · ${categoryCount('security')}`} href="/articles/security/" description="AI 安全、网络安全、漏洞、边界与治理" />
-  <LinkCard title={`工程案例 · ${categoryCount('engineering')}`} href="/articles/engineering/" description="真实系统、基础设施与工程设计复盘" />
-</CardGrid>
-
-## 技术笔记
-
-这里保留更偏 Reference 的长期维护内容，与按时间发布的博客文章分开。<br />
-<a href="/notes/">进入技术笔记总览 →</a>
-
-<CardGrid>
-  <LinkCard title="AI 工具" href="/ai-tools/install-cli-tools/" description="Claude Code、AI Coding CLI、MCP 与本地工具配置" />
-  <LinkCard title="系统与运维" href="/operating-systems/linux/arch-linux/" description="Linux、NAS、虚拟化、HPC 与网络工具" />
-  <LinkCard title="DevOps" href="/devops/shell-terminal/bash/" description="Shell、Git、编辑器、服务与自动化" />
-  <LinkCard title="生物信息学" href="/bioinformatics/snakemake-benchmark/" description="工作流与科研计算实践" />
-</CardGrid>
+<EditorialHome />

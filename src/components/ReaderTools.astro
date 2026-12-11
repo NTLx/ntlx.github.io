@@ -1,0 +1,97 @@
+<div class="reader-tools" data-reader-tools hidden>
+  <div class="editorial-progress" aria-hidden="true"><div data-reader-progress></div></div>
+  <button type="button" data-reader-focus aria-pressed="false">专注模式</button>
+  <button type="button" data-reader-bookmark aria-pressed="false">书签</button>
+  <details>
+    <summary>阅读设置 Aa</summary>
+    <div class="reader-settings">
+      <label>字号<select data-reader-setting="size"><option value="17">17 px</option><option value="19" selected>19 px</option><option value="22">22 px</option></select></label>
+      <label>行高<select data-reader-setting="line"><option value="1.65">紧凑</option><option value="1.9" selected>舒适</option><option value="2.15">宽松</option></select></label>
+      <label>宽度<select data-reader-setting="width"><option value="38">窄</option><option value="46" selected>标准</option><option value="54">宽</option></select></label>
+      <button type="button" data-reader-reset>恢复默认</button>
+    </div>
+  </details>
+  <button class="reader-resume" type="button" data-reader-resume hidden>继续上次阅读</button>
+  <span class="reader-status" role="status" data-reader-status></span>
+</div>
+<script>
+  const tools = document.querySelector('[data-reader-tools]');
+  if (tools instanceof HTMLElement) {
+    const root = document.documentElement;
+    const content = document.querySelector('.sl-markdown-content');
+    const key = 'ntlx-reader-v2';
+    const pathKey = 'ntlx-reader-position:' + location.pathname;
+    const bookmarkKey = 'ntlx-reader-bookmark:' + location.pathname;
+    const get = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
+    const put = (k: string,v: string) => { try { localStorage.setItem(k,v); return true; } catch { return false; } };
+    const controls = [...tools.querySelectorAll<HTMLSelectElement>('select[data-reader-setting]')];
+    const defaults = {size:'19',line:'1.9',width:'46'};
+    const values = {...defaults};
+    try {
+      const saved = JSON.parse(get(key) ?? '{}');
+      for (const select of controls) {
+        const name = select.dataset.readerSetting as keyof typeof defaults;
+        if ([...select.options].some(o=>o.value===saved[name])) values[name]=saved[name];
+      }
+    } catch {}
+    const apply = () => {
+      root.style.setProperty('--ed-reader-size',values.size+'px');
+      root.style.setProperty('--ed-reader-line',values.line);
+      root.style.setProperty('--ed-reader-width',values.width+'rem');
+      for(const select of controls) select.value=values[select.dataset.readerSetting as keyof typeof defaults];
+    };
+    apply();
+    const status = tools.querySelector('[data-reader-status]');
+    const say = (message: string) => { if(status) status.textContent=message; };
+    for(const select of controls) select.addEventListener('change',()=>{
+      values[select.dataset.readerSetting as keyof typeof defaults]=select.value; apply(); put(key,JSON.stringify(values));
+    });
+    tools.querySelector('[data-reader-reset]')?.addEventListener('click',()=>{ Object.assign(values,defaults);apply();put(key,JSON.stringify(values)); });
+    const focus=tools.querySelector('[data-reader-focus]');
+    const setFocus=(active:boolean)=>{root.toggleAttribute('data-reader-focus',active);focus?.setAttribute('aria-pressed',String(active));if(focus)focus.textContent=active?'退出专注':'专注模式';};
+    focus?.addEventListener('click',()=>setFocus(!root.hasAttribute('data-reader-focus')));
+    const bookmark=tools.querySelector('[data-reader-bookmark]');
+    const updateBookmark=()=>{const saved=get(bookmarkKey)==='1';bookmark?.setAttribute('aria-pressed',String(saved));if(bookmark)bookmark.textContent=saved?'已收藏':'书签';};
+    updateBookmark();
+    bookmark?.addEventListener('click',()=>{if(put(bookmarkKey,get(bookmarkKey)==='1'?'0':'1')){updateBookmark();say(get(bookmarkKey)==='1'?'书签已保存到本机':'书签已移除');}else say('无法访问浏览器存储');});
+    const progress=tools.querySelector<HTMLElement>('[data-reader-progress]');
+    const resume=tools.querySelector<HTMLButtonElement>('[data-reader-resume]');
+    const saved=Number(get(pathKey));
+    const position=()=> {
+      if(!content) return 0;
+      const rect=content.getBoundingClientRect();
+      const available=Math.max(1,rect.height-innerHeight*.5);
+      return Math.min(1,Math.max(0,-rect.top/available));
+    };
+    if(resume && Number.isFinite(saved) && saved>.03 && saved<.98 && !location.hash && content) {
+      resume.hidden=false;
+      resume.addEventListener('click',()=>{
+        const rect=content.getBoundingClientRect();
+        window.scrollTo(0,window.scrollY+rect.top+saved*Math.max(1,rect.height-innerHeight*.5));
+        resume.hidden=true;
+      });
+    }
+    let frame=0, dirty=false;
+    const render=()=>{frame=0;if(progress)progress.style.transform='scaleX('+position()+')';};
+    const onScroll=()=>{dirty=true;if(!frame)frame=requestAnimationFrame(render);};
+    const save=()=>{if(dirty){put(pathKey,String(position()));dirty=false;}};
+    addEventListener('scroll',onScroll,{passive:true});
+    addEventListener('resize',()=>{if(!frame)frame=requestAnimationFrame(render);},{passive:true});
+    addEventListener('pagehide',save);
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')save();});
+    tools.hidden=false;render();
+  }
+</script>
+<style>
+.reader-tools { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; letter-spacing:0; font:500 .75rem var(--ed-ui); }
+.reader-tools[hidden],.reader-resume[hidden] { display:none; }
+.reader-tools :is(button,summary) { border:1px solid var(--ed-rule); background:transparent; color:var(--ed-ink); padding:.45rem .6rem; cursor:pointer; min-height:2.2rem; }
+.reader-tools button[aria-pressed="true"] { color:var(--ed-accent); border-color:var(--ed-accent); }
+.reader-tools details { position:relative; }
+.reader-settings { position:absolute; z-index:var(--sl-z-index-navbar); inset-inline-end:0; top:calc(100% + .4rem); width:min(15rem,calc(100vw - 2rem)); background:var(--ed-paper); border:1px solid var(--ed-rule); padding:.8rem; box-shadow:var(--sl-shadow-md); display:grid; gap:.8rem; }
+.reader-settings label { display:flex; justify-content:space-between; align-items:center; gap:.5rem; }
+.reader-settings select { max-width:8rem; color:var(--ed-ink); background:var(--ed-panel); border:1px solid var(--ed-rule); padding:.3rem; }
+.editorial-progress { position:fixed; inset:calc(var(--sl-nav-height) - 2px) 0 auto; height:2px; z-index:calc(var(--sl-z-index-navbar) + 1); pointer-events:none; }
+.editorial-progress > div { width:100%; height:100%; transform-origin:left; transform:scaleX(0); background:var(--ed-accent); }
+.reader-status { position:absolute; width:1px;height:1px;overflow:hidden;clip-path:inset(50%); }
+</style>

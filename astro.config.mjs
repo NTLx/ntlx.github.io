@@ -85,6 +85,7 @@ export default defineConfig({
 			// 博客展示层覆盖：保留 Starlight 内容/搜索能力，文章使用博客化导航与元数据。
 			components: {
 				Head: './src/components/Head.astro',
+				PageFrame: './src/components/PageFrame.astro',
 				Header: './src/components/Header.astro',
 				Sidebar: './src/components/Sidebar.astro',
 				PageTitle: './src/components/PageTitle.astro',

@@ -1,95 +1,41 @@
 ---
-const PAGE_TITLE_ID = '_top';
-
+import ReaderTools from './ReaderTools.astro';
 const { entry } = Astro.locals.starlightRoute;
 const data = entry.data;
-const isArticle = entry?.id?.startsWith('articles/') && data?.date && data?.category;
-
-const categoryLabels = {
-  'ai-coding': 'AI 编程实践',
-  'ai-agents': 'Agent 与工具链',
-  'ai-industry': 'AI 行业洞察',
-  'ai-models': '模型与研究',
-  security: '安全',
-  engineering: '工程案例',
-};
-
-const fmtDate = (d) => {
-  if (!d) return '';
-  const date = new Date(d);
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
-};
+const isArticle = entry.id.startsWith('articles/') && Boolean(data.date && data.category);
+const categoryLabels = {'ai-coding':'AI 编程实践','ai-agents':'Agent 与工具链','ai-industry':'AI 行业洞察','ai-models':'模型与研究',security:'安全',engineering:'工程案例'};
+const date = d => new Date(d).toISOString().slice(0,10);
+const body = entry.body ?? '';
+const prose = body.replace(/```[\s\S]*?```/g,'').replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/https?:\/\/\S+/g,'');
+const cjk = (prose.match(/\p{Script=Han}/gu) ?? []).length;
+const words = (prose.replace(/\p{Script=Han}/gu,' ').match(/[\p{L}\p{N}]+/gu) ?? []).length;
+const minutes = Math.max(1,Math.ceil(cjk/350+words/220));
 ---
-
-{isArticle && (
-  <div class="article-kicker">
-    <a href={`/articles/${data.category}/`}>{categoryLabels[data.category] ?? data.category}</a>
-    <span aria-hidden="true">·</span>
-    <time datetime={fmtDate(data.date)}>{fmtDate(data.date)}</time>
-    {data.updated && (
-      <>
-        <span aria-hidden="true">·</span>
-        <span>更新于 {fmtDate(data.updated)}</span>
-      </>
-    )}
+{isArticle ? (
+  <div class="editorial-title">
+    <div class="article-kicker">
+      <a href={'/articles/'+data.category+'/'}>{categoryLabels[data.category] ?? data.category}</a>
+      <time datetime={date(data.date)}>{date(data.date)}</time>
+      <span>约 {minutes} 分钟阅读</span>
+      {data.updated && <span>更新于 {date(data.updated)}</span>}
+    </div>
+    <h1 id="_top">{data.title}</h1>
+    {data.description && <p class="article-deck">{data.description}</p>}
+    <div class="article-byline"><span>NTLx / AUTHOR</span><ReaderTools /></div>
+    {data.tags?.length > 0 && <div class="article-tags" aria-label="文章标签">{data.tags.map(tag=><a href={'/archive/?q='+encodeURIComponent(tag)}>{tag}</a>)}</div>}
   </div>
+) : (
+  <h1 id="_top" class:list={['editorial-page-title',{'masthead':entry.id==='index'}]}>{entry.id==='index' ? "NTLx." : data.title}</h1>
 )}
-<h1 id={PAGE_TITLE_ID}>{data.title}</h1>
-{isArticle && data.description && <p class="article-deck">{data.description}</p>}
-{isArticle && data.tags?.length > 0 && (
-  <div class="article-tags" aria-label="文章标签">
-    {data.tags.map((tag) => <span>{tag}</span>)}
-  </div>
-)}
-
 <style>
-  @layer starlight.core {
-    h1 {
-      margin-top: 1rem;
-      font-size: var(--sl-text-h1);
-      line-height: var(--sl-line-height-headings);
-      font-weight: 650;
-      color: var(--sl-color-white);
-      text-wrap: balance;
-    }
-
-    .article-kicker {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.45rem;
-      margin-top: 1rem;
-      color: var(--sl-color-gray-3);
-      font-size: var(--sl-text-sm);
-    }
-
-    .article-kicker a {
-      color: var(--sl-color-accent-high);
-      text-decoration: none;
-      font-weight: 600;
-    }
-
-    .article-deck {
-      max-width: 52rem;
-      margin: 0.85rem 0 0;
-      color: var(--sl-color-gray-2);
-      font-size: var(--sl-text-lg);
-      line-height: 1.7;
-    }
-
-    .article-tags {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.45rem;
-      margin-top: 0.9rem;
-    }
-
-    .article-tags span {
-      padding: 0.2rem 0.5rem;
-      border: 1px solid var(--sl-color-gray-5);
-      border-radius: 999px;
-      color: var(--sl-color-gray-3);
-      font-size: var(--sl-text-xs);
-      line-height: 1.4;
-    }
-  }
+h1 { color:var(--ed-ink); font-family:var(--ed-serif); font-size:clamp(2.1rem,4.4vw,3.75rem); line-height:1.16; letter-spacing:-.03em; text-wrap:balance; overflow-wrap:anywhere; margin:0; }
+.masthead { font-size:clamp(4.2rem,11vw,9rem); line-height:.96; letter-spacing:-.07em; font-weight:700; padding:.3rem 0 .55rem; }
+.editorial-title { padding-top:clamp(.6rem,3vw,2.1rem); }
+.article-kicker { display:flex; flex-wrap:wrap; gap:.5rem 1rem; font-family:var(--ed-ui); font-size:.78rem; font-variant-numeric:tabular-nums; color:var(--ed-muted); margin-bottom:1.2rem; }
+.article-kicker a { color:var(--ed-accent); font-weight:650; text-decoration:none; }
+.article-deck { font-family:var(--ed-reading); font-size:clamp(1.2rem,2vw,1.4rem); line-height:1.8; color:var(--ed-muted); margin-top:1.1rem; }
+.article-byline { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:.6rem; border-block:1px solid var(--ed-rule); padding:.75rem 0; margin-top:1.5rem; font:600 .72rem var(--ed-ui); letter-spacing:.1em; color:var(--ed-muted); }
+.article-tags { display:flex; flex-wrap:wrap; gap:.5rem 1rem; margin-top:.8rem; }
+.article-tags a { font:.78rem var(--ed-ui); color:var(--ed-muted); text-decoration:none; border-bottom:1px solid var(--ed-rule); padding:.25rem 0; overflow-wrap:anywhere; }
+.article-tags a:hover { color:var(--ed-accent); border-color:var(--ed-accent); }
 </style>
