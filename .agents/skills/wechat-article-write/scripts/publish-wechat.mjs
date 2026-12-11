@@ -128,7 +128,8 @@ function loadContext(slug) {
   assertHtmlIntegrity(html, authorProfile);
 
   const state=readState(slug);
-  if (state?.last_complete_step < 5 || !["done","blocked"].includes(getPublishState(slug).blog)) {
+  const blog=getPublishState(slug).blog;
+  if (!state||state.last_complete_step < 5 || !(blog==="blocked"||blog==="done"&&state.publish_result?.blog?.site_deployed===true)) {
     throw new Error("blog publish is still pending or failed; complete or explicitly block the blog track before WeChat draft delegation");
   }
   assertFinalizedArtifactFreshness(base);
@@ -173,7 +174,7 @@ markWechatDone(options.slug, {
   sourceUrl: context.canonicalSourceUrl,
   wechatSourceUrl,
   publish_result: {
-    wechat: { draft_created: true, ...(options.mediaId ? { media_id: options.mediaId } : {}) },
+    wechat: { draft_created: true, confirmation_source: "native-result-reported", ...(options.mediaId ? { media_id: options.mediaId } : {}) },
   },
 });
 process.stdout.write(JSON.stringify({

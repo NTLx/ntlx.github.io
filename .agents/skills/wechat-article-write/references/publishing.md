@@ -2,14 +2,14 @@
 
 ## Build
 
-正常执行由 `pipeline.mjs` 复用 hosting preflight 与 artifact freshness，跳过 FROZEN hosting 和已准备的 source。单独诊断可用 `step5-build.mjs <date-slug> --hosting-status`；局部修复见 [adapter-gzh-design.md](adapter-gzh-design.md#owner-local-repair)。
+正常执行由 `advance.mjs` 复用 hosting preflight 与 artifact freshness，跳过 FROZEN hosting 和已准备的 source。单独诊断可用 `step5-build.mjs <date-slug> --hosting-status`；局部修复见 [adapter-gzh-design.md](adapter-gzh-design.md#owner-local-repair)。
 
 Main 直接调用 `github-image-hosting`，将 `visual-draft.md` 实际引用的最终 `imgs/` raster 集合、业务 folder `wechat-articles`、稳定命名前缀和
 `image-map.json` 输出路径传入其当前 SKILL.md 契约，由该 Skill 生成 manifest。它负责 repo 配置、远端
 状态、冲突、重试和 CDN URL。
 
 路由器发出的 prepare 命令不执行上传、不访问 GitHub API、不定位第三方 uploader，只消费 `image-map.json`，完成本地图片
-引用替换并生成 `article.md`、`article-wechat-source.md`。构建输入为 `visual-draft.md`，不改写冻结的 `draft.md`。随后 Main 按 adapter-gzh-design.md 调用 `gzh-design` 生成原生 clean HTML 和 matching preview；Skill 自己完成主题选择、validator 和 preview，再运行 `--finalize-only` 生成稳定发布名。
+引用替换并生成 `article.md`、`article-wechat-source.md`。构建输入为 `visual-draft.md`，不改写冻结的 `draft.md`。随后 Main 按 adapter-gzh-design.md 调用 `gzh-design` 生成原生 clean HTML 和 matching preview；Skill 自己完成主题选择、validator 和 preview，controller 自动运行 `--finalize-only` 生成稳定发布名。
 finalize 只做 repository-specific structural/integrity Gate，不修改 HTML。
 
 最终保留：`article.md`（CDN 图片、博客链接）、`article-wechat-source.md`（本地图片、纯文本 URL）、
@@ -24,10 +24,10 @@ Step 3/4 让 manifest 变旧，才允许重建。
 
 ## Publish
 
-只执行用户授权的渠道；已完成渠道跳过，单渠道任务在该渠道确认后结束。双轨任务 Main 按 blog-first 顺序执行 blog publish、Pages reconciliation、WeChat prepare、`baoyu-post-to-wechat`
+只执行用户授权的渠道；已完成渠道跳过，单渠道任务在该渠道确认后结束。双轨任务 controller 按 blog-first 顺序执行 blog publish、Pages reconciliation、WeChat prepare、`baoyu-post-to-wechat`
 和 finalize。博客先运行 `publish-blog.mjs`：写入公开文章后，它直接复用仓库唯一的 `npm run verify`
 契约，再 commit/push 与记录状态；不要在 Parent Skill 内复制 `check:tags` 等仓库 policy。push 成功只证明
-remote commit 已存在，不代表 GitHub Pages 已 deploy，也不得把 blog 标成 `done`。随后 Main 运行
+remote commit 已存在，不代表 GitHub Pages 已 deploy，也不得把 blog 标成 `done`。随后 controller 运行
 `reconcile-blog-deploy.mjs --wait`，把该 commit 与 `deploy.yml` workflow 绑定，并在 workflow success 后
 探活 canonical `sourceUrl`；两项都成立才写 `site_deployed: true` 和 `publish.blog = done`。CI 明确失败、
 等待超时或部署证据不可得时保留可恢复状态，不得以 push 代替上线证据。
@@ -39,7 +39,7 @@ remote commit 已存在，不代表 GitHub Pages 已 deploy，也不得把 blog 
 `SKILL.md` 与项目 `EXTEND.md`，选择 API/browser/remote-api，获取 token，上传图片和 cover，并创建草稿。
 Main 不调用其内部 API script；Skill 失败时重试该 Skill，创建草稿不等于群发。
 
-失败时重新运行 `pipeline.mjs <date-slug> --channels <authorized>`，只恢复需要的博客部署确认或微信子状态。博客 commit 已 push 时不得重新
+失败时重新运行 `advance.mjs <date-slug> --channels <authorized>`，只恢复需要的博客部署确认或微信子状态。博客 commit 已 push 时不得重新
 发布文章来“碰碰运气”；直接重跑 reconciliation。`publish_result.blog.site_deployed` 为 `true` 才代表
 线上已确认，`null` 表示证据不足，`false` 表示已观察到明确失败。
 
@@ -54,3 +54,10 @@ FROZEN。Main 重新打开最终封面并通过 Step 4，再运行 prepare（复
 若扩展名变化需要修改 frontmatter.coverImage，按文本变更回到 Step 3，再生成一致的视觉稿；
 hosting preflight 仍按实际 visual-draft / imgs identity 判断。
 即使封面仍存在、格式正确，也不能直接用旧 manifest 发布。
+
+
+### 外部副作用恢复
+
+Controller 持有待执行任务 token，不在调用之间持锁。同一文章只允许一个活跃执行者；不同 Harness 可顺序接手，不能并发操作同一篇文章。微信任务首次派发后若中断，后续不自动重新派发；检查原生草稿箱，确认既有成功才用 `--complete <token>` 携带 media ID 或 `--confirmed-draft`。只有取得未创建的证据才用 `--retry <token>`。`native-result-reported` 是原生结果经执行者转达，不等于 controller 独立访问微信核验。
+
+博客 commit/push 中断时核对仓库路径、提交与远端，不覆盖已有文章，不重跑原发布脚本来重新 commit。若确实未写入且不存在冲突文件，`--retry <token>` 可恢复；若已存在 commit，则手动恢复该 commit 的推送，使用已验证的 commit 运行 reconciliation 恢复业务状态。已授权的博客状态仍需部署证据。

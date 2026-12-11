@@ -14,7 +14,7 @@ import { assertFinalizedArtifactFreshness, sha256File } from "./artifact-integri
 const commands = new Set(["step1-collect.mjs","select-related-articles.mjs","validate-understanding.mjs","step2-write.mjs","step3-polish.mjs","step4-images.mjs","step5-build.mjs","publish-blog.mjs","reconcile-blog-deploy.mjs","publish-wechat.mjs"]);
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build] [--complete <token> [--media-id <id> | --confirmed-draft] | --skip <token> | --repair <action-id>]";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build] [--complete <token> [--media-id <id> | --confirmed-draft] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
@@ -25,7 +25,7 @@ function parse(argv) {
     if(seen.has(k)) throw Error("duplicate option: "+k);
     seen.add(k);
     if(k==="--confirmed-draft"){o.confirmed=true;continue;}
-    if(!["--strategy","--channels","--through","--complete","--skip","--repair","--media-id"].includes(k)) throw Error("unknown option: "+k);
+    if(!["--strategy","--channels","--through","--complete","--skip","--repair","--retry","--media-id"].includes(k)) throw Error("unknown option: "+k);
     const v=rest.shift();if(!v||v.startsWith("--"))throw Error("missing value for "+k);
     if(k==="--channels")o.channels=v.split(",").sort();
     else if(k==="--media-id")o.mediaId=v;
@@ -35,7 +35,7 @@ function parse(argv) {
   if(o.strategy&&!STRATEGIES.includes(o.strategy))throw Error("invalid strategy");
   if(o.through&&!workflow.stages.some(s=>s.id===o.through&&s.id!=="publish"))throw Error("invalid through stage");
   if(o.through&&o.channels.length)throw Error("--through and --channels are mutually exclusive");
-  if([o.complete,o.skip,o.repair].filter(Boolean).length>1)throw Error("choose exactly one acknowledgement or repair");
+  if([o.complete,o.skip,o.repair,o.retry].filter(Boolean).length>1)throw Error("choose exactly one acknowledgement or repair");
   if((o.mediaId||o.confirmed)&&!o.complete)throw Error("draft confirmation requires --complete");
   if(o.mediaId&&(!/^[A-Za-z0-9_-]{1,256}$/u.test(o.mediaId)))throw Error("invalid media id");
   return o;
@@ -75,8 +75,10 @@ function taskPayload(stage,action,base,cursor,resumed,state){
     ...(["visuals.cover","visuals.infographic","visuals.illustrate"].includes(action.id)?["baoyu-image-gen"]:[])
   ]);
   if(missing.length&&!action.skippable)return {status:"BLOCKED",stage:stage.id,error:"missing required Skill: "+missing.join(", ")};
+  const absent=(action.inputs??[]).filter(p=>!existsSync(resolve(base,p)));
+  if(absent.length)return {status:"BLOCKED",stage:stage.id,error:"missing task input: "+absent.join(", ")+"; restore the owning artifact before proceeding"};
   return {status:"ACTION_REQUIRED",stage:stage.id,action:{
-    id:action.id,token:cursor.pending.token,kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
+    id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
     task:action.task,inputs:(action.inputs??[]).map(p=>resolve(base,p)),outputs:action.outputs??[],
     references:[...stage.references,...(stage.strategy?["references/strategy-"+state.strategy+".md"]:[])].map(p=>resolve(skillDir,p)),
     ...(action.capsule?{capsule:action.capsule}:{}),...(action.when?{when:action.when}:{}),
@@ -99,18 +101,18 @@ function main(o){
     if(!state&&!o.strategy)throw Error("initialize with --strategy reader-response|tutorial|news-digest");
     if(o.strategy&&state?.strategy&&state.strategy!==o.strategy)throw Error("existing strategy cannot be silently changed");
     state=initState(o.slug,o.strategy);
-    let request=o.complete?"complete":o.skip?"skip":o.repair?"repair":null;
+    let request=o.complete?"complete":o.skip?"skip":o.repair?"repair":o.retry?"retry":null;
     for(let loop=0;loop<80;loop++){
       state=readState(o.slug);
       let step=nextStep(o.slug);
-      if(step==="done"){if(request)throw Error("no pending action");return emit({status:"DONE",publish:state.publish});}
+      if(step==="done"){if(request)throw Error("no pending action");if(state.workflow_cursor)saveCursor(o.slug,null);return emit({status:"DONE",publish:state.publish});}
       const stage=stageFor(step);if(!stage)throw Error("no stage for "+step);
       if(o.through&&workflow.stages.indexOf(stage)>workflow.stages.findIndex(s=>s.id===o.through)){
         if(request)throw Error("acknowledgement does not belong to current stage");
         return emit({status:"STOPPED",through:o.through,last_complete_step:state.last_complete_step});
       }
       if(stage.id==="publish"&&!o.channels.length){
-        if(request)throw Error("publication acknowledgement requires explicit authorized channels");
+        if(request||state.workflow_cursor?.stage==="publish"&&(state.workflow_cursor.pending||state.workflow_cursor.wechatConfirmation))throw Error("unresolved publication task requires explicit originally authorized channels");
         return emit({status:"READY_FOR_PUBLICATION",publish:state.publish});
       }
       let c=state.workflow_cursor;
@@ -140,13 +142,30 @@ function main(o){
         // A durable push/block checkpoint proves that the existing operation reached its business boundary.
         // Otherwise its outcome is ambiguous: never retry commit/push automatically.
         if(state.last_complete_step>=6&&(state.commit||state.publish.blog==="blocked")){
-          delete c.pending;c.index++;saveCursor(o.slug,c);continue;
+          if(request&&request!=="retry")throw Error("blog operation already has durable evidence; resume without acknowledgement");
+          if(request==="retry"&&o.retry!==c.pending.token)throw Error("stale retry token");
+          delete c.pending;c.index++;saveCursor(o.slug,c);request=null;continue;
         }
-        return blocked(stage.id,"blog command may have produced an external side effect; inspect Git commit/push and recover its checkpoint before proceeding",{action:c.pending.id});
+        if(request==="retry"&&o.retry===c.pending.token){delete c.pending;saveCursor(o.slug,c);request=null;continue;}
+        return blocked(stage.id,"blog command may have produced an external side effect; inspect Git target, commit and remote before retry. If and only if no commit/push or conflicting file exists, --retry TOKEN permits a new attempt; otherwise recover the existing commit.",{action:c.pending.id,token:c.pending.token});
       }
       if(c.pending){
         const a=eligible.get(c.pending.id);
-        if(!a)return blocked(stage.id,"pending task no longer matches current artifact or publication conditions; reconcile its existing output before resuming");
+        if(!a){
+          // Manual recovery can make the previous local-commit task objectively obsolete.
+          if(c.pending.id==="publish.recover-blog"&&state.publish.blog==="done"&&state.publish_result?.blog?.site_deployed===true){
+            if(request&&!(request==="complete"&&o.complete===c.pending.token))throw Error("stale task token");
+            delete c.pending;c.index++;saveCursor(o.slug,c);request=null;continue;
+          }
+          return blocked(stage.id,"pending task no longer matches current artifact or publication conditions; reconcile its existing output before resuming");
+        }
+        if(a.id==="publish.wechat"&&request==="retry"){
+          if(o.retry!==c.pending.token)throw Error("stale retry token");
+          assertFinalizedArtifactFreshness(base);
+          if(c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("publication manifest changed; reconcile existing draft before any retry");
+          delete c.pending;saveCursor(o.slug,c);request=null;continue;
+        }
+        if(a.id==="publish.wechat"&&!request)return blocked(stage.id,"WeChat draft creation outcome is unknown. Inspect the native draft box; acknowledge actual existing success with --complete TOKEN and media id/confirmed draft, or --retry TOKEN only after independently establishing no draft was created.",{action:a.id,token:c.pending.token});
         if(!request){const result=taskPayload(stage,a,base,c,true,state);return emit(result,result.status==="BLOCKED"?2:0);}
         if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion or permitted skip");
         if((o.complete??o.skip)!==c.pending.token)throw Error("stale or mismatched task token");
@@ -202,12 +221,14 @@ function main(o){
       const result=runCommand(action,args);
       const after=readState(o.slug);
       if(!result.ok){
+        // Only known pre-write failures can be retried without an ambiguous external-write acknowledgement.
+        if(action.id==="publish.blog"&&[1,2,6,7].includes(result.code))delete c.pending;
         // A failed blog publication may have written a durable block; otherwise remain ambiguous.
         if(action.id!=="publish.blog"||after.last_complete_step>=6&&(after.commit||after.publish.blog==="blocked"))delete c.pending;
         c.failed=action.id;
         if(action.id==="publish.reconcile"&&after.publish.blog==="blocked"&&o.channels.includes("wechat"))c.index++;
         saveCursor(o.slug,c);
-        return blocked(stage.id,diagnostic(result),{failed_action:action.id});
+        return blocked(stage.id,diagnostic(result),{failed_action:action.id,...(c.pending?{token:c.pending.token,external_effect_uncertain:true}:{})});
       }
       delete c.pending;delete c.failed;
       if(action.id==="publish.prepare-wechat"){

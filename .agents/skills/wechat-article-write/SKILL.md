@@ -47,7 +47,8 @@ The controller runs registered deterministic commands itself; it returns one sem
   `--confirmed-draft` when the native mode has no id. Never infer remote success from local files.
 - BLOCKED: inspect the actual diagnostic and references/troubleshooting.md, repair the owning input
   and rerun the controller. Use `--repair <action-id>` only for a failed Gate that needs its earlier
-  semantic owner. Do not resubmit uncertain remote writes. Stop on unresolved ambiguity.
+  semantic owner. Do not resubmit uncertain remote writes. Use `--retry <token>` only after
+  verifying no external side effect occurred. Stop on unresolved ambiguity.
 - DONE / STOPPED / READY_FOR_PUBLICATION: report confirmed results and stop at the requested boundary.
 
 `workflow.json` defines the actions; `pipeline.mjs <date-slug>` is read-only diagnostics, not the

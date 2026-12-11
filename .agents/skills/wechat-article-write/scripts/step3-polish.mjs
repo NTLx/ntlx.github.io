@@ -12,6 +12,7 @@ import { sha256File } from "./artifact-integrity-lib.mjs";
 import { assertTextOnlyDraft } from "./visual-draft-lib.mjs";
 import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 
 const slug = process.argv[2];
 if (!slug) { process.stderr.write("usage: step3-polish.mjs <date-slug>\n"); process.exit(1); }
@@ -53,6 +54,9 @@ if (state?.allow_no_references !== true && !/^## 参考资料/m.test(body)) {
   fail(2, "缺少 ## 参考资料 区块；若确无参考资料，复用 Step 2 的 allow_no_references 状态");
 }
 
+// Recheck Step 2 invariants on the post-Humanizer bytes without regressing state.
+const draftCheck=spawnSync(process.execPath,["run",resolve(import.meta.dir,"step2-write.mjs"),slug,"--validate-only",...(state.allow_no_references===true?["--allow-no-references"]:[])],{encoding:"utf8",shell:false});
+if(draftCheck.status!==0) fail(4,"final draft violates Step 2 invariant: "+(draftCheck.stderr||draftCheck.stdout||draftCheck.error?.message||"unknown validation failure").trim().slice(-1200));
 // Freeze only the exact bytes whose claims and structural invariants were checked.
 const briefPath = resolve(postsRoot(), slug, "understanding-brief.md");
 if (!existsSync(briefPath)) fail(2, "understanding-brief.md missing; cannot freeze draft");

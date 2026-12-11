@@ -2,7 +2,7 @@
 /** Small state-v2 CLI used to resume the article workflow. */
 
 import {
-  initState, loadState, markBlogBlocked, markStepFailed,
+  initState, loadState, markStepFailed,
   markWechatFailed, nextStep, getPublishState, setStrategy,
 } from "./state-lib.mjs";
 
@@ -10,7 +10,7 @@ const STRATEGIES = new Set(["reader-response", "tutorial", "news-digest"]);
 const COMMANDS = new Set(["init", "get", "next", "done", "fail", "blog", "wechat", "dump", "strategy"]);
 
 function usage() {
-  process.stdout.write(`state.mjs <command> <date-slug> [args...]\n\ninit/get/next/dump: inspect or create state\ndone: retired; only a successful Gate may advance state\nfail: request recovery of a numeric Step 1-6\nblog: blocked|get（done 只能由 reconcile-blog-deploy.mjs 写入）\nwechat: failed|get [error] (completion through publish-wechat.mjs)\nstrategy: set|get (reader-response|tutorial|news-digest)\n`);
+  process.stdout.write(`state.mjs <command> <date-slug> [args...]\n\ninit/get/next/dump: inspect or create state\ndone: retired; only a successful Gate may advance state\nfail: request recovery of a numeric Step 1-6\nblog: get（由发布与部署脚本记录状态，不允许手动声明 blocked/done）\nwechat: failed|get [error] (completion through publish-wechat.mjs)\nstrategy: set|get (reader-response|tutorial|news-digest)\n`);
 }
 
 function fail(message) { process.stderr.write(`state.mjs: ${message}\n`); process.exit(1); }
@@ -33,16 +33,17 @@ switch (cmd) {
   }
   case "fail": {
     const step = Number(rest[0]);
-    if (!Number.isFinite(step) || step < 1 || step > 6) fail("fail expects Step 1-6");
+    const state=loadState(slug);
+    if (!state||!Number.isInteger(step)||step<1||step>Math.min(state.last_complete_step+1,6)) fail("fail must refer to an existing or next business phase");
     const error = rest.slice(1).join(" ") || "unknown error";
     markStepFailed(slug, step, error); process.stdout.write(`ok: step ${step} failed\n`); break;
   }
   case "blog": {
     const action = rest[0];
     if (action === "done") fail("blog done is derived from deployment evidence; run reconcile-blog-deploy.mjs");
-    else if (action === "blocked") markBlogBlocked(slug);
+    else if (action === "blocked") fail("blog blocked requires actual publication evidence; use the owning publish/reconcile command");
     else if (action === "get") { process.stdout.write(`${getPublishState(slug).blog}\n`); break; }
-    else fail("blog expects blocked|get");
+    else fail("blog expects get");
     process.stdout.write(`ok: blog ${action}\n`); break;
   }
   case "wechat": {
