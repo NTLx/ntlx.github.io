@@ -1,7 +1,7 @@
 /** Single workflow definition; no agent runner, state writes, or external effects. */
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { sha256File, hostingStatusFor, readArtifactManifest, publicationIdentityMatches, validatePreparedArtifactFreshness, assertMappedArtifactsUnchanged } from "./artifact-integrity-lib.mjs";
+import { assertStep4Freshness, sha256File, hostingStatusFor, readArtifactManifest, publicationIdentityMatches, validatePreparedArtifactFreshness, assertMappedArtifactsUnchanged } from "./artifact-integrity-lib.mjs";
 export const skillDir = resolve(import.meta.dir, "..");
 export const workflow = JSON.parse(readFileSync(resolve(skillDir, "workflow.json"), "utf8"));
 export const STRATEGIES = ["reader-response","tutorial","news-digest"];
@@ -108,6 +108,10 @@ export function selectActions(stage, {slug, state, postDir, channels=[]}) {
   if (["visuals","build"].includes(stage.id)) {
     const problem = frozenDraftProblem(postDir,state);
     if (problem) return {actions:[],blocked:[problem]};
+  }
+  if (stage.id === "build") {
+    try { assertStep4Freshness(postDir, state); }
+    catch (error) { return {actions:[],blocked:[error.message]}; }
   }
   const build = stage.id === "build" ? buildRoute(postDir, state) : null;
   const publication = stage.id === "publish" ? publicationRoute(state, channels) : null;

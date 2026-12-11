@@ -6,7 +6,7 @@ import { markStepDone, markStepFailed, loadState } from "./state-lib.mjs";
 import { postsRoot, assertProjectCwd } from "./path-resolver.mjs";
 import { readFmValue } from "./frontmatter-lib.mjs";
 import { assertCoverPixelAspect } from "./image-asset-lib.mjs";
-import { sha256File } from "./artifact-integrity-lib.mjs";
+import { sha256File, step4Identity } from "./artifact-integrity-lib.mjs";
 import { initializeVisualDraft, validateVisualDraft, validateIllustratorCompletion, assertUsableRaster } from "./visual-draft-lib.mjs";
 
 const args = process.argv.slice(2);
@@ -46,6 +46,7 @@ try {
     const images = await validateVisualDraft(draft, visual, base);
     const illustrator = validateIllustratorCompletion(visual, base);
     markStepDone(slug, 4, {
+      step4_visual_identity: step4Identity(base),
       visual_draft: "visual-draft.md",
       cover_ext: covers[0].slice(6),
       image_count: images.length,

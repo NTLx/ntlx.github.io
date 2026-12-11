@@ -137,18 +137,24 @@ export function setStrategy(slug, name) {
   return true;
 }
 
-/** 标记某一步完成（Step 1-5 使用；Step 6 建议用 markBlogDone/markWechatDone） */
+/** Gate prerequisites are checked before side effects, and again at the durable state transition. */
+export function assertStepPrerequisite(slug, step) {
+  const state = readState(slug);
+  if (!Number.isInteger(step) || step < 1 || step > 6) throw Error("invalid Gate step");
+  if ((state?.last_complete_step ?? 0) < step - 1) throw Error(`Step ${step} requires completed Step ${step - 1}`);
+  return state;
+}
+
+/** Only an owning Gate may advance Steps 1-5. Publication has its own transitions. */
 export function markStepDone(slug, step, extra = {}) {
+  if (step === 6) throw Error("Step 6 requires channel-specific publication evidence");
+  assertStepPrerequisite(slug, step);
   const state = initState(slug);
   // Revalidating upstream artifacts must not erase durable publication progress.
   const hasPublicationActivity = Object.values(state.publish).some(status => status !== "pending");
   state.last_complete_step = step < 6 && hasPublicationActivity
     ? Math.max(state.last_complete_step, step) : step;
   state.failed_step = null;
-  if (step === 6) {
-    // 向后兼容：如果直接标记 Step 6 done，设置双轨完成
-    state.publish = { blog: "done", wechat: "done" };
-  }
   applyExtra(state, extra);
   saveState(slug, state);
   return true;
@@ -156,6 +162,7 @@ export function markStepDone(slug, step, extra = {}) {
 
 /** 标记某一步失败 */
 export function markStepFailed(slug, step, error) {
+  if (step >= 6) assertStepPrerequisite(slug, 6);
   const state = initState(slug);
   state.failed_step = { step, error, at: new Date().toISOString() };
   // 同时写 publish 子状态（如果是 Step 6.1/6.2）
@@ -167,6 +174,7 @@ export function markStepFailed(slug, step, error) {
 
 /** 记录博客 commit 已推送，但 Pages 尚未确认部署。 */
 export function markBlogPushed(slug, extra = {}) {
+  assertStepPrerequisite(slug, 6);
   const state = initState(slug);
   state.last_complete_step = 6;
   state.failed_step = null;
@@ -178,6 +186,7 @@ export function markBlogPushed(slug, extra = {}) {
 
 /** 标记博客发布被阻塞；保留已完成的 commit/push 事实供恢复。 */
 export function markBlogBlocked(slug, extra = {}) {
+  assertStepPrerequisite(slug, 6);
   const state = initState(slug);
   state.last_complete_step = 6;
   state.failed_step = null;
@@ -189,6 +198,7 @@ export function markBlogBlocked(slug, extra = {}) {
 
 /** 标记博客已完成：仅用于确认 Pages deploy 且最终 URL 可达之后。 */
 export function markBlogDone(slug, { extra = {} } = {}) {
+  assertStepPrerequisite(slug, 6);
   const state = initState(slug);
   state.last_complete_step = 6;
   state.failed_step = null;
@@ -200,6 +210,7 @@ export function markBlogDone(slug, { extra = {} } = {}) {
 
 /** 标记微信发布完成 */
 export function markWechatDone(slug, extra = {}) {
+  assertStepPrerequisite(slug, 6);
   const state = initState(slug);
   state.last_complete_step = 6;
   state.failed_step = null;
@@ -211,6 +222,7 @@ export function markWechatDone(slug, extra = {}) {
 
 /** 标记微信发布失败 */
 export function markWechatFailed(slug, error) {
+  assertStepPrerequisite(slug, 6);
   const state = initState(slug);
   state.publish = { ...state.publish, wechat: "failed" };
   state.failed_step = { step: 6.2, error, at: new Date().toISOString() };

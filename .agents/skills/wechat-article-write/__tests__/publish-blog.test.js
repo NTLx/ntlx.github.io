@@ -49,6 +49,7 @@ function writeArticle(postsRoot, slug, fmOverrides = {}) {
   writeFileSync(join(dir, "cover.png"), "cover");
   writePreparedArtifactManifest(dir);
   writeFinalizedArtifactManifest(dir);
+  writeFileSync(join(dir, ".pipeline-state.json"), JSON.stringify({slug,last_complete_step:5,publish:{blog:"pending",wechat:"pending"},failed_step:null}));
 }
 
 // 仅用于 guard 回归用例：在 fixture repo 里初始化 git 并播种一条 tracked 的管线文件

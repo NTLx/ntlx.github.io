@@ -49,6 +49,7 @@ function makeFixture({
     primary_source_urls: memorySources,
     same_source_matches: sameSourceMatches,
   }) + "\n");
+  writeFileSync(join(postDir, ".pipeline-state.json"), JSON.stringify({slug,last_complete_step:1,strategy:"reader-response",publish:{blog:"pending",wechat:"pending"},failed_step:null}));
   return { root, postDir, slug };
 }
 

@@ -23,7 +23,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { markStepDone, markStepFailed } from "./state-lib.mjs";
+import { assertStepPrerequisite, markStepDone, markStepFailed } from "./state-lib.mjs";
 import { postsRoot } from "./path-resolver.mjs";
 import { VALID_CATEGORIES, ASCII_SLUG_RE, countWords } from "./validation-lib.mjs";
 import { readFmValue, extractBody } from "./frontmatter-lib.mjs";
@@ -55,6 +55,7 @@ if (positional.length > 1) {
 const slug = positional[0] ?? null;
 if (!slug) { process.stderr.write("usage: step2-write.mjs <date-slug> [--allow-no-references] [--allow-no-interaction]\n"); process.exit(1); }
 
+try { assertStepPrerequisite(slug, 2); } catch (error) { process.stderr.write(`step2: FAIL - ${error.message}\n`); process.exit(4); }
 const draftPath = resolve(postsRoot(), slug, "draft.md");
 if (!existsSync(draftPath)) {
   process.stderr.write(`step2: draft.md missing: ${draftPath}\n`);

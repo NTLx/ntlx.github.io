@@ -101,6 +101,11 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     f.write("imgs/outline.md","---\ntype: flowchart\ndensity: minimal\nstyle: notion\npalette: macaron\nimage_count: 1\n---\n\n## Illustration 1\n**Position**: 机制\n**Purpose**: explain\n**Visual Content**: mechanism\n**Filename**: mechanism.png\n");
     const stop=f.ack(repair,"--through","visuals");expect(stop.status,JSON.stringify(stop)).toBe("STOPPED");
     expect(f.readState().last_complete_step).toBe(4);
+    expect(f.readState().step4_visual_identity.outline_sha256).toHaveLength(64);
+    const original=readFileSync(join(f.dir,"imgs/outline.md"),"utf8");
+    f.write("imgs/outline.md",original+"\nchanged");
+    expect(blocked(f.run("--through","build")).error).toContain("Step 4 visual checkpoint changed");
+    f.write("imgs/outline.md",original);
   });
   test("frozen text drift prevents dispatch before raster generation",()=>{
     const f=fixture(3);f.write("draft.md",draft+"changed");
