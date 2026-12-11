@@ -466,6 +466,48 @@ title: 字面下划线测试
     expect(validateWechatStructuralParity(literalSource, dropped).ok).toBe(false);
   });
 
+  test("keeps literal angle-bracket inline code spans in prose parity", () => {
+    // Regression: the needle used to be re-normalized after extraction, which ran the
+    // prose HTML-tag cleanup a second time and erased `<lov-write>` from the needle
+    // even though the HTML track faithfully preserved it. Any article with an inline
+    // code span containing angle brackets failed structural parity.
+    const codeSpanSource = `---
+title: 行内代码尖括号测试
+---
+
+## A
+
+他们只能让模型用 \`<lov-write>\` 这样的 XML 标签包住代码。
+`;
+    const preserved = '<section><p><span leaf="">A</span></p>'
+      + '<p><span leaf="">他们只能让模型用 &lt;lov-write&gt; 这样的 XML 标签包住代码。</span></p></section>';
+    expect(validateWechatStructuralParity(codeSpanSource, preserved).ok).toBe(true);
+
+    // Dropping the literal code span from the HTML track is still content loss.
+    const dropped = preserved.replace("&lt;lov-write&gt; ", "");
+    expect(validateWechatStructuralParity(codeSpanSource, dropped).ok).toBe(false);
+  });
+
+  test("treats the Markdown blockquote marker as a visible character", () => {
+    // gzh-design keeps a leading `> ` blockquote marker as the literal `&gt;`, so the
+    // HTML track must reproduce it; relocating the quote text without the marker is a
+    // real content difference, not a presentation choice.
+    const quoteSource = `---
+title: 引用标记测试
+---
+
+## A
+
+> Give 100 coding agents the same problem and you can throw out every answer.
+`;
+    const withMarker = '<section><p><span leaf="">A</span></p>'
+      + '<p><span leaf="">&gt; Give 100 coding agents the same problem and you can throw out every answer.</span></p></section>';
+    expect(validateWechatStructuralParity(quoteSource, withMarker).ok).toBe(true);
+
+    const strippedMarker = withMarker.replace("&gt; ", "");
+    expect(validateWechatStructuralParity(quoteSource, strippedMarker).ok).toBe(false);
+  });
+
   test("still treats real Markdown emphasis as presentation", () => {
     const emphasisSource = `---
 title: 强调测试

@@ -368,7 +368,11 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
       errors.push(`substantive block ${index + 1} (code) missing or reordered in ${formatSection(entry.section_index)}`);
       continue;
     }
-    const needle = normalizeVisibleText(entry.text);
+    // entry.text is already whitespace-stripped by normalizeVisibleText at extraction
+    // time. Re-normalizing it here would run the prose HTML-tag cleanup a second time
+    // with no inline-code protection left, erasing literal angle-bracket code spans
+    // such as `<lov-write>` from the needle while the HTML track preserves them.
+    const needle = entry.text;
     if (!needle) continue;
     const scope = windows?.[entry.section_index];
     const scopeText = scope ? flattened.normalized.slice(scope.start, scope.end) : flattened.normalized;
