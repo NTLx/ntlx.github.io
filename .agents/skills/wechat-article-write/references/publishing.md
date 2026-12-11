@@ -2,7 +2,7 @@
 
 ## Build
 
-调用 `github-image-hosting` 前先运行确定性 preflight：
+正常执行由 `pipeline.mjs` 直接复用确定性 hosting preflight 并过滤路由，不需 Agent 再执行下方命令。单独诊断时可运行：
 
 ```bash
 bun run .agents/skills/wechat-article-write/scripts/step5-build.mjs <date-slug> --hosting-status
@@ -47,7 +47,7 @@ remote commit 已存在，不代表 GitHub Pages 已 deploy，也不得把 blog 
 探活 canonical `sourceUrl`；两项都成立才写 `site_deployed: true` 和 `publish.blog = done`。CI 明确失败、
 等待超时或部署证据不可得时保留可恢复状态，不得以 push 代替上线证据。
 
-双轨任务博客状态完成或明确 blocked 后，才构建微信 capsule；仅微信授权的任务不触发博客发布。`publish-wechat.mjs --prepare-only` 只消费
+博客状态经部署证据确认 done 或明确 blocked 后，才构建微信 capsule；仅微信授权的任务不触发博客发布，博客仍 pending/failed 时报告 blocker，不擅自修改状态。`publish-wechat.mjs --prepare-only` 只消费
 `article-wechat.html` 并生成 canonical `sourceUrl` 的 UTM，同时输出 `input`、`title`、`summary`、
 `author`、`cover`、`source_url`。Main 调用 `baoyu-post-to-wechat` 时必须把这整个 capsule 作为冻结输入
 显式交给 Skill，不能只传 HTML 路径并依赖它从 HTML 重新推断标题等元数据。该 Skill 仍读取自己的
@@ -62,7 +62,7 @@ bun run .agents/skills/wechat-article-write/scripts/publish-wechat.mjs <date-slu
 bun run .agents/skills/wechat-article-write/scripts/publish-wechat.mjs <date-slug> --finalize-only [--media-id <id>]
 ```
 
-失败时读取 `state.mjs next`，只恢复失败的博客部署确认或微信子状态。博客 commit 已 push 时不得重新
+失败时重新运行 `pipeline.mjs <date-slug> --channels <authorized>`，只恢复需要的博客部署确认或微信子状态。博客 commit 已 push 时不得重新
 发布文章来“碰碰运气”；直接重跑 reconciliation。`publish_result.blog.site_deployed` 为 `true` 才代表
 线上已确认，`null` 表示证据不足，`false` 表示已观察到明确失败。
 

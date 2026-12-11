@@ -27,26 +27,17 @@ primary-source duplication remains blocking.
 
 ### Step 1.8 — Understanding
 
-Before writing, read [references/material-understanding.md](references/material-understanding.md)
-and [references/originality-policy.md](references/originality-policy.md).
+Follow [material-understanding.md](material-understanding.md) and [originality-policy.md](originality-policy.md).
 Main creates or updates `understanding-brief.md` using the primary-source model, background evidence,
 blog memory, user intent, the selected strategy, and relevant local author identity when available. The brief covers evidence, a central judgement or engineering objective, boundaries, the source-derived fact ledger, and how those
 findings guide the article. Match its depth and headings to the strategy. Main reviews actual
 understanding and reader value; the Gate checks nonempty content domains without imposing visual
 nodes, an originality count, or a fixed seven-section template.
 
-Understanding stays Main's own work: Main reads and understands the primary source directly, and a
-research child must not replace Main's primary-source understanding. When a specific cognitive gap
-needs a structured method, the only on-demand understanding candidates are `ljg-structure` (supports
-`read-only` and writes no file), `ljg-paper`, and `ljg-constraint`. Candidates are optional;
-`no-skill` stays legal, every candidate output still passes Main's second judgement, and the closed
-list governs new invocations rather than candidate credits already recorded in existing briefs. Do
-not grow this into an open capability catalog: adding or removing a candidate means updating
-[references/material-understanding.md](references/material-understanding.md) and the architecture
-check together.
+Understanding stays Main's own work. The optional closed list is defined in workflow.json; use material-understanding.md for methods and evaluation. No candidate is required.
 
 The brief must also carry `## 允许援引的事实`, the source-derived fact ledger defined in
-[references/material-understanding.md](references/material-understanding.md). It is the only
+[material-understanding.md](material-understanding.md). It is the only
 allowlist for dimensioned facts, state commitments, counterfactual baselines, and cross-source
 identity claims.
 

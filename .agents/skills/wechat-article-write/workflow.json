@@ -157,17 +157,10 @@
       ],
       "actions": [
         {
-          "command": "step5-build.mjs",
-          "args": [
-            "$slug",
-            "--hosting-status"
-          ]
-        },
-        {
           "skill": "github-image-hosting",
           "mode": "conditional",
           "task": "Host final referenced body rasters and produce image-map.json.",
-          "when": "Hosting status is NEEDED"
+          "condition": "hosting-needed"
         },
         {
           "command": "step5-build.mjs",
@@ -175,12 +168,13 @@
             "$slug",
             "--prepare-only"
           ],
-          "when": "Track artifacts need preparation; skip for existing fresh prepared layout recovery"
+          "condition": "prepare-needed"
         },
         {
           "skill": "gzh-design",
           "mode": "required",
-          "task": "Native clean HTML and matching preview; use content-preserving adapter capsule verbatim. On layout failure repair locally, not upstream."
+          "task": "Invoke native layout with the emitted adapter capsule. Reuse current native HTML and preview on recovery; verify or repair them rather than switching themes or regenerating unchanged sections.",
+          "capsule": "references/adapter-gzh-design.md"
         },
         {
           "command": "step5-build.mjs",
@@ -207,7 +201,11 @@
           "args": [
             "$slug"
           ],
-          "when": "Blog authorized and pending/failed without a pushed commit"
+          "condition": "blog-publish"
+        },
+        {
+          "condition": "blog-local-commit",
+          "task": "Existing local commit or explicitly blocked publication. Inspect RESUME.md / repository evidence, resolve the existing commit or report blocked; do not create a duplicate article commit."
         },
         {
           "command": "reconcile-blog-deploy.mjs",
@@ -215,7 +213,8 @@
             "$slug",
             "--wait"
           ],
-          "when": "Blog authorized and pushed but not deployment-verified; reconcile rather than republish"
+          "condition": "blog-reconcile",
+          "when": "After successful push, or reconcile existing pushed commit; do not repeat the same failed reconciliation within this attempt."
         },
         {
           "command": "publish-wechat.mjs",
@@ -223,13 +222,15 @@
             "$slug",
             "--prepare-only"
           ],
-          "when": "WeChat authorized and incomplete; blog done/blocked or blog not authorized"
+          "when": "Only after blog verified done or explicitly blocked; if still pending/failed, stop without sending.",
+          "condition": "wechat-incomplete"
         },
         {
           "skill": "baoyu-post-to-wechat",
           "mode": "conditional",
           "task": "Use entire frozen publishing capsule; require actual draft creation evidence.",
-          "when": "WeChat authorized and incomplete; prepared capsule available"
+          "when": "Only after successful prepare and its complete frozen capsule.",
+          "condition": "wechat-incomplete"
         },
         {
           "command": "publish-wechat.mjs",
@@ -237,7 +238,8 @@
             "$slug",
             "--finalize-only"
           ],
-          "when": "WeChat native draft creation confirmed; include --media-id when returned"
+          "when": "Only after native draft creation confirmed; include --media-id when returned.",
+          "condition": "wechat-incomplete"
         }
       ]
     }

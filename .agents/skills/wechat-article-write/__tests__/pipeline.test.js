@@ -31,13 +31,14 @@ function run(fixture, ...args) {
 }
 
 import { validateWorkflow, workflow, stageFor, requiredSkills } from "../scripts/workflow-lib.mjs";
+import { writePreparedArtifactManifest } from "../scripts/artifact-integrity-lib.mjs";
 describe("workflow control plane", () => {
   const cleanup=[];
   afterEach(()=>{while(cleanup.length) rmSync(cleanup.pop(),{recursive:true,force:true});});
   function route(step,publish={blog:"pending",wechat:"pending"},failure=null){
     const f=makeFixture(step,publish,failure);cleanup.push(f.root);
     const p=join(f.postDir,".pipeline-state.json"), before=readFileSync(p,"utf8");
-    const r=run(f,"--json");
+    const r=run(f,"--json","--channels","blog,wechat");
     expect(r.status,r.stderr||r.stdout).toBe(0);
     expect(readFileSync(p,"utf8")).toBe(before);
     return JSON.parse(r.stdout);
@@ -73,13 +74,45 @@ describe("workflow control plane", () => {
   test("hosting conditional, frozen-source adapter, prepare and finalize order",()=>{
     const r=route(4);expect(r.references).toContain("references/adapter-gzh-design.md");
     expect(r.actions.filter(a=>a.skill).map(a=>[a.skill,a.mode])).toEqual([["github-image-hosting","conditional"],["gzh-design","required"]]);
-    expect(r.actions.filter(a=>a.command).map(a=>a.args[1])).toEqual(["--hosting-status","--prepare-only","--finalize-only"]);
+    expect(r.actions.filter(a=>a.command).map(a=>a.args[1])).toEqual(["--prepare-only","--finalize-only"]);
+    expect(r.actions.find(a=>a.skill==="gzh-design").capsule).toContain("Override native Chinese punctuation normalization and WARNING-zero requirements");
   });
   test("publication reports independent status and complete capsule condition",()=>{
-    const r=route(6,{blog:"done",wechat:"pending"});
+    const f=makeFixture(6,{blog:"done",wechat:"pending"});cleanup.push(f.root);
+    const p=join(f.postDir,".pipeline-state.json");const state=JSON.parse(readFileSync(p,"utf8"));
+    state.publish_result={blog:{site_deployed:true,deployed_commit:"abc123",remote_pushed:true}};state.commit="abc123";writeFileSync(p,JSON.stringify(state));
+    const r=JSON.parse(run(f,"--json","--channels","blog,wechat").stdout);
     expect(r.publish).toEqual({blog:"done",wechat:"pending"});
-    expect(r.actions.some(a=>a.command==="reconcile-blog-deploy.mjs")).toBe(true);
+    expect(r.actions.some(a=>a.command==="reconcile-blog-deploy.mjs")).toBe(false);
     expect(r.actions.find(a=>a.skill==="baoyu-post-to-wechat").task).toContain("entire frozen publishing capsule");
+  });
+  test("frozen prepared layout skips hosting and prepare, but stale inputs block",()=>{
+    const f=makeFixture(4,{blog:"pending",wechat:"pending"},{step:5,error:"layout parity"});cleanup.push(f.root);
+    mkdirSync(join(f.postDir,"imgs"));
+    for(const name of ["draft.md","visual-draft.md","article.md","article-wechat-source.md","image-map.json","cover.png"]) writeFileSync(join(f.postDir,name),"fixture-"+name);
+    writePreparedArtifactManifest(f.postDir);
+    const invoke=()=>run(f,"--json");
+    let result=invoke();expect(result.status).toBe(0);
+    let r=JSON.parse(result.stdout);expect(r.hosting).toBe("FROZEN");expect(r.prepare).toBe(false);
+    expect(r.actions.map(a=>a.command||a.skill)).toEqual(["gzh-design","step5-build.mjs"]);
+    writeFileSync(join(f.postDir,"article-wechat-source.md"),"mutated");
+    result=invoke();expect(result.status).toBe(2);r=JSON.parse(result.stdout);expect(r.actions).toEqual([]);expect(r.blocked[0]).toContain("Frozen artifacts");
+  });
+  test("publication authorization, pushed recovery, and local commit never trigger duplicate publication",()=>{
+    const f=makeFixture(6,{blog:"pending",wechat:"pending"});cleanup.push(f.root);
+    const p=join(f.postDir,".pipeline-state.json");const state=JSON.parse(readFileSync(p,"utf8"));
+    state.commit="abc123";state.pushed=true;state.publish_result={blog:{remote_pushed:true,site_deployed:null}};writeFileSync(p,JSON.stringify(state));
+    let result=run(f,"--json");expect(result.status).toBe(2);expect(JSON.parse(result.stdout).actions).toEqual([]);
+    result=run(f,"--json","--channels","wechat");expect(result.status).toBe(2);expect(JSON.parse(result.stdout).actions).toEqual([]);
+    result=run(f,"--json","--channels","blog");expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).actions.map(a=>a.command)).toEqual(["reconcile-blog-deploy.mjs"]);
+    state.pushed=false;state.publish.blog="blocked";state.publish_result.blog.remote_pushed=false;writeFileSync(p,JSON.stringify(state));
+    result=run(f,"--json","--channels","blog,wechat");expect(result.status).toBe(0);
+    const actions=JSON.parse(result.stdout).actions;expect(actions[0].task).toContain("Existing local commit");
+    expect(actions.some(a=>a.command==="publish-blog.mjs")).toBe(false);
+    expect(actions.some(a=>a.skill==="baoyu-post-to-wechat")).toBe(true);
+    state.publish.wechat="done";writeFileSync(p,JSON.stringify(state));
+    result=run(f,"--json","--channels","wechat");expect(result.status).toBe(0);expect(JSON.parse(result.stdout).status).toBe("DONE");
   });
   test("missing required dependency blocks but absent unused conditional dependency does not",()=>{
     const f=makeFixture(2,{blog:"pending",wechat:"pending"});cleanup.push(f.root);

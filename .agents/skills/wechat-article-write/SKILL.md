@@ -33,14 +33,14 @@ bun run .agents/skills/wechat-article-write/scripts/state.mjs init <date-slug> <
 ```
 
 Use the existing strategy on resume; inspect or set it with state.mjs strategy if needed.
-Run this read-only router before work and after each successful stage:
+Run this read-only router before work and after each successful stage (at publication pass `--channels blog,wechat`, `--channels blog`, or `--channels wechat` according to actual user authorization):
 
 ```bash
 bun run .agents/skills/wechat-article-write/scripts/pipeline.mjs <date-slug>
 ```
 
 workflow.json is the single source of stage order, references, commands and Specialist routes.
-The router selects the current stage, checks required dependencies and returns ordered actions.
+The router selects the current stage, checks required dependencies and returns ordered actions. It resolves hosting, frozen preparation, and existing publication checkpoints itself; only execute emitted actions. A BLOCKED route has no executable actions.
 Read only the listed stage references and selected strategy, plus relevant existing inputs.
 Follow each action in order; invoke the installed Skill natively (or load its current SKILL.md
 and execute it in Main when the runtime has no Skill tool). Complete its actual output and review,
@@ -50,7 +50,7 @@ before invoking. Do not treat a missing unused conditional Skill as blocking pro
 A missing needed Skill or failed Gate is BLOCKED until repaired. Never mark a Gate done manually.
 Execute only the channels authorized by the user; existing authorization persists on resume.
 For a partial-channel task, stop once the authorized output is confirmed; do not chase DONE by
-publishing an unauthorized channel.
+publishing an unauthorized channel. WeChat retains its blog-first Gate: if blog is not authorized and remains pending, report the blocker rather than publish or invent a blocked state.
 
 State remains v2; last_complete_step and independent publish.blog / publish.wechat are business
 checkpoints, not execution receipts. Preserve corrupt state and artifacts; never initialize over
@@ -64,7 +64,7 @@ User authorization, source truth, privacy, and deterministic project invariants 
 A Specialist owns its native professional workflow within the supplied input/output contract.
 Project adapters narrow conflicting defaults explicitly; aesthetic guidance is advisory.
 Do not satisfy stylistic instructions by changing frozen source. In particular, pass the gzh-design
-adapter's content-preserving invocation capsule verbatim before layout or local repair.
+adapter's content-preserving invocation capsule (emitted by the router) verbatim before layout or local repair.
 Native platform errors remain blocking. Do not bypass or weaken Gates.
 
 ## Recovery and quality
