@@ -129,3 +129,14 @@ test("manual done cannot bypass gates or alter durable publication checkpoints",
     }
   }
 });
+
+test("manual reopening cannot regress an already pushed checkpoint or reset a confirmed draft",()=>{
+  const raw=JSON.stringify({last_complete_step:6,commit:"abc123",pushed:true,publish:{blog:"pending",wechat:"pending"}});
+  const f=fixture(raw);
+  expect(run(f,"fail","3","rewrite").status).not.toBe(0);
+  expect(readFileSync(f.path,"utf8")).toBe(raw);
+  const done=JSON.stringify({last_complete_step:6,publish:{blog:"done",wechat:"done"},publish_result:{blog:{site_deployed:true}}});
+  const fx=fixture(done);
+  expect(run(fx,"wechat","failed","retry").status).not.toBe(0);
+  expect(readFileSync(fx.path,"utf8")).toBe(done);
+});

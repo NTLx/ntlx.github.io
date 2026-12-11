@@ -151,7 +151,7 @@ export function markStepDone(slug, step, extra = {}) {
   assertStepPrerequisite(slug, step);
   const state = initState(slug);
   // Revalidating upstream artifacts must not erase durable publication progress.
-  const hasPublicationActivity = Object.values(state.publish).some(status => status !== "pending");
+  const hasPublicationActivity = state.last_complete_step === 6 || Object.values(state.publish).some(status => status !== "pending");
   state.last_complete_step = step < 6 && hasPublicationActivity
     ? Math.max(state.last_complete_step, step) : step;
   state.failed_step = null;
@@ -164,6 +164,9 @@ export function markStepDone(slug, step, extra = {}) {
 export function markStepFailed(slug, step, error) {
   if (step >= 6) assertStepPrerequisite(slug, 6);
   const state = initState(slug);
+  // A failed later probe must not erase a confirmed external operation.
+  if (step === 6.1 && state.publish.blog === "done" && state.publish_result?.blog?.site_deployed === true) return false;
+  if (step === 6.2 && state.publish.wechat === "done") return false;
   state.failed_step = { step, error, at: new Date().toISOString() };
   // 同时写 publish 子状态（如果是 Step 6.1/6.2）
   if (step === 6.1) state.publish = { ...state.publish, blog: "failed" };
@@ -224,6 +227,7 @@ export function markWechatDone(slug, extra = {}) {
 export function markWechatFailed(slug, error) {
   assertStepPrerequisite(slug, 6);
   const state = initState(slug);
+  if (state.publish.wechat === "done") return false;
   state.publish = { ...state.publish, wechat: "failed" };
   state.failed_step = { step: 6.2, error, at: new Date().toISOString() };
   saveState(slug, state);
