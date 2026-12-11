@@ -2,7 +2,7 @@
 /** Small state-v2 CLI used to resume the article workflow. */
 
 import {
-  initState, loadState, saveState,
+  initState, loadState, readState, saveState,
   nextStep, getPublishState, setStrategy,
 } from "./state-lib.mjs";
 
@@ -33,10 +33,10 @@ switch (cmd) {
   }
   case "fail": {
     const step = Number(rest[0]);
-    const state=loadState(slug);
+    const state=readState(slug);
     if (!state||!Number.isInteger(step)||step<1||step>Math.min(state.last_complete_step+1,6)) fail("fail must refer to an existing or next business phase");
     if (state.workflow_cursor?.stage === "publish" && (state.workflow_cursor.pending || state.workflow_cursor.wechatConfirmation)) fail("unresolved publication operation; reconcile before reopening a phase");
-    if (step < 6 && (state.last_complete_step === 6 || Object.values(state.publish).some(v => v !== "pending"))) fail("publication activity exists; preserve published checkpoints and use an explicit update/recovery task");
+    if (step < 6 && (state.last_complete_step === 6 || Object.values(state.publish ?? {}).some(v => v !== "pending"))) fail("publication activity exists; preserve published checkpoints and use an explicit update/recovery task");
     const error = rest.slice(1).join(" ");
     if (!error) fail("explicit recovery reason required");
     // Request revalidation of the owning phase; retain the earlier durable checkpoint.
