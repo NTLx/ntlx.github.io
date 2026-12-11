@@ -13,8 +13,12 @@ function makeFixture(lastCompleteStep, publish = { blog: "done", wechat: "pendin
   const slug = "2026-09-03-pipeline-advisory";
   const postDir = join(postsRoot, slug);
   mkdirSync(postDir, { recursive: true });
+  const draftPath=join(postDir,"draft.md");
+  if(lastCompleteStep>=3) writeFileSync(draftPath,"fixture-draft.md");
   writeFileSync(join(postDir, ".pipeline-state.json"), JSON.stringify({
     slug,
+    strategy:"reader-response",
+    ...(lastCompleteStep>=3?{step3_draft_sha256:sha256File(draftPath)}:{}),
     last_complete_step: lastCompleteStep,
     publish,
     failed_step: failedStep,
@@ -31,7 +35,7 @@ function run(fixture, ...args) {
 }
 
 import { validateWorkflow, workflow, stageFor, requiredSkills } from "../scripts/workflow-lib.mjs";
-import { writePreparedArtifactManifest } from "../scripts/artifact-integrity-lib.mjs";
+import { sha256File, writePreparedArtifactManifest } from "../scripts/artifact-integrity-lib.mjs";
 describe("workflow control plane", () => {
   const cleanup=[];
   afterEach(()=>{while(cleanup.length) rmSync(cleanup.pop(),{recursive:true,force:true});});
@@ -60,6 +64,32 @@ describe("workflow control plane", () => {
     const research=route(0);expect(research.references).not.toContain("references/image-policy.md");
     const draft=route(1);expect(draft.actions.some(a=>a.skill)).toBe(false);
     const polish=route(2);expect(polish.actions.map(a=>a.command||a.skill).filter(Boolean)).toEqual(["humanizer-zh","validate-claims.mjs","step3-polish.mjs"]);
+  });
+  test("applies tutorial-specific gate args and blocks missing strategy",()=>{
+    const f=makeFixture(1,{blog:"pending",wechat:"pending"});cleanup.push(f.root);
+    const p=join(f.postDir,".pipeline-state.json"),state=JSON.parse(readFileSync(p,"utf8"));
+    let r=JSON.parse(run(f,"--json").stdout);
+    expect(r.actions.find(a=>a.command==="step2-write.mjs").args).toEqual([f.slug]);
+    state.strategy="tutorial";writeFileSync(p,JSON.stringify(state));
+    r=JSON.parse(run(f,"--json").stdout);
+    expect(r.actions.find(a=>a.command==="step2-write.mjs").args).toEqual([f.slug,"--allow-no-references"]);
+    expect(r.strategy_reference).toBe("references/strategy-tutorial.md");
+    delete state.strategy;writeFileSync(p,JSON.stringify(state));
+    const result=run(f,"--json");expect(result.status).toBe(2);expect(JSON.parse(result.stdout).actions).toEqual([]);
+  });
+  test("blocks stale frozen text before raster generation or hosting without mutating checkpoint",()=>{
+    for(const step of [3,4]){
+      const f=makeFixture(step,{blog:"pending",wechat:"pending"});cleanup.push(f.root);
+      const p=join(f.postDir,".pipeline-state.json"),before=readFileSync(p,"utf8");
+      writeFileSync(join(f.postDir,"draft.md"),"changed externally");
+      let result=run(f,"--json");expect(result.status).toBe(2);
+      let r=JSON.parse(result.stdout);expect(r.actions).toEqual([]);expect(r.blocked[0]).toContain("Step 3 checkpoint");
+      expect(readFileSync(p,"utf8")).toBe(before);
+      rmSync(join(f.postDir,"draft.md"));
+      result=run(f,"--json");expect(result.status).toBe(2);
+      r=JSON.parse(result.stdout);expect(r.blocked[0]).toContain("draft.md missing");
+      expect(readFileSync(p,"utf8")).toBe(before);
+    }
   });
   test("resumes failed understanding and humanization without replaying later stages",()=>{
     const failure=step=>({step,error:"test",at:new Date().toISOString()});

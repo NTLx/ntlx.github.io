@@ -60,7 +60,12 @@
           "command": "step2-write.mjs",
           "args": [
             "$slug"
-          ]
+          ],
+          "args_by_strategy": {
+            "tutorial": [
+              "--allow-no-references"
+            ]
+          }
         }
       ]
     },
@@ -95,7 +100,8 @@
             "$slug"
           ]
         }
-      ]
+      ],
+      "strategy": true
     },
     {
       "id": "visuals",

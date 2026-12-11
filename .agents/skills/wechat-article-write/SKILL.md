@@ -41,12 +41,11 @@ bun run .agents/skills/wechat-article-write/scripts/pipeline.mjs <date-slug>
 
 workflow.json is the single source of stage order, references, commands and Specialist routes.
 The router selects the current stage, checks required dependencies and returns ordered actions. It resolves hosting, frozen preparation, and existing publication checkpoints itself; only execute emitted actions. A BLOCKED route has no executable actions.
-Read only the listed stage references and selected strategy, plus relevant existing inputs.
+Read only the listed stage references, selected strategy and relevant existing inputs; reuse already-loaded guidance in the current context. Resolve paths from the verified repository root and pass absolute paths across Specialist boundaries.
 Follow each action in order; invoke the installed Skill natively (or load its current SKILL.md
 and execute it in Main when the runtime has no Skill tool). Complete its actual output and review,
 not just the load. A backend action is owned by its calling Specialist, not a separate generation.
-For a conditional Skill, evaluate the stated condition and run check-deps.mjs --skill <name>
-before invoking. Do not treat a missing unused conditional Skill as blocking production.
+For a conditional Skill, evaluate any remaining stated condition and run check-deps.mjs --skill <name> before invoking. Do not repeat a completed owner merely because a stage was resumed; verify its current output first. Do not treat a missing unused conditional Skill as blocking production.
 A missing needed Skill or failed Gate is BLOCKED until repaired. Never mark a Gate done manually.
 Execute only the channels authorized by the user; existing authorization persists on resume.
 For a partial-channel task, stop once the authorized output is confirmed; do not chase DONE by

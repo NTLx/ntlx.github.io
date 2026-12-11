@@ -1,9 +1,10 @@
 /** Single workflow definition; no agent runner, state writes, or external effects. */
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { hostingStatusFor, readArtifactManifest, publicationIdentityMatches, validatePreparedArtifactFreshness, assertMappedArtifactsUnchanged } from "./artifact-integrity-lib.mjs";
+import { sha256File, hostingStatusFor, readArtifactManifest, publicationIdentityMatches, validatePreparedArtifactFreshness, assertMappedArtifactsUnchanged } from "./artifact-integrity-lib.mjs";
 export const skillDir = resolve(import.meta.dir, "..");
 export const workflow = JSON.parse(readFileSync(resolve(skillDir, "workflow.json"), "utf8"));
+export const STRATEGIES = ["reader-response","tutorial","news-digest"];
 export const stageFor = step => workflow.stages.find(stage => stage.steps.includes(step));
 export const specialistActions = stages => stages.flatMap(stage => stage.actions.filter(action => action.skill));
 export const requiredSkills = stage => specialistActions([stage]).filter(a => a.mode === "required" || a.mode === "backend").map(a => a.skill);
@@ -36,6 +37,7 @@ export function validateWorkflow(def = workflow, base = skillDir) {
         if (!action.skill || !stage.references.includes(action.capsule) || !/^references\/[a-z-]+\.md$/u.test(action.capsule)) errors.push("invalid capsule reference: " + action.capsule);
         else { try { readInvocationCapsule(base, action.capsule); } catch (error) { errors.push(error.message); } }
       }
+      if (action.args_by_strategy && (!action.command || !stage.strategy || typeof action.args_by_strategy !== "object" || Array.isArray(action.args_by_strategy) || Object.entries(action.args_by_strategy).some(([name,args])=>!STRATEGIES.includes(name)||!Array.isArray(args)||args.some(arg=>typeof arg!=="string"||!/^--[a-z0-9-]+$/u.test(arg))))) errors.push("invalid strategy arguments: " + action.command);
       if (action.command && (!/^[a-z0-9-]+\.mjs$/u.test(action.command) || !existsSync(resolve(base, "scripts", action.command)) || !Array.isArray(action.args) || action.args.some(arg => typeof arg !== "string"))) errors.push("invalid command: " + action.command);
       if (action.skill) {
         if (!/^[a-z0-9-]+$/u.test(action.skill) || owners.has(action.skill) || !["required", "conditional", "backend"].includes(action.mode) || (action.mode === "conditional" && !action.when && !action.condition) || typeof action.task !== "string") errors.push("invalid specialist: " + action.skill);
@@ -87,7 +89,22 @@ export function publicationRoute(state, channels) {
   return {publish, verified, start, local, reconcile, wechat, done:channels.length>0&&!blog&&!wechat, errors};
 }
 
+/** Reuse the existing Step 3 SHA contract before any downstream visual dispatch. */
+export function frozenDraftProblem(postDir, state) {
+  const draftPath = resolve(postDir,"draft.md");
+  if (!existsSync(draftPath)) return "Frozen draft.md missing; restore it or return to the draft owner (Step 2).";
+  if (!state?.step3_draft_sha256 || state.step3_draft_sha256 !== sha256File(draftPath)) {
+    return "Frozen draft.md differs from Step 3 checkpoint; restore exact frozen draft or rerun humanizer-zh, validate-claims and Step 3 Gate before visual work.";
+  }
+  return null;
+}
+
 export function selectActions(stage, {slug, state, postDir, channels=[]}) {
+  if (stage.strategy && !STRATEGIES.includes(state?.strategy)) return {actions:[],blocked:["Missing or invalid strategy; record reader-response, tutorial or news-digest with state.mjs init/strategy set before proceeding."]};
+  if (["visuals","build"].includes(stage.id)) {
+    const problem = frozenDraftProblem(postDir,state);
+    if (problem) return {actions:[],blocked:[problem]};
+  }
   const build = stage.id === "build" ? buildRoute(postDir, state) : null;
   const publication = stage.id === "publish" ? publicationRoute(state, channels) : null;
   const predicates = {
@@ -100,8 +117,8 @@ export function selectActions(stage, {slug, state, postDir, channels=[]}) {
   };
   const blocked = [build?.blocked, ...(publication?.errors ?? [])].filter(Boolean);
   const actions = blocked.length ? [] : stage.actions.filter(a => !a.condition || predicates[a.condition]).map(action => {
-    const {condition, ...rest} = action;
-    if (rest.command) rest.args = rest.args.map(arg => arg === "$slug" ? slug : arg);
+    const {condition, args_by_strategy, ...rest} = action;
+    if (rest.command) rest.args = [...rest.args, ...(args_by_strategy?.[state?.strategy] ?? [])].map(arg => arg === "$slug" ? slug : arg);
     if (rest.capsule) rest.capsule = readInvocationCapsule(skillDir, rest.capsule);
     return rest;
   });

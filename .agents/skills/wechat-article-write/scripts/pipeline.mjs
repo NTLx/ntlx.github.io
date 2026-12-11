@@ -2,7 +2,7 @@
 /** Read-only stage router. Main executes the emitted actions natively. */
 import { nextStep, readState } from "./state-lib.mjs";
 import { repoRoot, postDir } from "./path-resolver.mjs";
-import { stageFor, requiredSkills, missingSkills, selectActions } from "./workflow-lib.mjs";
+import { STRATEGIES, stageFor, requiredSkills, missingSkills, selectActions } from "./workflow-lib.mjs";
 const args = process.argv.slice(2);
 const usage = "usage: pipeline.mjs <date-slug> [--json] [--channels blog|wechat|blog,wechat]";
 if (args.length === 1 && args[0] === "--help") { console.log(usage); process.exit(0); }
@@ -29,7 +29,7 @@ try {
   ]);
   const status = route.done ? "DONE" : route.blocked.length || missing.length ? "BLOCKED" : "READY";
   const strategy = state?.strategy;
-  const result = {step,stage:stage.id,status,references:stage.references,...(stage.strategy ? {strategy_reference:["reader-response","tutorial","news-digest"].includes(strategy) ? "references/strategy-"+strategy+".md" : "Select and record strategy before proceeding"} : {}),missing,...route,actions:status==="READY"?route.actions:[]};
+  const result = {step,stage:stage.id,status,references:stage.references,...(stage.strategy ? {strategy_reference:STRATEGIES.includes(strategy) ? "references/strategy-"+strategy+".md" : "Select and record strategy before proceeding"} : {}),missing,...route,actions:status==="READY"?route.actions:[]};
   if(json) console.log(JSON.stringify(result,null,2));
   else {
     console.log(`Step ${step} / ${stage.id}: ${status}`);
