@@ -1,0 +1,88 @@
+---
+import { getCollection } from 'astro:content';
+const all = (await getCollection('docs', ({id,data})=>id.startsWith('articles/') && Boolean(data.date && data.category))).sort((a,b)=>+b.data.date-+a.data.date || a.id.localeCompare(b.id));
+const topics = [
+ ['ai-agents','Agent 与工具链','Agents & infrastructure'],
+ ['ai-industry','AI 行业洞察','Industry & strategy'],
+ ['ai-coding','AI 编程实践','Software engineering'],
+ ['ai-models','模型与研究','Models & research'],
+ ['security','安全','Security & governance'],
+ ['engineering','工程案例','Systems in practice']
+];
+const label = (id) => topics.find(t=>t[0]===id)?.[1] ?? id;
+const date = (d)=>d.toISOString().slice(0,10);
+const featured=all.find(p=>p.data.featured);
+const lead = featured ?? all[0];
+const rest = all.filter(p=>p.id!==lead?.id).slice(0,4);
+---
+<div class="editorial-home">
+  <div class="edition-line"><span>INDEPENDENT JOURNAL · 独立科技笔记</span><span>{all[0] && date(all[0].data.date)} / {all.length} 篇文章</span></div>
+  <p class="masthead-deck">观察智能时代，记录真实系统里的判断与实践。</p>
+  <section class="front-page" aria-label="最新文章">
+    {lead && <article class="lead">
+      <p class="eyebrow">{featured ? 'EDITOR’S PICK / 编辑精选' : 'LATEST ESSAY / 最新长文'}</p>
+      <div class="lead-meta"><a href={'/articles/'+lead.data.category+'/'}>{label(lead.data.category)}</a><time datetime={date(lead.data.date)}>{date(lead.data.date)}</time></div>
+      <h2><a href={'/'+lead.id+'/'}>{lead.data.title}</a></h2>
+      {lead.data.description && <p class="lead-description">{lead.data.description}</p>}
+      <a class="read" href={'/'+lead.id+'/'}>阅读全文 <span aria-hidden="true">↗</span></a>
+    </article>}
+    <div class="dispatches">
+      <h2 class="eyebrow">RECENT / 近期发布</h2>
+      {rest.map((post)=><article><div class="dispatch-meta"><span>{label(post.data.category)}</span><time datetime={date(post.data.date)}>{date(post.data.date)}</time></div><h3><a href={'/'+post.id+'/'}>{post.data.title}</a></h3></article>)}
+      <a class="read" href="/archive/">浏览全部文章 <span aria-hidden="true">↗</span></a>
+    </div>
+  </section>
+  <section class="editorial-section" aria-labelledby="topics-heading">
+    <div class="section-heading"><h2 id="topics-heading">长期关注 <small>THEMES</small></h2><a href="/topics/">全部专题 ↗</a></div>
+    <div class="themes">
+      {topics.map(([key,title,en],i)=>{
+        const posts=all.filter(p=>p.data.category===key);
+        return <article><div class="theme-top"><span>0{i+1} / {en}</span><span>{posts.length} 篇</span></div><h3><a href={'/articles/'+key+'/'}>{title} ↗</a></h3>{posts[0] && <a class="theme-latest" href={'/'+posts[0].id+'/'}>{posts[0].data.title}</a>}</article>;
+      })}
+    </div>
+  </section>
+  <section class="editorial-section notebook">
+    <div><p class="eyebrow">FIELD NOTES / REFERENCE</p><h2>技术笔记</h2><p>从 AI 工具链到 Linux、HPC、DevOps 与生物信息学，长期维护的工程参考。</p></div>
+    <a class="read" href="/notes/">进入技术笔记 ↗</a>
+  </section>
+</div>
+<style>
+.editorial-home { font-family:var(--ed-ui); color:var(--ed-body); }
+.editorial-home :is(h2,h3,p) { margin:0; }
+.editorial-home a { color:inherit; text-decoration:none; }
+.editorial-home a:hover { color:var(--ed-accent); }
+.edition-line,.lead-meta,.dispatch-meta,.theme-top { display:flex; justify-content:space-between; flex-wrap:wrap; gap:.4rem 1rem; color:var(--ed-muted); font-family:var(--ed-ui); font-size:.75rem; font-variant-numeric:tabular-nums; }
+.edition-line { border-block:1px solid var(--ed-rule); padding:.8rem 0; letter-spacing:.08em; }
+.masthead-deck { font-family:var(--ed-reading); font-size:clamp(1.2rem,2vw,1.55rem); padding:1.25rem 0 2rem; }
+.front-page { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(0,1fr); border-block:2px solid var(--ed-ink); }
+.lead { padding:clamp(1.5rem,4vw,3.5rem) clamp(1.5rem,4vw,3.5rem) clamp(1.5rem,4vw,3rem) 0; border-inline-end:1px solid var(--ed-rule); display:flex; flex-direction:column; align-items:flex-start; gap:1.2rem; }
+.editorial-home .eyebrow { font-family:var(--ed-ui); font-size:.72rem; line-height:1.5; letter-spacing:.12em; font-weight:700; color:var(--ed-accent); }
+.lead-meta { justify-content:flex-start; }
+.lead h2 { font-size:clamp(2.1rem,4.2vw,4.3rem); line-height:1.13; letter-spacing:-.035em; font-weight:650; text-wrap:balance; }
+.lead-description { font-family:var(--ed-reading); font-size:clamp(1.1rem,1.6vw,1.35rem); line-height:1.85; }
+.editorial-home .read { display:inline-flex; gap:.5rem; align-items:center; font-family:var(--ed-ui); font-size:.86rem; font-weight:650; border-bottom:1px solid var(--ed-accent); color:var(--ed-accent); padding:.45rem 0; }
+.dispatches { padding:1.8rem 0 1.8rem clamp(1.2rem,3vw,2.5rem); display:flex; flex-direction:column; gap:1rem; }
+.dispatches article { padding:0 0 1rem; border-bottom:1px solid var(--ed-rule); }
+.dispatches h3 { margin-top:.5rem; line-height:1.45; font-size:clamp(1.15rem,1.7vw,1.5rem); }
+.dispatches .read { align-self:flex-start; }
+.editorial-section { margin-top:3.3rem; }
+.section-heading { display:flex; justify-content:space-between; align-items:baseline; gap:.8rem; border-bottom:2px solid var(--ed-ink); padding-bottom:.85rem; }
+.section-heading h2,.notebook h2 { font-size:clamp(1.6rem,3vw,2.3rem); }
+.section-heading small { font-family:var(--ed-ui); font-size:.62rem; letter-spacing:.14em; color:var(--ed-muted); }
+.section-heading > a { font-size:.8rem; color:var(--ed-accent); }
+.themes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:2rem; }
+.themes article { padding:1.3rem 0; border-bottom:1px solid var(--ed-rule); }
+.themes h3 { margin:.65rem 0; font-size:1.35rem; }
+.theme-latest { font-size:.91rem; line-height:1.65; }
+.notebook { display:flex; align-items:center; justify-content:space-between; gap:2rem; border-block:1px solid var(--ed-rule); background:var(--ed-panel); padding:1.5rem; }
+.notebook h2 { margin:.5rem 0; }
+.notebook .read { flex:none; }
+@media(max-width:48rem) {
+ .front-page { grid-template-columns:1fr; }
+ .lead { border-inline-end:0; border-bottom:1px solid var(--ed-rule); padding-inline-end:0; }
+ .dispatches { padding-inline-start:0; }
+ .themes { grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 1rem; }
+ .notebook { align-items:flex-start; flex-direction:column; gap:.8rem; }
+}
+@media(max-width:25rem) { .themes { grid-template-columns:1fr; } }
+</style>

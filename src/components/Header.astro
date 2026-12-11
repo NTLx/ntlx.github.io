@@ -1,6 +1,5 @@
 ---
 import Search from '@astrojs/starlight/components/Search.astro';
-import SiteTitle from '@astrojs/starlight/components/SiteTitle.astro';
 import SocialIcons from '@astrojs/starlight/components/SocialIcons.astro';
 import ThemeSelect from '@astrojs/starlight/components/ThemeSelect.astro';
 
@@ -15,7 +14,7 @@ const navItems = [
 
 <div class="header">
   <div class="title-wrapper sl-flex">
-    <SiteTitle />
+    <a class="editorial-wordmark" href="/" aria-label="NTLx's Blog 首页">NTLx<span>.</span><small>JOURNAL</small></a>
   </div>
 
   <nav class="primary-nav sl-hidden md:sl-flex print:hidden" aria-label="主导航">
@@ -43,6 +42,10 @@ const navItems = [
 
 <style>
   @layer starlight.core {
+    .editorial-wordmark { display:inline-flex; align-items:baseline; gap:.28rem; font:700 1.65rem/1 var(--ed-serif); text-decoration:none; letter-spacing:-.055em; color:var(--ed-ink); white-space:nowrap; }
+    .editorial-wordmark span { color:var(--ed-accent); }
+    .editorial-wordmark small { font:600 .59rem/1 var(--ed-ui); letter-spacing:.13em; color:var(--ed-muted); }
+    @media(max-width:34rem) { .editorial-wordmark small { display:none; } .header { gap:.4rem; } .actions { gap:.3rem; } }
     .header {
       display: grid;
       grid-template-columns: minmax(0, auto) 1fr auto;

@@ -88,3 +88,5 @@ if (failures > 0) {
 }
 
 console.log('Performance budgets and image loading policy passed.');
+
+await import('./check-built-urls.mjs');

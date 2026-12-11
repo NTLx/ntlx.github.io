@@ -19,7 +19,7 @@ env:
 jobs:
   verify:
     name: Verify (tests + architecture + build)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -43,3 +43,19 @@ jobs:
       - name: Run verification chain (agent tests + architecture check + Astro build)
         run: npm run verify
         working-directory: ${{ env.BUILD_PATH }}
+
+      - name: Install CI-only browser
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ntlx-browser" --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/ntlx-browser/node_modules/.bin/playwright" install --with-deps chromium
+
+      - name: Verify editorial reading and navigation
+        run: PLAYWRIGHT_PACKAGE="$RUNNER_TEMP/ntlx-browser/node_modules/playwright" node scripts/check-editorial-browser.mjs
+
+      - name: Upload editorial screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: editorial-browser-screenshots
+          path: editorial-qa
+          if-no-files-found: ignore
