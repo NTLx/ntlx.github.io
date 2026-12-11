@@ -13,7 +13,7 @@ import { postsRoot } from "./path-resolver.mjs";
 import { readFmValue } from "./frontmatter-lib.mjs";
 import { buildWechatSourceMarkdown, finalizeStep5Artifacts, validateBlogArtifact } from "./step5-lib.mjs";
 import { assertMarkdownParity } from "./content-parity-lib.mjs";
-import { hostingStatusFor, assertMappedArtifactsUnchanged, publicationIdentityMatches, assertFinalizeInputsFresh, readArtifactManifest, sha256File, upstreamIdentityMatches, writeFinalizedArtifactManifest, writePreparedArtifactManifest } from "./artifact-integrity-lib.mjs";
+import { assertStep4Freshness, hostingStatusFor, assertMappedArtifactsUnchanged, publicationIdentityMatches, assertFinalizeInputsFresh, readArtifactManifest, sha256File, upstreamIdentityMatches, writeFinalizedArtifactManifest, writePreparedArtifactManifest } from "./artifact-integrity-lib.mjs";
 import { validateVisualDraft } from "./visual-draft-lib.mjs";
 import { imageMime } from "./image-asset-lib.mjs";
 import { applyImageMapToMarkdown } from "./step5-lib.mjs";
@@ -74,6 +74,8 @@ if (hostingStatus) {
   process.stdout.write(`${hostingStatusFor(base)}\n`);
   process.exit(0);
 }
+
+try { assertStep4Freshness(base, state); } catch (error) { process.stderr.write(`step5: FAIL - ${error.message}\n`); process.exit(2); }
 
 function fail(code, message, { recoveryHint = null } = {}) {
   process.stderr.write(`step5: FAIL - ${message}\n`);

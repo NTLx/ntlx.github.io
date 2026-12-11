@@ -27,7 +27,7 @@ function makeFixture({
     "---",
     "title: Source uniqueness test",
     "date: 2026-07-02",
-    "summary: 用于测试来源唯一性。",
+    "summary: 用于测试来源校验。",
     "category: ai-agents",
     "blogSlug: source-uniqueness-test",
     "coverImage: cover.png",
@@ -49,6 +49,7 @@ function makeFixture({
     primary_source_urls: memorySources,
     same_source_matches: sameSourceMatches,
   }) + "\n");
+  writeFileSync(join(postDir, ".pipeline-state.json"), JSON.stringify({slug,last_complete_step:1,strategy:"reader-response",publish:{blog:"pending",wechat:"pending"},failed_step:null}));
   return { root, postDir, slug };
 }
 
@@ -76,6 +77,7 @@ describe("step2 source uniqueness backstop", () => {
     const step2 = run(fixture);
     expect(step2.status, step2.stderr).toBe(0);
     expect(step2.stderr).not.toContain("互动");
+    writeFileSync(join(fixture.postDir,"understanding-brief.md"),"## 允许援引的事实\n无额外可证伪主张。\n");
     const step3 = spawnSync("bun", ["run", resolve(import.meta.dir, "../scripts/step3-polish.mjs"), fixture.slug], {
       cwd: PROJECT_ROOT, env: { ...process.env, PIPELINE_POSTS_ROOT: fixture.root }, encoding: "utf8",
     });
@@ -83,6 +85,18 @@ describe("step2 source uniqueness backstop", () => {
     expect(readFileSync(path, "utf8")).toBe(content);
   });
 
+  test("Step 3 atomically enforces claim coverage without a separate CLI invocation",()=>{
+    const f=makeFixture({sameSourceMatches:[]});cleanup.push(f.root);
+    const p=join(f.postDir,"draft.md");writeFileSync(p,readFileSync(p,"utf8").replace("内容。你会怎么做？","服务处理 95% 的请求。"));
+    expect(run(f).status).toBe(0);
+    const freeze=()=>spawnSync("bun",["run",resolve(import.meta.dir,"../scripts/step3-polish.mjs"),f.slug],{cwd:PROJECT_ROOT,env:{...process.env,PIPELINE_POSTS_ROOT:f.root},encoding:"utf8"});
+    const state=()=>JSON.parse(readFileSync(join(f.postDir,".pipeline-state.json"),"utf8"));
+    expect(freeze().status).not.toBe(0);expect(state().last_complete_step).toBe(2);
+    writeFileSync(join(f.postDir,"understanding-brief.md"),"## 允许援引的事实\n- 无关事实 ← source\n");
+    const r=freeze();expect(r.status).not.toBe(0);expect(r.stderr).toContain("95%");expect(state().step3_draft_sha256).toBeUndefined();
+    writeFileSync(join(f.postDir,"understanding-brief.md"),"## 允许援引的事实\n- 服务处理 95% 的请求 ← source\n");
+    expect(freeze().status).toBe(0);expect(state().last_complete_step).toBe(3);expect(state().step3_draft_sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
   test("Step 2 rejects real images but allows image syntax in code", () => {
     const fixture = makeFixture({ sameSourceMatches: [] });
     cleanup.push(fixture.root);

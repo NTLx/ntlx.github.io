@@ -47,6 +47,7 @@ sourceUrl: ${sourceUrl}
     last_complete_step: 6,
     step3_draft_sha256: createHash("sha256").update(readFileSync(join(dir, "draft.md"))).digest("hex"),
     publish: { blog: "done", wechat: "pending" },
+    publish_result: {blog:{site_deployed:true,deployed_commit:"abc123"}},
     failed_step: null,
   }) + "\n");
   writePreparedArtifactManifest(dir);
@@ -126,9 +127,19 @@ describe("publish-wechat", () => {
     expect(state.publish.wechat).toBe("done");
     expect(state.sourceUrl).toBe("https://ntlx.github.io/articles/wechat-utm-test");
     expect(state.wechatSourceUrl).toBe("https://ntlx.github.io/articles/wechat-utm-test?utm_source=wechat&utm_medium=social&utm_campaign=article_push");
-    expect(state.publish_result.wechat).toEqual({ draft_created: true, media_id: "media-123" });
+    expect(state.publish_result.wechat).toEqual({ draft_created: true, confirmation_source:"native-result-reported", media_id: "media-123" });
   });
 
+  test("cannot finalize a draft without explicit native success or infer deployment from a status string",()=>{
+    const fx=makeFixture();cleanup.push(fx.root);
+    const slug="2026-09-03-wechat-no-confirmation",dir=writePost(fx.postsRoot,slug),p=join(dir,".pipeline-state.json");
+    const before=readFileSync(p,"utf8");
+    expect(runPublish([slug,"--finalize-only"],fx).status).not.toBe(0);
+    expect(readFileSync(p,"utf8")).toBe(before);
+    const state=JSON.parse(before);delete state.publish_result;writeFileSync(p,JSON.stringify(state));
+    expect(runPublish([slug,"--prepare-only"],fx).status).not.toBe(0);
+    expect(JSON.parse(readFileSync(p,"utf8")).publish.wechat).not.toBe("done");
+  });
   test("keeps root cover uniqueness and author placeholders as hard gates", () => {
     const fx = makeFixture();
     cleanup.push(fx.root);

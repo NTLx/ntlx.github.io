@@ -24,7 +24,7 @@
 import { existsSync, readFileSync, writeFileSync, copyFileSync, mkdirSync } from "node:fs";
 import { resolve, dirname, relative, basename } from "node:path";
 import { spawnSync } from "node:child_process";
-import { markBlogPushed, markBlogBlocked, markStepFailed } from "./state-lib.mjs";
+import { assertStepPrerequisite, markBlogPushed, markBlogBlocked, markStepFailed } from "./state-lib.mjs";
 import { postsRoot, repoRoot } from "./path-resolver.mjs";
 import { VALID_CATEGORIES, ASCII_SLUG_RE } from "./validation-lib.mjs";
 import { parseFrontmatter, extractBody } from "./frontmatter-lib.mjs";
@@ -220,6 +220,7 @@ if (!opts.slug) {
 }
 
 const dateSlug = opts.slug;
+try { assertStepPrerequisite(dateSlug, 6); } catch (error) { process.stderr.write(`publish-blog: FAIL - ${error.message}\n`); process.exit(5); }
 try {
   assertFinalizedArtifactFreshness(resolve(postsRoot(), dateSlug));
 } catch (error) {
@@ -371,37 +372,11 @@ if (pushBlocked) {
 - **Step 6.1 (博客发布)**：commit 已创建（${sha}），但 **push 未完成**，状态 = \`blocked\`
 - **Step 6.2 (微信发布)**：未执行；默认可跳过 sourceUrl 探活并预填微信"阅读原文"链接
 
-## 需要手动完成的操作
+## 恢复原则
 
-\`\`\`bash
-# 方式 1: 自动 rebase（推荐）
-bun run .agents/skills/wechat-article-write/scripts/publish-blog.mjs ${dateSlug} --auto-rebase --no-build
+保留已创建的 commit。检查本地 commit、目标文件及 origin/main；只有确认远端尚未包含该 commit 时，才推送既有 commit。不要重新运行 publish-blog.mjs、重新创建文章 commit、强制推送或用 repo sync 替代核验。遇到分支冲突时先人工检查并处理，不自动覆盖。
 
-# 方式 2: 手动推送
-git pull --rebase origin main && git push origin HEAD:main
-
-# 方式 3: 使用 gh cli 绕过 SSH
-gh repo sync   # 如已配置远端
-
-# 验证推送成功
-git log origin/main..HEAD   # 应为空
-\`\`\`
-
-## 推送成功后继续执行的步骤
-
-\`\`\`bash
-SLUG="${dateSlug}"
-
-# 先确认 Pages workflow 与 canonical URL；只有成功才会把 blog 标成 done
-bun run .agents/skills/wechat-article-write/scripts/reconcile-blog-deploy.mjs "$SLUG" --wait
-
-# 再构建微信 capsule，由 Main 把完整 capsule 委托给 baoyu-post-to-wechat，最后 finalize
-bun run .agents/skills/wechat-article-write/scripts/publish-wechat.mjs "$SLUG" --prepare-only
-# native delegate baoyu-post-to-wechat with input/title/summary/author/cover/source_url
-bun run .agents/skills/wechat-article-write/scripts/publish-wechat.mjs "$SLUG" --finalize-only
-\`\`\`
-
-\`publish-wechat.mjs\` 不执行博客网络探活或第三方发布脚本；博客部署状态只由 \`reconcile-blog-deploy.mjs\` 回写。
+远端确认后，执行 reconcile-blog-deploy.mjs，传入已验证的实际远端 commit（--commit），再用 advance.mjs 恢复原先获授权的发布渠道。只有 Pages workflow 和 URL 核验成功才算博客完成。微信仍须由 native Skill 创建草稿并向控制器确认实际结果，不得直接标记完成。
 
 ## 排查 push 失败常见原因
 

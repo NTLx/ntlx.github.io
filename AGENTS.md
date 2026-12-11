@@ -113,7 +113,7 @@ path-scoped 文件和 Skill reference；本文件只导航，不复制它们的�
   1–2 个 Skill，重叠触发面优先收敛。
 - `.agents/skills/` 下由 `npx skills` 管理的第三方 Skill（如 `baoyu-*`、`ljg-*`）不得擅自
   修改源码；更新版本不受此限制。
-- `wechat-article-write/SKILL.md` 是唯一 Agent 入口；`workflow.json` 是阶段、命令和固定业务委托的唯一机器可读来源，`pipeline.mjs` 只读路由。它依赖的第三方 Skill
+- `wechat-article-write/SKILL.md` 是唯一 Agent 入口；`workflow.json` 是阶段、命令和固定业务委托的唯一机器可读来源，`advance.mjs` 自动执行确定性动作并逐个派发语义任务，`pipeline.mjs` 只读诊断。它依赖的第三方 Skill
   由 `check-deps.mjs` 按需检查，第三方 Skill 的行为、参数和配置仍以其自身文档及项目配置为准。
   不维护父 Skill 的 research 或 writing 能力目录，也不维护**开放**的 understanding 能力目录：
   understanding 只允许一个封闭的按需候选清单（`ljg-structure`、`ljg-paper`、`ljg-constraint`），

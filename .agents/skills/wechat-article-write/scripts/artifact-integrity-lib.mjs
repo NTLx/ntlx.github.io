@@ -56,6 +56,26 @@ export function upstreamIdentity(postDir) {
   return identity;
 }
 
+/** Bind validated visual bytes to Step 4 before any hosting/layout side effect. */
+export function step4Identity(postDir) {
+  return { ...upstreamIdentity(postDir), ...coverIdentity(postDir),
+    draft_sha256: sha256File(resolve(postDir, "draft.md")),
+    outline_sha256: sha256File(resolve(postDir, "imgs/outline.md")) };
+}
+
+export function assertStep4Freshness(postDir, state) {
+  if ((state?.last_complete_step ?? 0) < 4) throw Error("Step 5 requires completed Step 4");
+  // Historical v2 checkpoints lack this field. Retain their existing Step 5 validation;
+  // every new Step 4 completion records the identity below.
+  if (state.step4_visual_identity === undefined) return;
+  let current;
+  try { current = step4Identity(postDir); }
+  catch (error) { throw Error("Step 4 visual checkpoint unavailable: " + error.message); }
+  for (const [field,value] of Object.entries(current)) {
+    if (state.step4_visual_identity?.[field] !== value) throw Error(`Step 4 visual checkpoint changed (${field}); restore the validated artifact or rerun Step 4 before hosting/build`);
+  }
+}
+
 export function upstreamIdentityMatches(postDir, manifest) {
   if (!manifest || ![3, 4].includes(manifest.version)) return false;
   const current = upstreamIdentity(postDir);

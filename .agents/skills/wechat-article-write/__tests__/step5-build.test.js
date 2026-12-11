@@ -72,7 +72,7 @@ sourceUrl: https://ntlx.github.io/articles/step5-native
   writeFileSync(join(postDir, "visual-draft.md"), draft.replace("## 机制", "![](imgs/00-infographic-core-summary.png)\n\n## 机制"));
   writeFileSync(join(postDir, ".pipeline-state.json"), JSON.stringify({
     slug,
-    last_complete_step: 3,
+    last_complete_step: 4,
     step3_draft_sha256: createHash("sha256").update(draft).digest("hex"),
     publish: { blog: "pending", wechat: "pending" },
     failed_step: null,

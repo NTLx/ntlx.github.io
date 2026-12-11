@@ -71,7 +71,7 @@ for (const name of missingSkills(repoRoot, specialistActions(workflow.stages).ma
 for (const rel of [
   "scripts/step1-collect.mjs", "scripts/step2-write.mjs", "scripts/step3-polish.mjs",
   "scripts/step4-images.mjs", "scripts/step5-build.mjs", "scripts/state.mjs", "scripts/state-lib.mjs",
-  "scripts/pipeline.mjs", "scripts/validate-understanding.mjs",
+  "scripts/pipeline.mjs", "scripts/advance.mjs", "scripts/validate-understanding.mjs",
   "scripts/validate-claims.mjs", "scripts/claim-ledger-lib.mjs",
   "scripts/markdown-structure-lib.mjs", "scripts/source-provenance-lib.mjs",
 ]) requireFile(rel);
@@ -205,6 +205,8 @@ for (const rel of contractFiles) {
 
 const pipelineText = read("scripts/pipeline.mjs");
 if (pipelineText.includes("spawnSync") || pipelineText.includes("PIPELINE_AUTO") || !pipelineText.includes("stageFor")) errors.push("pipeline must remain advisory and non-orchestrating");
+const controllerText=read("scripts/advance.mjs");
+if(!controllerText.includes("shell:false")||!controllerText.includes("validateWorkflow()")||!skillText.includes("advance.mjs <date-slug>")) errors.push("production controller must execute only registered commands without a shell");
 
 // The raster backend resolves project configuration from the working directory, so Step 4 must
 // refuse to run outside the project root instead of silently using environment-level config.

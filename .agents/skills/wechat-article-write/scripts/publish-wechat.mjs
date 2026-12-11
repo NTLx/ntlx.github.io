@@ -8,7 +8,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { markStepFailed, markWechatDone, getPublishState } from "./state-lib.mjs";
+import { markStepFailed, markWechatDone, getPublishState, readState } from "./state-lib.mjs";
 import { postsRoot } from "./path-resolver.mjs";
 import { getWechatAuthorProfile } from "./config-lib.mjs";
 import { readFmValue } from "./frontmatter-lib.mjs";
@@ -17,7 +17,7 @@ import { assertCanonicalSignature, assertNoAuthorPlaceholders } from "./author-p
 
 function failArgs(message) {
   process.stderr.write(`publish-wechat: ${message}\n`);
-  process.stderr.write("usage: publish-wechat.mjs <date-slug> --prepare-only|--finalize-only [--media-id <id>]\n");
+  process.stderr.write("usage: publish-wechat.mjs <date-slug> --prepare-only|--finalize-only [--media-id <id>|--confirmed-draft]\n");
   process.exit(1);
 }
 
@@ -34,7 +34,7 @@ finalize-only 在子 Skill 明确成功后记录 state v2；不访问网络或�
 }
 
 function parseArgs(argv) {
-  const options = { slug: null, prepareOnly: false, finalizeOnly: false, mediaId: null };
+  const options = { slug: null, prepareOnly: false, finalizeOnly: false, mediaId: null, confirmed: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--help") {
@@ -43,6 +43,7 @@ function parseArgs(argv) {
     }
     if (arg === "--prepare-only") options.prepareOnly = true;
     else if (arg === "--finalize-only") options.finalizeOnly = true;
+    else if (arg === "--confirmed-draft") options.confirmed = true;
     else if (arg === "--media-id") {
       options.mediaId = argv[++i];
       if (!options.mediaId || options.mediaId.startsWith("--")) failArgs("--media-id requires a value");
@@ -52,7 +53,8 @@ function parseArgs(argv) {
   }
   if (!options.slug) failArgs("date-slug is required");
   if (options.prepareOnly === options.finalizeOnly) failArgs("choose exactly one of --prepare-only or --finalize-only");
-  if (options.mediaId && !options.finalizeOnly) failArgs("--media-id is only valid with --finalize-only");
+  if ((options.mediaId||options.confirmed) && !options.finalizeOnly) failArgs("draft confirmation is only valid with --finalize-only");
+  if (options.finalizeOnly && !options.mediaId && !options.confirmed) failArgs("actual draft success must be explicitly confirmed; use the controller completion");
   return options;
 }
 
@@ -125,8 +127,10 @@ function loadContext(slug) {
   const wechatSourceUrl = buildWechatSourceUrl(sourceUrl);
   assertHtmlIntegrity(html, authorProfile);
 
-  if (getPublishState(slug).blog === "pending") {
-    throw new Error("blog publish is still pending; complete or explicitly block the blog track before WeChat draft delegation");
+  const state=readState(slug);
+  const blog=getPublishState(slug).blog;
+  if (!state||state.last_complete_step < 5 || !(blog==="blocked"||blog==="done"&&state.publish_result?.blog?.site_deployed===true)) {
+    throw new Error("blog publish is still pending or failed; complete or explicitly block the blog track before WeChat draft delegation");
   }
   assertFinalizedArtifactFreshness(base);
   return {
@@ -164,12 +168,13 @@ if (options.prepareOnly) {
   process.exit(0);
 }
 
+if(getPublishState(options.slug).wechat==="done"){process.stdout.write(JSON.stringify({slug:options.slug,phase:"already-finalized"})+"\n");process.exit(0);}
 const wechatSourceUrl = context.wechatSourceUrl;
 markWechatDone(options.slug, {
   sourceUrl: context.canonicalSourceUrl,
   wechatSourceUrl,
   publish_result: {
-    wechat: { draft_created: true, ...(options.mediaId ? { media_id: options.mediaId } : {}) },
+    wechat: { draft_created: true, confirmation_source: "native-result-reported", ...(options.mediaId ? { media_id: options.mediaId } : {}) },
   },
 });
 process.stdout.write(JSON.stringify({

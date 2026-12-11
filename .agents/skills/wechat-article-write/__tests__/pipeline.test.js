@@ -63,7 +63,7 @@ describe("workflow control plane", () => {
     for(let i=0;i<names.length;i++){const r=route(i);expect(r.stage).toBe(names[i]);expect(r.actions.length).toBeGreaterThan(0);}
     const research=route(0);expect(research.references).not.toContain("references/image-policy.md");
     const draft=route(1);expect(draft.actions.some(a=>a.skill)).toBe(false);
-    const polish=route(2);expect(polish.actions.map(a=>a.command||a.skill).filter(Boolean)).toEqual(["humanizer-zh","validate-claims.mjs","step3-polish.mjs"]);
+    const polish=route(2);expect(polish.actions.map(a=>a.command||a.skill).filter(Boolean)).toEqual(["humanizer-zh","step3-polish.mjs"]);
   });
   test("applies tutorial-specific gate args and blocks missing strategy",()=>{
     const f=makeFixture(1,{blog:"pending",wechat:"pending"});cleanup.push(f.root);

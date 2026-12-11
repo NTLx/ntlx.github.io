@@ -14,7 +14,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { postDir } from "./path-resolver.mjs";
-import { extractClaims, extractLedgerRows, uncoveredClaims } from "./claim-ledger-lib.mjs";
+import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
 
 const args = process.argv.slice(2);
 const slug = args.find((arg) => !arg.startsWith("--"));
@@ -39,36 +39,10 @@ function fail(message, extra = {}) {
 if (!existsSync(draftPath)) fail(`draft.md missing: ${draftPath}`);
 if (!existsSync(briefPath)) fail(`understanding-brief.md missing: ${briefPath}`);
 
-const draft = readFileSync(draftPath, "utf8");
-const ledger = extractLedgerRows(readFileSync(briefPath, "utf8"));
-
-if (!ledger.found) fail("understanding-brief.md has no 允许援引的事实 ledger section");
-if (ledger.malformed.length > 0) {
-  fail(`ledger row missing source span / derived / rhetoric: ${ledger.malformed[0]}`);
+const result = {slug,...checkClaimCoverage(readFileSync(draftPath,"utf8"),readFileSync(briefPath,"utf8"),{all})};
+if (!result.ok) {
+  const {slug:_,ok,errors,...extra}=result;
+  fail(errors[0],extra);
 }
-
-const uncovered = uncoveredClaims(draft, ledger.rows);
-const byClass = {};
-for (const { cls } of uncovered) byClass[cls] = (byClass[cls] ?? 0) + 1;
-
-// 输出纪律：默认只给分类计数与最多 5 条样例，不把整篇文章回灌进上下文。
-const samples = (all ? uncovered : uncovered.slice(0, 5)).map((claim) => `${claim.cls}: ${claim.text}`);
-
-if (uncovered.length > 0) {
-  const summary = Object.entries(byClass).map(([cls, count]) => `${cls} ${count}`).join(", ");
-  fail(`${uncovered.length} claim(s) not covered by the ledger (${summary})`, {
-    uncovered: samples,
-    uncovered_count: uncovered.length,
-    by_class: byClass,
-    ledger_rows: ledger.rows.length,
-  });
-}
-
-const result = {
-  slug,
-  ok: true,
-  ledger_rows: ledger.rows.length,
-  scanned_claims: extractClaims(draft).length,
-};
 if (json) process.stdout.write(JSON.stringify(result) + "\n");
-else process.stdout.write(`validate-claims: OK (${ledger.rows.length} ledger rows)\n`);
+else process.stdout.write(`validate-claims: OK (${result.ledger_rows} ledger rows)\n`);

@@ -41,7 +41,6 @@ Only claims registered with an exact source span, an explicit `derived` derivati
 `rhetoric` marker may carry a dimensioned fact, a state commitment, a counterfactual baseline, or a
 cross-source identity claim. An uncovered claim is repaired by rewriting it, or by registering its
 source span in the ledger. The check proves coverage, not truth, and Main still owns the
-reconciliation. After a ledger edit rerun `validate-claims.mjs` only — do not rerun the Step 1.8
-validator, which would move `last_complete_step` back to 1.
+reconciliation. After a ledger edit resume the controller at the failed Step 3 Gate. Freeze itself validates claim coverage and final Step 2 invariants. Do not rerun the Step 1.8 validator, which would move `last_complete_step` back to 1.
 
 After the freeze Gate succeeds, use content-invariants.md for downstream text immutability. On Step 3 recovery, reuse the current draft; regenerate only if the diagnostic requires returning to the draft owner.

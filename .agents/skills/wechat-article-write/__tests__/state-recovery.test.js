@@ -44,7 +44,7 @@ test("adding strategy to an existing checkpoint survives a fresh process", () =>
   expect(run(f, "next").stdout.trim()).toBe("3");
 });
 
-test("wechat recovery completes only when blog deployment evidence already exists", () => {
+test("manual WeChat completion cannot manufacture a remote draft", () => {
   const f = fixture(JSON.stringify({
     last_complete_step: 6,
     publish: { blog: "done", wechat: "failed" },
@@ -52,9 +52,10 @@ test("wechat recovery completes only when blog deployment evidence already exist
     publish_result: { blog: { site_deployed: true, deployed_commit: "abc123" } },
   }));
   expect(run(f, "next").stdout.trim()).toBe("6.2");
-  expect(run(f, "wechat", "done").status).toBe(0);
-  expect(run(f, "next").stdout.trim()).toBe("done");
-  expect(JSON.parse(readFileSync(f.path, "utf8")).publish).toEqual({ blog: "done", wechat: "done" });
+  const before=readFileSync(f.path,"utf8");
+  expect(run(f, "wechat", "done").status).not.toBe(0);
+  expect(run(f, "next").stdout.trim()).toBe("6.2");
+  expect(readFileSync(f.path,"utf8")).toBe(before);
 });
 
 test("blog completion cannot be asserted manually or inferred without deployment evidence", () => {
@@ -113,16 +114,29 @@ test("publication failures after build completion remain resumable", () => {
   }
 });
 
-test("upstream revalidation preserves durable independent publication checkpoints", () => {
+test("manual done cannot bypass gates or alter durable publication checkpoints", () => {
   for (const [checkpoint, blog, wechat] of [[6, "done", "failed"], [6, "blocked", "pending"], [6, "failed", "done"], [5, "pending", "failed"]]) {
     const f = fixture(JSON.stringify({ last_complete_step: checkpoint, publish: { blog, wechat }, failed_step: { step: 6.2 } }));
     for (const step of [4, 5]) {
-      expect(run(f, "done", String(step)).status).toBe(0);
+      const before=readFileSync(f.path,"utf8");
+      expect(run(f, "done", String(step)).status).not.toBe(0);
+      expect(readFileSync(f.path,"utf8")).toBe(before);
       expect(run(f, "dump").status).toBe(0);
       const state = JSON.parse(readFileSync(f.path, "utf8"));
       expect(state.last_complete_step).toBe(checkpoint);
       expect(state.publish).toEqual({ blog, wechat });
-      expect(state.failed_step).toBe(null);
+      expect(state.failed_step).toEqual({step:6.2});
     }
   }
+});
+
+test("manual reopening cannot regress an already pushed checkpoint or reset a confirmed draft",()=>{
+  const raw=JSON.stringify({last_complete_step:6,commit:"abc123",pushed:true,publish:{blog:"pending",wechat:"pending"}});
+  const f=fixture(raw);
+  expect(run(f,"fail","3","rewrite").status).not.toBe(0);
+  expect(readFileSync(f.path,"utf8")).toBe(raw);
+  const done=JSON.stringify({last_complete_step:6,publish:{blog:"done",wechat:"done"},publish_result:{blog:{site_deployed:true}}});
+  const fx=fixture(done);
+  expect(run(fx,"wechat","failed","retry").status).not.toBe(0);
+  expect(readFileSync(fx.path,"utf8")).toBe(done);
 });

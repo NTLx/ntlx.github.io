@@ -23,7 +23,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { markStepDone, markStepFailed } from "./state-lib.mjs";
+import { assertStepPrerequisite, markStepDone, markStepFailed } from "./state-lib.mjs";
 import { postsRoot } from "./path-resolver.mjs";
 import { VALID_CATEGORIES, ASCII_SLUG_RE, countWords } from "./validation-lib.mjs";
 import { readFmValue, extractBody } from "./frontmatter-lib.mjs";
@@ -38,13 +38,14 @@ import { assertTextOnlyDraft } from "./visual-draft-lib.mjs";
 
 const args = process.argv.slice(2);
 // Legacy --allow-no-interaction is accepted as a no-op for resumed commands.
-const allowedFlags = new Set(["--allow-no-references", "--allow-no-interaction"]);
+const allowedFlags = new Set(["--allow-no-references", "--allow-no-interaction", "--validate-only"]);
 const unknownFlag = args.find((arg) => arg.startsWith("--") && !allowedFlags.has(arg));
 if (unknownFlag) {
   process.stderr.write(`step2: FAIL - unknown flag ${unknownFlag}\n`);
   process.exit(1);
 }
 const allowNoReferences = args.includes("--allow-no-references");
+const validateOnly=args.includes("--validate-only");
 // Exactly one positional slug is accepted; do not silently ignore extra args.
 const positional = args.filter((arg) => !arg.startsWith("--"));
 if (positional.length > 1) {
@@ -54,6 +55,7 @@ if (positional.length > 1) {
 const slug = positional[0] ?? null;
 if (!slug) { process.stderr.write("usage: step2-write.mjs <date-slug> [--allow-no-references] [--allow-no-interaction]\n"); process.exit(1); }
 
+try { assertStepPrerequisite(slug, 2); } catch (error) { process.stderr.write(`step2: FAIL - ${error.message}\n`); process.exit(4); }
 const draftPath = resolve(postsRoot(), slug, "draft.md");
 if (!existsSync(draftPath)) {
   process.stderr.write(`step2: draft.md missing: ${draftPath}\n`);
@@ -65,7 +67,7 @@ const content = readFileSync(draftPath, "utf8");
 
 function fail(code, msg) {
   process.stderr.write(`step2: FAIL - ${msg}\n`);
-  markStepFailed(slug, 2, msg);
+  if(!validateOnly) markStepFailed(slug, 2, msg);
   process.exit(code);
 }
 
@@ -231,5 +233,5 @@ const stateExtra = {
   blog_memory_candidates: blogMemoryCandidates,
   blog_memory_used: blogMemoryUsed,
 };
-markStepDone(slug, 2, stateExtra);
+if(!validateOnly) markStepDone(slug, 2, stateExtra);
 process.stdout.write(JSON.stringify({ slug, step: 2, title, date, category, blogSlug, sourceUrl, primarySourceUrls, word_count: wordCount }) + "\n");

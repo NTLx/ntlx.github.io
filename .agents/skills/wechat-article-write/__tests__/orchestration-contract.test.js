@@ -48,10 +48,11 @@ describe("orchestration contract", () => {
     expect(gzhAdapter).toContain("不创建新的 Agent context");
   });
 
-  test("lets Main run deterministic Gates and scripts", () => {
-    expect(skill).toContain("pipeline.mjs <date-slug>");
-    for (const script of ["step1-collect.mjs","select-related-articles.mjs","validate-understanding.mjs","step2-write.mjs","validate-claims.mjs","step3-polish.mjs","step4-images.mjs","step5-build.mjs","publish-blog.mjs","reconcile-blog-deploy.mjs","publish-wechat.mjs"]) expect(allActions.some(a => a.command === script)).toBe(true);
-    expect(architectureValidator).toContain("pipeline must remain advisory and non-orchestrating");
+  test("controller owns deterministic Gates and scripts", () => {
+    expect(skill).toContain("advance.mjs <date-slug>");
+    for (const script of ["step1-collect.mjs","select-related-articles.mjs","validate-understanding.mjs","step2-write.mjs","step3-polish.mjs","step4-images.mjs","step5-build.mjs","publish-blog.mjs","reconcile-blog-deploy.mjs","publish-wechat.mjs"]) expect(allActions.some(a => a.command === script)).toBe(true);
+    expect(architectureValidator).toContain("production controller must execute only registered commands without a shell");
+    expect(readFileSync(resolve(skillDir,"scripts","step3-polish.mjs"),"utf8")).toContain("checkClaimCoverage");
   });
 
   test("keeps mandatory Specialist workflows without requiring isolated Executors", () => {

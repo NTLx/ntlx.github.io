@@ -15,28 +15,44 @@
       "strategy": true,
       "actions": [
         {
-          "task": "Main reads primary source directly; collect strategy-appropriate evidence in materials.md. Reuse fresh existing artifacts."
+          "task": "Main reads primary source directly; collect strategy-appropriate evidence in materials.md. Reuse fresh existing artifacts.",
+          "id": "research.collect",
+          "inputs": [],
+          "outputs": [
+            "materials.md"
+          ]
         },
         {
           "command": "step1-collect.mjs",
           "args": [
             "$slug"
-          ]
+          ],
+          "id": "research.validate-materials"
         },
         {
           "command": "select-related-articles.mjs",
           "args": [
             "$slug"
-          ]
+          ],
+          "id": "research.select-memory"
         },
         {
-          "task": "Review blog-memory.md; resolve duplicate-source or evidence gaps; produce understanding-brief.md with fact ledger."
+          "task": "Review blog-memory.md; resolve duplicate-source or evidence gaps; produce understanding-brief.md with fact ledger.",
+          "id": "research.understand",
+          "inputs": [
+            "materials.md",
+            "blog-memory.md"
+          ],
+          "outputs": [
+            "understanding-brief.md"
+          ]
         },
         {
           "command": "validate-understanding.mjs",
           "args": [
             "$slug"
-          ]
+          ],
+          "id": "research.validate-understanding"
         }
       ]
     },
@@ -54,7 +70,16 @@
       "strategy": true,
       "actions": [
         {
-          "task": "Main writes and reviews text-only draft.md from materials, brief and blog memory."
+          "task": "Main writes and reviews text-only draft.md from materials, brief and blog memory.",
+          "id": "draft.write",
+          "inputs": [
+            "materials.md",
+            "blog-memory.md",
+            "understanding-brief.md"
+          ],
+          "outputs": [
+            "draft.md"
+          ]
         },
         {
           "command": "step2-write.mjs",
@@ -65,7 +90,8 @@
             "tutorial": [
               "--allow-no-references"
             ]
-          }
+          },
+          "id": "draft.validate-draft"
         }
       ]
     },
@@ -81,24 +107,36 @@
       ],
       "actions": [
         {
-          "task": "Reuse current draft.md; editorial review before humanization. Do not regenerate unless evidence requires returning to its owner."
+          "task": "Reuse current draft.md; editorial review before humanization. Do not regenerate unless evidence requires returning to its owner. Compare against source and recent editorial context. No extra review artifact.",
+          "id": "humanization.editorial-review",
+          "inputs": [
+            "draft.md",
+            "understanding-brief.md",
+            "blog-memory.md"
+          ],
+          "outputs": [
+            "draft.md"
+          ]
         },
         {
           "skill": "humanizer-zh",
           "mode": "required",
-          "task": "Apply native workflow to draft.md; zero edits are legal. Review semantic drift and ledger coverage."
-        },
-        {
-          "command": "validate-claims.mjs",
-          "args": [
-            "$slug"
+          "task": "Apply native workflow to draft.md; zero edits are legal. Review semantic drift and ledger coverage. Zero edits are allowed. Freeze itself rechecks fact-ledger coverage.",
+          "id": "humanization.humanize",
+          "inputs": [
+            "draft.md",
+            "understanding-brief.md"
+          ],
+          "outputs": [
+            "draft.md"
           ]
         },
         {
           "command": "step3-polish.mjs",
           "args": [
             "$slug"
-          ]
+          ],
+          "id": "humanization.freeze"
         }
       ],
       "strategy": true
@@ -117,39 +155,76 @@
           "args": [
             "$slug",
             "--initialize-only"
-          ]
+          ],
+          "id": "visuals.initialize"
         },
         {
           "skill": "baoyu-cover-image",
           "mode": "required",
-          "task": "Generate and inspect root cover."
+          "task": "Generate and inspect root cover.",
+          "id": "visuals.cover",
+          "inputs": [
+            "draft.md"
+          ],
+          "outputs": [
+            "cover.png|cover.jpg"
+          ]
         },
         {
           "skill": "baoyu-infographic",
           "mode": "required",
-          "task": "Generate and integrate lead infographic; inspect final raster."
+          "task": "Generate and integrate lead infographic; inspect final raster.",
+          "id": "visuals.infographic",
+          "inputs": [
+            "draft.md",
+            "understanding-brief.md",
+            "visual-draft.md"
+          ],
+          "outputs": [
+            "imgs/00-infographic-core-summary.*",
+            "visual-draft.md"
+          ]
         },
         {
           "skill": "baoyu-article-illustrator",
           "mode": "required",
-          "task": "Native analysis, outline, generation and insertion into visual-draft.md; inspect."
+          "task": "Native analysis, outline, generation and insertion into visual-draft.md; inspect.",
+          "id": "visuals.illustrate",
+          "inputs": [
+            "visual-draft.md",
+            "understanding-brief.md"
+          ],
+          "outputs": [
+            "imgs/outline.md",
+            "visual-draft.md"
+          ]
         },
         {
           "skill": "baoyu-image-gen",
           "mode": "backend",
-          "task": "Shared serial raster backend invoked by the three visual owners, not a separate Main generation step."
+          "task": "Shared serial raster backend invoked by the three visual owners, not a separate Main generation step.",
+          "id": "visuals.backend"
         },
         {
           "skill": "baoyu-compress-image",
           "mode": "conditional",
-          "task": "Compress and reopen exact final raster; update references if needed.",
-          "when": "Compression is needed"
+          "task": "Compress and reopen exact final raster; update references if needed. If not needed, explicitly skip this conditional task; never skip a mandatory owner.",
+          "when": "Compression is needed",
+          "id": "visuals.compress",
+          "inputs": [
+            "visual-draft.md"
+          ],
+          "outputs": [
+            "visual-draft.md"
+          ],
+          "skippable": true
         },
         {
           "command": "step4-images.mjs",
           "args": [
             "$slug"
-          ]
+          ],
+          "id": "visuals.validate-visuals"
         }
       ]
     },
@@ -167,7 +242,15 @@
           "skill": "github-image-hosting",
           "mode": "conditional",
           "task": "Host final referenced body rasters and produce image-map.json.",
-          "condition": "hosting-needed"
+          "condition": "hosting-needed",
+          "id": "build.host",
+          "inputs": [
+            "visual-draft.md",
+            "imgs/"
+          ],
+          "outputs": [
+            "image-map.json"
+          ]
         },
         {
           "command": "step5-build.mjs",
@@ -175,20 +258,31 @@
             "$slug",
             "--prepare-only"
           ],
-          "condition": "prepare-needed"
+          "condition": "prepare-needed",
+          "id": "build.prepare"
         },
         {
           "skill": "gzh-design",
           "mode": "required",
           "task": "Invoke native layout with the emitted adapter capsule. Reuse current native HTML and preview on recovery; verify or repair them rather than switching themes or regenerating unchanged sections.",
-          "capsule": "references/adapter-gzh-design.md"
+          "capsule": "references/adapter-gzh-design.md",
+          "id": "build.layout",
+          "inputs": [
+            "article-wechat-source.md",
+            "imgs/"
+          ],
+          "outputs": [
+            "article-wechat-source_排版_*.html",
+            "article-wechat-source_排版_*_预览.html"
+          ]
         },
         {
           "command": "step5-build.mjs",
           "args": [
             "$slug",
             "--finalize-only"
-          ]
+          ],
+          "id": "build.finalize"
         }
       ]
     },
@@ -208,11 +302,17 @@
           "args": [
             "$slug"
           ],
-          "condition": "blog-publish"
+          "condition": "blog-publish",
+          "id": "publish.blog"
         },
         {
           "condition": "blog-local-commit",
-          "task": "Existing local commit or explicitly blocked publication. Inspect RESUME.md / repository evidence, resolve the existing commit or report blocked; do not create a duplicate article commit."
+          "task": "Existing local commit or explicitly blocked publication. Inspect RESUME.md / repository evidence, resolve the existing commit or report blocked; do not create a duplicate article commit.",
+          "id": "publish.recover-blog",
+          "inputs": [
+            "article.md"
+          ],
+          "outputs": []
         },
         {
           "command": "reconcile-blog-deploy.mjs",
@@ -221,7 +321,8 @@
             "--wait"
           ],
           "condition": "blog-reconcile",
-          "when": "After successful push, or reconcile existing pushed commit; do not repeat the same failed reconciliation within this attempt."
+          "when": "After successful push, or reconcile existing pushed commit; do not repeat the same failed reconciliation within this attempt.",
+          "id": "publish.reconcile"
         },
         {
           "command": "publish-wechat.mjs",
@@ -230,14 +331,20 @@
             "--prepare-only"
           ],
           "when": "Only after blog verified done or explicitly blocked; if still pending/failed, stop without sending.",
-          "condition": "wechat-incomplete"
+          "condition": "wechat-incomplete",
+          "id": "publish.prepare-wechat"
         },
         {
           "skill": "baoyu-post-to-wechat",
           "mode": "conditional",
           "task": "Use entire frozen publishing capsule; require actual draft creation evidence.",
           "when": "Only after successful prepare and its complete frozen capsule.",
-          "condition": "wechat-incomplete"
+          "condition": "wechat-incomplete",
+          "id": "publish.wechat",
+          "inputs": [
+            "article-wechat.html"
+          ],
+          "outputs": []
         },
         {
           "command": "publish-wechat.mjs",
@@ -246,7 +353,8 @@
             "--finalize-only"
           ],
           "when": "Only after native draft creation confirmed; include --media-id when returned.",
-          "condition": "wechat-incomplete"
+          "condition": "wechat-incomplete",
+          "id": "publish.finalize-wechat"
         }
       ]
     }

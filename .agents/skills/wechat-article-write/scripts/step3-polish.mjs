@@ -10,6 +10,9 @@ import { parseFrontmatter, extractBody } from "./frontmatter-lib.mjs";
 import { sha256File } from "./artifact-integrity-lib.mjs";
 
 import { assertTextOnlyDraft } from "./visual-draft-lib.mjs";
+import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 
 const slug = process.argv[2];
 if (!slug) { process.stderr.write("usage: step3-polish.mjs <date-slug>\n"); process.exit(1); }
@@ -24,7 +27,8 @@ const draftPath = resolve(postsRoot(), slug, "draft.md");
 if (!existsSync(draftPath)) fail(2, `draft.md missing: ${draftPath}`);
 if (statSync(draftPath).size === 0) fail(2, "draft.md is empty");
 
-const content = readFileSync(draftPath, "utf8");
+const draftBytes = readFileSync(draftPath);
+const content = draftBytes.toString("utf8");
 const fm = parseFrontmatter(content);
 const body = extractBody(content);
 const state = loadState(slug);
@@ -50,7 +54,16 @@ if (state?.allow_no_references !== true && !/^## 参考资料/m.test(body)) {
   fail(2, "缺少 ## 参考资料 区块；若确无参考资料，复用 Step 2 的 allow_no_references 状态");
 }
 
-const hash = sha256File(draftPath);
+// Recheck Step 2 invariants on the post-Humanizer bytes without regressing state.
+const draftCheck=spawnSync(process.execPath,["run",resolve(import.meta.dir,"step2-write.mjs"),slug,"--validate-only",...(state.allow_no_references===true?["--allow-no-references"]:[])],{encoding:"utf8",shell:false});
+if(draftCheck.status!==0) fail(4,"final draft violates Step 2 invariant: "+(draftCheck.stderr||draftCheck.stdout||draftCheck.error?.message||"unknown validation failure").trim().slice(-1200));
+// Freeze only the exact bytes whose claims and structural invariants were checked.
+const briefPath = resolve(postsRoot(), slug, "understanding-brief.md");
+if (!existsSync(briefPath)) fail(2, "understanding-brief.md missing; cannot freeze draft");
+const coverage = checkClaimCoverage(content, readFileSync(briefPath,"utf8"));
+if (!coverage.ok) fail(4, coverage.errors[0] + (coverage.uncovered?.length ? "; samples: "+coverage.uncovered.join("; ") : ""));
+const hash = createHash("sha256").update(draftBytes).digest("hex");
+if (hash !== sha256File(draftPath)) fail(4, "draft.md changed during validation; retry Step 3");
 const wordCount = countWords(body);
 markStepDone(slug, 3, {
   draft_path: draftPath,

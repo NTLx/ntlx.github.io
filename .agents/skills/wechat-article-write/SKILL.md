@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "4.16.0"
+  version: "5.0.0"
 ---
 
 # 微信公众号文章写作
@@ -17,7 +17,7 @@ faithful dual-platform delivery. Passing Gates does not prove editorial quality.
 ## Execution contract
 
 Main is the default executor and owns reading, reasoning, writing, editing, native Skill invocation,
-artifact review, deterministic Gates, recovery and authorized publishing.
+artifact review and semantic recovery; the controller owns deterministic Gates, routing and authorized command execution.
 Main reads and understands the primary source directly; research must not replace Main's primary-source understanding.
 Background research may be delegated only when external retrieval or large material warrants it;
 see references/research-delegation.md. Skill invocation does not imply an Agent context.
@@ -25,37 +25,44 @@ Use installed native Skills and their project configuration, not substitute work
 
 ## Start / resume
 
-From the verified repository root, identify the existing post or choose an ASCII date-slug
-and strategy (reader-response, tutorial, news-digest). Initialize a new post using:
+From the verified repository root, choose the existing post or an ASCII date-slug and strategy.
+Run the single controller entry point:
 
 ```bash
-bun run .agents/skills/wechat-article-write/scripts/state.mjs init <date-slug> <strategy>
+bun run .agents/skills/wechat-article-write/scripts/advance.mjs <date-slug> --strategy <reader-response|tutorial|news-digest>
 ```
 
-Use the existing strategy on resume; inspect or set it with state.mjs strategy if needed.
-Run this read-only router before work and after each successful stage (at publication pass `--channels blog,wechat`, `--channels blog`, or `--channels wechat` according to actual user authorization):
+On resume omit `--strategy`. Add `--channels blog,wechat`, `--channels blog`, or `--channels wechat`
+only for user-authorized publication; keep that scope on every call. Omit channels to stop at
+READY_FOR_PUBLICATION. Use `--through research|draft|humanization|visuals|build` for a partial task.
+The controller runs registered deterministic commands itself; it returns one semantic task at a time.
 
-```bash
-bun run .agents/skills/wechat-article-write/scripts/pipeline.mjs <date-slug>
-```
+- ACTION_REQUIRED: read only the emitted references and relevant inputs. Invoke the installed native Skills
+  with the emitted contract (or load their current SKILL.md and execute the native workflow in Main
+  if the Harness has no Skill tool). Inspect actual output; do not just load the Skill. Reuse valid
+  artifacts on resume. An acknowledgement is control progress, never proof of invocation.
+- Complete the task by calling the same controller with `--complete <token>` and the original scope.
+  For a conditional task explicitly marked skippable, use `--skip <token>` only when unnecessary.
+  For actual WeChat draft success, pass the returned media id with `--media-id <id>`, or
+  `--confirmed-draft` when the native mode has no id. Never infer remote success from local files.
+- BLOCKED: inspect the actual diagnostic and references/troubleshooting.md, repair the owning input
+  and rerun the controller. Use `--repair <action-id>` only for a failed Gate that needs its earlier
+  semantic owner. Do not resubmit uncertain remote writes. Use `--retry <token>` only after
+  verifying no external side effect occurred. Stop on unresolved ambiguity.
+- DONE / STOPPED / READY_FOR_PUBLICATION: report confirmed results and stop at the requested boundary.
 
-workflow.json is the single source of stage order, references, commands and Specialist routes.
-The router selects the current stage, checks required dependencies and returns ordered actions. It resolves hosting, frozen preparation, and existing publication checkpoints itself; only execute emitted actions. A BLOCKED route has no executable actions.
-Read only the listed stage references, selected strategy and relevant existing inputs; reuse already-loaded guidance in the current context. Resolve paths from the verified repository root and pass absolute paths across Specialist boundaries.
-Follow each action in order; invoke the installed Skill natively (or load its current SKILL.md
-and execute it in Main when the runtime has no Skill tool). Complete its actual output and review,
-not just the load. A backend action is owned by its calling Specialist, not a separate generation.
-For a conditional Skill, evaluate any remaining stated condition and run check-deps.mjs --skill <name> before invoking. Do not repeat a completed owner merely because a stage was resumed; verify its current output first. Do not treat a missing unused conditional Skill as blocking production.
-A missing needed Skill or failed Gate is BLOCKED until repaired. Never mark a Gate done manually.
-Execute only the channels authorized by the user; existing authorization persists on resume.
-For a partial-channel task, stop once the authorized output is confirmed; do not chase DONE by
-publishing an unauthorized channel. WeChat retains its blog-first Gate: if blog is not authorized and remains pending, report the blocker rather than publish or invent a blocked state.
+`workflow.json` defines the actions; `pipeline.mjs <date-slug>` is read-only diagnostics, not the
+production entry point. Do not manually run deterministic step scripts or mark business state done
+in the normal controller path. Native Skills retain their own professional workflow and project configuration.
+Resolve all paths from the verified repository root and pass absolute paths across Specialist boundaries.
+A missing required Skill or failed Gate blocks the owning task; never substitute generic generation.
 
 State remains v2; last_complete_step and independent publish.blog / publish.wechat are business
-checkpoints, not execution receipts. Preserve corrupt state and artifacts; never initialize over
-them. Reuse valid artifacts and check freshness; do not replay completed work.
-Do not add model, agent, thread, token or invocation telemetry to business state.
-Before writing or revising text, load the private .me only under references/author-identity.md.
+checkpoints. The optional workflow_cursor records only the current resumable action, not telemetry.
+Preserve corrupt state and artifacts; never initialize over them. Do not add model, agent, thread,
+token or invocation telemetry to business state. Before writing or revising text, load the private
+.me only under references/author-identity.md.
+WeChat retains the blog-first Gate. Never publish an unauthorized channel or fabricate blocked status.
 
 ## Contract precedence
 

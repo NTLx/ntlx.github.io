@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { postsRoot, repoRoot } from "./path-resolver.mjs";
 import { parseFrontmatter, extractBody } from "./frontmatter-lib.mjs";
@@ -327,6 +328,7 @@ if (import.meta.main) {
   const data = {
     slug: opts.slug,
     generated_at: new Date().toISOString(),
+    materials_sha256: createHash("sha256").update(materials,"utf8").digest("hex"),
     primary_source_urls: selected.primarySourceUrls,
     same_source_matches: selected.sameSourceMatches,
     query_terms: selected.queryTokens.slice(0, 20),

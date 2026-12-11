@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 const SCRIPT = join(import.meta.dir, "../scripts/validate-understanding.mjs");
 const REPO_ROOT = join(import.meta.dir, "../../../..");
@@ -12,8 +13,12 @@ const REPO_ROOT = join(import.meta.dir, "../../../..");
 function fixture() {
   const root = join(tmpdir(), `understanding-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const slug = "2026-08-30-understanding-gate";
-  mkdirSync(join(root, slug), { recursive: true });
-  return { root, slug, dir: join(root, slug) };
+  const dir=join(root,slug);mkdirSync(dir,{recursive:true});
+  const materials="## 原始来源\n- pasted: 本地证据\n\n## 背景调研\n已有材料。\n";
+  writeFileSync(join(dir,"materials.md"),materials);
+  writeFileSync(join(dir,"blog-memory.md"),"未发现重复来源。\n");
+  writeFileSync(join(dir,"blog-memory.json"),JSON.stringify({materials_sha256:createHash("sha256").update(materials).digest("hex"),primary_source_urls:[],same_source_matches:[]}));
+  return {root,slug,dir};
 }
 
 function writeState(dir, lastCompleteStep = 0, strategy = "reader-response") {
@@ -70,6 +75,15 @@ describe("understanding brief Gate", () => {
     for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  test("research checkpoint cannot skip materials or use stale memory",()=>{
+    const fx=fixture();cleanup.push(fx.root);writeState(fx.dir);
+    writeFileSync(join(fx.dir,"understanding-brief.md"),validBrief);
+    const run=()=>spawnSync("bun",["run",SCRIPT,fx.slug,"--json"],{cwd:REPO_ROOT,env:{...process.env,PIPELINE_POSTS_ROOT:fx.root},encoding:"utf8"});
+    writeFileSync(join(fx.dir,"materials.md"),"## 原始来源\n- pasted: 修改后的材料\n");
+    const r=run();expect(r.status).not.toBe(0);expect(r.stdout+r.stderr).toContain("blog memory stale");
+    expect(JSON.parse(readFileSync(join(fx.dir,".pipeline-state.json"),"utf8")).last_complete_step).toBe(0);
+    rmSync(join(fx.dir,"materials.md"));expect(run().status).not.toBe(0);
+  });
   test("passes a complete brief without caring which Skill produced it", () => {
     const fx = fixture();
     cleanup.push(fx.root);
