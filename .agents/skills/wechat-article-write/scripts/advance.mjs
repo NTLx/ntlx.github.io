@@ -1,0 +1,227 @@
+#!/usr/bin/env bun
+/** Article-specific controller. Execute registered deterministic commands, yield one semantic task.
+ * The cursor is resumable control state, NOT a Skill invocation receipt or an authorization token.
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, openSync, closeSync, writeFileSync, rmSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { resolve, dirname, basename } from "node:path";
+import { randomUUID, createHash } from "node:crypto";
+import { initState, readState, saveState, nextStep } from "./state-lib.mjs";
+import { postDir, repoRoot, assertProjectCwd } from "./path-resolver.mjs";
+import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STRATEGIES, skillDir } from "./workflow-lib.mjs";
+import { assertFinalizedArtifactFreshness, sha256File } from "./artifact-integrity-lib.mjs";
+
+const commands = new Set(["step1-collect.mjs","select-related-articles.mjs","validate-understanding.mjs","step2-write.mjs","step3-polish.mjs","step4-images.mjs","step5-build.mjs","publish-blog.mjs","reconcile-blog-deploy.mjs","publish-wechat.mjs"]);
+const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
+const manifestName = ".step5-artifacts.json";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build] [--complete <token> [--media-id <id> | --confirmed-draft] | --skip <token> | --repair <action-id>]";
+function parse(argv) {
+  const [slug,...rest] = argv;
+  if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
+  const o={slug,channels:[],through:null};
+  const seen=new Set();
+  while(rest.length){
+    const k=rest.shift();
+    if(seen.has(k)) throw Error("duplicate option: "+k);
+    seen.add(k);
+    if(k==="--confirmed-draft"){o.confirmed=true;continue;}
+    if(!["--strategy","--channels","--through","--complete","--skip","--repair","--media-id"].includes(k)) throw Error("unknown option: "+k);
+    const v=rest.shift();if(!v||v.startsWith("--"))throw Error("missing value for "+k);
+    if(k==="--channels")o.channels=v.split(",").sort();
+    else if(k==="--media-id")o.mediaId=v;
+    else o[k.slice(2)]=v;
+  }
+  if(o.channels.some(c=>!["blog","wechat"].includes(c))||new Set(o.channels).size!==o.channels.length)throw Error("invalid channels");
+  if(o.strategy&&!STRATEGIES.includes(o.strategy))throw Error("invalid strategy");
+  if(o.through&&!workflow.stages.some(s=>s.id===o.through&&s.id!=="publish"))throw Error("invalid through stage");
+  if(o.through&&o.channels.length)throw Error("--through and --channels are mutually exclusive");
+  if([o.complete,o.skip,o.repair].filter(Boolean).length>1)throw Error("choose exactly one acknowledgement or repair");
+  if((o.mediaId||o.confirmed)&&!o.complete)throw Error("draft confirmation requires --complete");
+  if(o.mediaId&&(!/^[A-Za-z0-9_-]{1,256}$/u.test(o.mediaId)))throw Error("invalid media id");
+  return o;
+}
+const emit = (result, code=0) => {console.log(JSON.stringify(result,null,2));process.exitCode=code;return result;};
+const blocked = (stage, error, extra={}) => emit({status:"BLOCKED",stage,error,...extra},2);
+function outputExists(base, spec) {
+  return spec.split("|").some(pattern=>{
+    const p=resolve(base,pattern);
+    if(!pattern.includes("*"))return existsSync(p)&&statSync(p).isFile()&&statSync(p).size>0;
+    const dir=dirname(p);if(!existsSync(dir))return false;
+    const [prefix,suffix]=basename(pattern).split("*");
+    return readdirSync(dir).some(name=>name.startsWith(prefix)&&name.endsWith(suffix)&&statSync(resolve(dir,name)).isFile()&&statSync(resolve(dir,name)).size>0);
+  });
+}
+function runCommand(action,args=action.args) {
+  if(!commands.has(action.command))throw Error("unregistered command: "+action.command);
+  const r=spawnSync(process.execPath,["run",resolve(skillDir,"scripts",action.command),...args],{cwd:repoRoot(),encoding:"utf8",shell:false,maxBuffer:8*1024*1024});
+  return {ok:r.status===0,stdout:r.stdout??"",stderr:r.stderr??"",error:r.error?.message??null,code:r.status};
+}
+function diagnostic(r){return [r.error,r.stderr,r.stdout].filter(Boolean).join("\n").trim().slice(-2400)||"command failed: "+r.code;}
+function validateCursor(c,stage) {
+  if(!c||c.stage!==stage.id||c.revision!==revision||!Number.isInteger(c.index)||c.index<0||c.index>stage.actions.length)throw Error("invalid or outdated workflow cursor; preserve state and resolve the recorded task before migration");
+  if(c.pending&&(!stage.actions[c.index]||stage.actions[c.index].id!==c.pending.id||typeof c.pending.token!=="string"||!["semantic","external-command"].includes(c.pending.kind)))throw Error("invalid pending task; preserve state");
+  if(c.returnTo!==undefined&&(!Number.isInteger(c.returnTo)||c.returnTo<=c.index||c.returnTo>=stage.actions.length))throw Error("invalid repair cursor");
+  if(stage.id==="publish"&&(!Array.isArray(c.channels)||c.channels.some(v=>!["blog","wechat"].includes(v))))throw Error("invalid publication scope");
+}
+function freshCursor(stage,channels){return {revision,stage:stage.id,index:0,...(stage.id==="publish"?{channels}:{} )};}
+function saveCursor(slug,cursor){const s=readState(slug);if(!s)throw Error("state missing");if(cursor)s.workflow_cursor=cursor;else delete s.workflow_cursor;saveState(slug,s);}
+function absoluteWechatCapsule(base,raw){
+  const c=JSON.parse(raw.trim().split("\n").at(-1));
+  return {...c,input:resolve(base,"article-wechat.html"),cover:resolve(base,basename(c.cover))};
+}
+function taskPayload(stage,action,base,cursor,resumed,state){
+  const missing=missingSkills(repoRoot(),[
+    ...(action.skill?[action.skill]:[]),
+    ...(["visuals.cover","visuals.infographic","visuals.illustrate"].includes(action.id)?["baoyu-image-gen"]:[])
+  ]);
+  if(missing.length&&!action.skippable)return {status:"BLOCKED",stage:stage.id,error:"missing required Skill: "+missing.join(", ")};
+  return {status:"ACTION_REQUIRED",stage:stage.id,action:{
+    id:action.id,token:cursor.pending.token,kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
+    task:action.task,inputs:(action.inputs??[]).map(p=>resolve(base,p)),outputs:action.outputs??[],
+    references:[...stage.references,...(stage.strategy?["references/strategy-"+state.strategy+".md"]:[])].map(p=>resolve(skillDir,p)),
+    ...(action.capsule?{capsule:action.capsule}:{}),...(action.when?{when:action.when}:{}),
+    ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
+    ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft if the native mode has no id."}:{}),
+    ...(resumed?{resume:"Existing task was already dispatched. Inspect existing output; reuse it if valid. Do not repeat an uncertain external effect. For WeChat, reconcile the existing draft before acknowledgement; if creation cannot be ruled out, stop."}:{}),
+    evidence:"Task acknowledgement records control progress only; it does not prove native invocation or semantic quality."
+  }};
+}
+function main(o){
+  assertProjectCwd();
+  const errors=validateWorkflow();if(errors.length)throw Error(errors.join("; "));
+  const base=postDir(o.slug);mkdirSync(base,{recursive:true});
+  // Serialize controller calls for one post; no lock is held across semantic work.
+  const lock=resolve(base,".workflow.lock");let fd;
+  try {fd=openSync(lock,"wx",0o600);}catch(e){if(e.code==="EEXIST")return blocked(null,"controller lock exists; inspect the owning process before removing a stale lock");throw e;}
+  try{
+    writeFileSync(fd,JSON.stringify({pid:process.pid})+"\n");closeSync(fd);fd=undefined;
+    let state=readState(o.slug);
+    if(!state&&!o.strategy)throw Error("initialize with --strategy reader-response|tutorial|news-digest");
+    if(o.strategy&&state?.strategy&&state.strategy!==o.strategy)throw Error("existing strategy cannot be silently changed");
+    state=initState(o.slug,o.strategy);
+    let request=o.complete?"complete":o.skip?"skip":o.repair?"repair":null;
+    for(let loop=0;loop<80;loop++){
+      state=readState(o.slug);
+      let step=nextStep(o.slug);
+      if(step==="done"){if(request)throw Error("no pending action");return emit({status:"DONE",publish:state.publish});}
+      const stage=stageFor(step);if(!stage)throw Error("no stage for "+step);
+      if(o.through&&workflow.stages.indexOf(stage)>workflow.stages.findIndex(s=>s.id===o.through)){
+        if(request)throw Error("acknowledgement does not belong to current stage");
+        return emit({status:"STOPPED",through:o.through,last_complete_step:state.last_complete_step});
+      }
+      if(stage.id==="publish"&&!o.channels.length){
+        if(request)throw Error("publication acknowledgement requires explicit authorized channels");
+        return emit({status:"READY_FOR_PUBLICATION",publish:state.publish});
+      }
+      let c=state.workflow_cursor;
+      if(c?.stage!==stage.id){
+        if(c?.pending&&c.stage==="publish")throw Error("unresolved publication task; reconcile before changing stage");
+        if(request)throw Error("no pending task in current stage");
+        c=freshCursor(stage,o.channels);
+      }
+      validateCursor(c,stage);
+      if(stage.id==="publish"&&JSON.stringify(c.channels)!==JSON.stringify(o.channels)){
+        if(c.pending||c.wechatConfirmation||request)throw Error("pending publication scope changed; use the originally authorized channels or stop");
+        c=freshCursor(stage,o.channels);
+      }
+      const route=selectActions(stage,{slug:o.slug,state,postDir:base,channels:o.channels});
+      if(route.done){if(request)throw Error("no pending action");saveCursor(o.slug,null);return emit({status:"DONE",publish:route.publish});}
+      if(route.blocked.length)return blocked(stage.id,route.blocked.join("; "));
+      const eligible=new Map(route.actions.map(a=>[a.id,a]));
+      if(request==="repair"){
+        if(!c.failed||c.pending)throw Error("repair requires a failed deterministic Gate and no pending task");
+        const index=stage.actions.findIndex(a=>a.id===o.repair),target=eligible.get(o.repair);
+        if(index<0||index>=c.index||!target||target.command||target.mode==="backend"||stage.id==="publish")throw Error("repair must name an earlier semantic owner of the current stage");
+        const returnTo=(stage.id==="visuals"||stage.id==="build"&&target.id==="build.layout")?c.index:undefined;
+        c={...freshCursor(stage,o.channels),index,...(returnTo!==undefined?{returnTo}:{})};
+        saveCursor(o.slug,c);request=null;continue;
+      }
+      if(c.pending?.kind==="external-command"){
+        // A durable push/block checkpoint proves that the existing operation reached its business boundary.
+        // Otherwise its outcome is ambiguous: never retry commit/push automatically.
+        if(state.last_complete_step>=6&&(state.commit||state.publish.blog==="blocked")){
+          delete c.pending;c.index++;saveCursor(o.slug,c);continue;
+        }
+        return blocked(stage.id,"blog command may have produced an external side effect; inspect Git commit/push and recover its checkpoint before proceeding",{action:c.pending.id});
+      }
+      if(c.pending){
+        const a=eligible.get(c.pending.id);
+        if(!a)return blocked(stage.id,"pending task no longer matches current artifact or publication conditions; reconcile its existing output before resuming");
+        if(!request){const result=taskPayload(stage,a,base,c,true,state);return emit(result,result.status==="BLOCKED"?2:0);}
+        if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion or permitted skip");
+        if((o.complete??o.skip)!==c.pending.token)throw Error("stale or mismatched task token");
+        if(request==="skip"&&!a.skippable)throw Error("mandatory task cannot be skipped");
+        if((o.mediaId||o.confirmed)&&a.id!=="publish.wechat")throw Error("draft confirmation is only valid for WeChat");
+        if(request==="complete"){
+          if(a.skill&&missingSkills(repoRoot(),[a.skill]).length)throw Error("required native Skill unavailable: "+a.skill);
+          const missing=(a.outputs??[]).filter(p=>!outputExists(base,p));
+          if(missing.length)return blocked(stage.id,"missing expected output: "+missing.join(", "),{action:a.id});
+          if(a.id==="publish.wechat"){
+            if(!o.mediaId&&!o.confirmed)throw Error("actual native draft success must be confirmed; do not infer it from HTML");
+            assertFinalizedArtifactFreshness(base);
+            if(c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("publication manifest changed after dispatch; reconcile existing draft");
+            c.wechatConfirmation={...(o.mediaId?{mediaId:o.mediaId}:{}),reported:true};
+          }
+        }
+        delete c.pending;delete c.failed;
+        c.index=c.returnTo??c.index+1;delete c.returnTo;
+        saveCursor(o.slug,c);request=null;continue;
+      }
+      if(request)throw Error("no pending task to acknowledge");
+      const a=stage.actions.slice(c.index).find(a=>eligible.has(a.id)&&a.mode!=="backend");
+      if(!a){
+        if(stage.id==="publish"){
+          const current=readState(o.slug),next=selectActions(stage,{slug:o.slug,state:current,postDir:base,channels:o.channels});
+          if(next.done){saveCursor(o.slug,null);return emit({status:"DONE",publish:current.publish});}
+          saveCursor(o.slug,null);return blocked(stage.id,"authorized publication remains incomplete; inspect existing state and resume, do not recreate a draft",{publish:current.publish});
+        }
+        return blocked(stage.id,"stage exhausted without its validated checkpoint; inspect the owning Gate");
+      }
+      c.index=stage.actions.findIndex(x=>x.id===a.id);const action=eligible.get(a.id);
+      if(!action.command){
+        if(action.id==="publish.wechat"){
+          assertFinalizedArtifactFreshness(base);
+          if(!c.wechatCapsule||!c.wechatManifest||c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("fresh WeChat preparation required before dispatch");
+        }
+        c.pending={id:action.id,token:randomUUID(),kind:"semantic"};
+        const result=taskPayload(stage,action,base,c,false,state);
+        if(result.status==="BLOCKED")return emit(result,2);
+        saveCursor(o.slug,c);return emit(result);
+      }
+      // Checkpoint the cursor before commands. Only commit/push has an ambiguous non-idempotent effect.
+      if(action.id==="publish.blog")c.pending={id:action.id,token:randomUUID(),kind:"external-command"};
+      saveCursor(o.slug,c);
+      let args=action.args;
+      if(action.id==="publish.finalize-wechat"){
+        if(!c.wechatConfirmation?.reported)throw Error("missing native draft confirmation; no finalization");
+        assertFinalizedArtifactFreshness(base);
+        if(c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("publication manifest changed after draft creation; reconcile instead of resending");
+        args=[...args,"--confirmed-draft",...(c.wechatConfirmation.mediaId?["--media-id",c.wechatConfirmation.mediaId]:[])];
+      }
+      if(action.id==="publish.prepare-wechat"&&!["done","blocked"].includes(state.publish.blog))throw Error("blog is neither verified nor explicitly blocked");
+      const result=runCommand(action,args);
+      const after=readState(o.slug);
+      if(!result.ok){
+        // A failed blog publication may have written a durable block; otherwise remain ambiguous.
+        if(action.id!=="publish.blog"||after.last_complete_step>=6&&(after.commit||after.publish.blog==="blocked"))delete c.pending;
+        c.failed=action.id;
+        if(action.id==="publish.reconcile"&&after.publish.blog==="blocked"&&o.channels.includes("wechat"))c.index++;
+        saveCursor(o.slug,c);
+        return blocked(stage.id,diagnostic(result),{failed_action:action.id});
+      }
+      delete c.pending;delete c.failed;
+      if(action.id==="publish.prepare-wechat"){
+        c.wechatCapsule=absoluteWechatCapsule(base,result.stdout);
+        c.wechatManifest=sha256File(resolve(base,manifestName));
+      }
+      if(action.id==="publish.finalize-wechat"){delete c.wechatCapsule;delete c.wechatManifest;delete c.wechatConfirmation;}
+      // Recompute publication route from actual state after each operation; no stale command list.
+      const next=nextStep(o.slug);
+      if(next==="done"||stageFor(next)?.id!==stage.id){saveCursor(o.slug,null);continue;}
+      c.index++;saveCursor(o.slug,c);
+    }
+    throw Error("controller progress bound exceeded");
+  }finally{if(fd!==undefined)closeSync(fd);rmSync(lock,{force:true});}
+}
+try{if(process.argv[2]==="--help")console.log(usage);else main(parse(process.argv.slice(2)));}
+catch(error){blocked(null,error.message);}

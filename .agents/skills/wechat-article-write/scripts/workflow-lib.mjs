@@ -19,7 +19,7 @@ function readInvocationCapsule(base, rel) {
 export function validateWorkflow(def = workflow, base = skillDir) {
   const errors = [];
   if (def?.schema_version !== 1 || !Array.isArray(def.stages) || !Array.isArray(def.optional_understanding)) return ["invalid workflow schema"];
-  const ids = new Set(), steps = new Set(), owners = new Set();
+  const ids = new Set(), steps = new Set(), owners = new Set(), actionIds = new Set();
   for (const stage of def.stages) {
     if (!stage || typeof stage.id !== "string" || ids.has(stage.id) || !Array.isArray(stage.steps) || !Array.isArray(stage.references) || !Array.isArray(stage.actions)) {
       errors.push("invalid or duplicate stage"); continue;
@@ -29,6 +29,10 @@ export function validateWorkflow(def = workflow, base = skillDir) {
     for (const ref of stage.references) if (typeof ref !== "string" || !/^references\/[a-z-]+\.md$/u.test(ref) || !existsSync(resolve(base, ref))) errors.push("invalid reference: " + ref);
     for (const action of stage.actions) {
       if (!action || typeof action !== "object") { errors.push("invalid action"); continue; }
+      if (typeof action.id !== "string" || !action.id.startsWith(stage.id+".") || !/^[a-z-]+\.[a-z-]+$/u.test(action.id) || actionIds.has(action.id)) errors.push("invalid or duplicate action id: " + action.id);
+      actionIds.add(action.id);
+      if (!action.command && action.mode !== "backend" && (!Array.isArray(action.inputs) || !Array.isArray(action.outputs))) errors.push("missing semantic artifact contract: "+action.id);
+      if (action.skippable && (action.mode !== "conditional" || !action.when || action.condition)) errors.push("invalid skippable action: "+action.id);
       const kinds = ["command", "skill"].filter(key => Object.hasOwn(action, key));
       if (!kinds.length && typeof action.task !== "string") errors.push("action missing task");
       if (kinds.length > 1) errors.push("action has multiple kinds");
