@@ -99,3 +99,7 @@ html[data-reader-focus] { --sl-mobile-toc-height:0rem; }
   .reader-tools, .editorial-progress, .reader-resume { display:none!important; }
   .page[data-editorial="article"] .main-frame > div { display:block; }
 }
+
+/* The sidebar is retained only for reference pages. */
+.page[data-editorial="article"] .right-sidebar-container :is(a,summary) { overflow-wrap:anywhere; }
+@media(max-width:30rem) { .page .header .actions { gap:.3rem; } }

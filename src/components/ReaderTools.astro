@@ -12,6 +12,7 @@
     </div>
   </details>
   <button class="reader-resume" type="button" data-reader-resume hidden>继续上次阅读</button>
+  <a class="reader-library" href="/archive/?saved=1">我的书签</a>
   <span class="reader-status" role="status" data-reader-status></span>
 </div>
 <script>
@@ -94,4 +95,9 @@
 .editorial-progress { position:fixed; inset:calc(var(--sl-nav-height) - 2px) 0 auto; height:2px; z-index:calc(var(--sl-z-index-navbar) + 1); pointer-events:none; }
 .editorial-progress > div { width:100%; height:100%; transform-origin:left; transform:scaleX(0); background:var(--ed-accent); }
 .reader-status { position:absolute; width:1px;height:1px;overflow:hidden;clip-path:inset(50%); }
+</style>
+
+<style>
+.reader-library { color:var(--ed-accent); padding:.4rem .2rem; text-decoration:underline; }
+@media(max-width:30rem) { .reader-settings { inset-inline-end:auto; inset-inline-start:0; } }
 </style>

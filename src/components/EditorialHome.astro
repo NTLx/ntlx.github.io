@@ -11,15 +11,16 @@ const topics = [
 ];
 const label = (id) => topics.find(t=>t[0]===id)?.[1] ?? id;
 const date = (d)=>d.toISOString().slice(0,10);
-const lead = all[0];
-const rest = all.slice(1,5);
+const featured=all.find(p=>p.data.featured);
+const lead = featured ?? all[0];
+const rest = all.filter(p=>p.id!==lead?.id).slice(0,4);
 ---
 <div class="editorial-home">
-  <div class="edition-line"><span>INDEPENDENT JOURNAL · 独立科技笔记</span><span>{lead && date(lead.data.date)} / {all.length} 篇文章</span></div>
+  <div class="edition-line"><span>INDEPENDENT JOURNAL · 独立科技笔记</span><span>{all[0] && date(all[0].data.date)} / {all.length} 篇文章</span></div>
   <p class="masthead-deck">观察智能时代，记录真实系统里的判断与实践。</p>
   <section class="front-page" aria-label="最新文章">
     {lead && <article class="lead">
-      <p class="eyebrow">LATEST ESSAY / 最新长文</p>
+      <p class="eyebrow">{featured ? 'EDITOR’S PICK / 编辑精选' : 'LATEST ESSAY / 最新长文'}</p>
       <div class="lead-meta"><a href={'/articles/'+lead.data.category+'/'}>{label(lead.data.category)}</a><time datetime={date(lead.data.date)}>{date(lead.data.date)}</time></div>
       <h2><a href={'/'+lead.id+'/'}>{lead.data.title}</a></h2>
       {lead.data.description && <p class="lead-description">{lead.data.description}</p>}

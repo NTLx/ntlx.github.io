@@ -15,6 +15,7 @@ const fmtDate = (d) => {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
 };
 
+const PAGE_SIZE = 30;
 const years = [...new Set(
   posts
     .map((post) => post.data.date?.getUTCFullYear())
@@ -46,10 +47,11 @@ const years = [...new Set(
         {years.map((year) => <option value={String(year)}>{year}</option>)}
       </select>
     </label>
+    <label class="saved-filter"><input type="checkbox" data-filter-saved /> 仅看本机书签</label>
   </div>
 
   <div class="result-summary" aria-live="polite">
-    显示 <strong data-result-count>{posts.length}</strong> / {posts.length} 篇
+    匹配 <strong data-result-count>{posts.length}</strong> / {posts.length} 篇
     <button type="button" data-filter-reset hidden>清除筛选</button>
   </div>
 
@@ -64,6 +66,7 @@ const years = [...new Set(
         <li
           data-article-item
           data-category={post.data.category}
+          data-path={`/${post.id}/`}
           data-search={searchText}
         >
           <a class="article-link" href={`/${post.id}/`}>
@@ -78,6 +81,9 @@ const years = [...new Set(
     })}
   </ul>
 
+  <nav class="archive-pages" aria-label="归档分页" data-archive-pages data-page-size={PAGE_SIZE} hidden>
+    <button type="button" data-page-prev>← 上一页</button><span data-page-label aria-live="polite"></span><button type="button" data-page-next>下一页 →</button>
+  </nav>
   <p class="empty-state" data-empty-state hidden>没有匹配的文章。可以清除筛选或换一个关键词。</p>
   <noscript><p class="noscript-note">筛选功能需要 JavaScript；当前已完整显示全部文章。</p></noscript>
 </div>
@@ -102,6 +108,39 @@ const years = [...new Set(
         !(yearSelect instanceof HTMLSelectElement) ||
         !(resetButton instanceof HTMLButtonElement)) return;
 
+    const savedOnly = root.querySelector('[data-filter-saved]');
+    const pages = root.querySelector('[data-archive-pages]');
+    const prev = root.querySelector('[data-page-prev]');
+    const next = root.querySelector('[data-page-next]');
+    const pageLabel = root.querySelector('[data-page-label]');
+    const pageSize = Number(pages?.getAttribute('data-page-size') || 30);
+    let page = 1;
+    let matches = [];
+    const params = new URLSearchParams(location.search);
+    queryInput.value = params.get('q') ?? '';
+    categorySelect.value = params.get('category') ?? '';
+    yearSelect.value = params.get('year') ?? '';
+    if (savedOnly instanceof HTMLInputElement) savedOnly.checked = params.get('saved') === '1';
+    const bookmarked = (path) => { try { return localStorage.getItem('ntlx-reader-bookmark:' + path) === '1'; } catch { return false; } };
+    const updateUrl = () => {
+      const url = new URL(location.href);
+      for (const [key,value] of [['q',queryInput.value.trim()],['category',categorySelect.value],['year',yearSelect.value],['saved',savedOnly instanceof HTMLInputElement && savedOnly.checked ? '1' : '']]) {
+        if (value) url.searchParams.set(key,value); else url.searchParams.delete(key);
+      }
+      history.replaceState(null,'',url);
+    };
+    const renderPage = () => {
+      const totalPages = Math.max(1,Math.ceil(matches.length/pageSize));
+      page = Math.min(totalPages,Math.max(1,page));
+      const visible = new Set(matches.slice((page-1)*pageSize,page*pageSize));
+      for (const item of items) if(item instanceof HTMLElement) item.hidden=!visible.has(item);
+      if (pages instanceof HTMLElement) pages.hidden=totalPages===1;
+      if (prev instanceof HTMLButtonElement) prev.disabled=page===1;
+      if (next instanceof HTMLButtonElement) next.disabled=page===totalPages;
+      if (pageLabel) pageLabel.textContent=page+' / '+totalPages;
+    };
+    prev?.addEventListener('click',()=>{page--;renderPage();});
+    next?.addEventListener('click',()=>{page++;renderPage();});
     let queryTimer;
     const emitFilterEvent = (filterType, value, visible) => {
       root.dispatchEvent(new CustomEvent('blog:archive-filter', {
@@ -119,21 +158,23 @@ const years = [...new Set(
       const query = queryInput.value.trim().toLocaleLowerCase('zh-CN');
       const category = categorySelect.value;
       const year = yearSelect.value;
-      let visible = 0;
-
+      matches = [];
+      const onlySaved = savedOnly instanceof HTMLInputElement && savedOnly.checked;
       for (const item of items) {
         if (!(item instanceof HTMLElement)) continue;
         const matchesQuery = !query || (item.dataset.search ?? '').includes(query);
         const matchesCategory = !category || item.dataset.category === category;
         const matchesYear = !year || item.querySelector('time')?.dateTime.slice(0, 4) === year;
-        const show = matchesQuery && matchesCategory && matchesYear;
-        item.hidden = !show;
-        if (show) visible += 1;
+        const show = matchesQuery && matchesCategory && matchesYear && (!onlySaved || bookmarked(item.dataset.path));
+        if (show) matches.push(item);
       }
 
-      if (count) count.textContent = String(visible);
-      if (empty instanceof HTMLElement) empty.hidden = visible !== 0;
-      resetButton.hidden = !query && !category && !year;
+      page=1;
+      renderPage();
+      if (count) count.textContent = String(matches.length);
+      if (empty instanceof HTMLElement) empty.hidden = matches.length !== 0;
+      resetButton.hidden = !query && !category && !year && !onlySaved;
+      updateUrl();
     };
 
     queryInput.addEventListener('input', () => {
@@ -142,32 +183,42 @@ const years = [...new Set(
       queryTimer = window.setTimeout(() => {
         const query = queryInput.value.trim();
         if (query.length >= 2 || query.length === 0) {
-          const visible = items.filter((item) => item instanceof HTMLElement && !item.hidden).length;
+          const visible = matches.length;
           emitFilterEvent('query', query, visible);
         }
       }, 600);
     });
     categorySelect.addEventListener('change', () => {
       applyFilters();
-      const visible = items.filter((item) => item instanceof HTMLElement && !item.hidden).length;
+      const visible = matches.length;
       emitFilterEvent('category', categorySelect.value, visible);
     });
     yearSelect.addEventListener('change', () => {
       applyFilters();
-      const visible = items.filter((item) => item instanceof HTMLElement && !item.hidden).length;
+      const visible = matches.length;
       emitFilterEvent('year', yearSelect.value, visible);
     });
     resetButton.addEventListener('click', () => {
       queryInput.value = '';
       categorySelect.value = '';
       yearSelect.value = '';
+      if (savedOnly instanceof HTMLInputElement) savedOnly.checked=false;
       applyFilters();
       queryInput.focus();
     });
+    savedOnly?.addEventListener('change',applyFilters);
+    addEventListener('pageshow',applyFilters);
+    applyFilters();
   });
 </script>
 
 <style>
+  .archive-pages { display:flex; justify-content:center; align-items:center; gap:1rem; margin-top:1.5rem; }
+  .archive-pages[hidden], .article-list li[hidden] { display:none; }
+  .archive-pages button { padding:.55rem .8rem; border:1px solid var(--ed-rule); background:transparent; color:var(--ed-ink); cursor:pointer; }
+  .archive-pages button:disabled { opacity:.45; cursor:default; }
+  .saved-filter { grid-column:1/-1; display:flex; align-items:center; gap:.5rem; font-size:.85rem; }
+  .filters .saved-filter input { width:auto; min-height:0; accent-color:var(--ed-accent); }
   .archive-explorer {
     margin-top: 1.5rem;
   }

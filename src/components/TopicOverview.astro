@@ -40,6 +40,9 @@ const fmtDate = (d) => {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
 };
 
+const tagCounts = new Map();
+for(const post of articles) for(const tag of new Set(post.data.tags ?? [])) tagCounts.set(tag,(tagCounts.get(tag) ?? 0)+1);
+const popularTags=[...tagCounts].sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0],'zh-CN')).slice(0,48);
 const topicData = topics.map((topic) => {
   const posts = articles
     .filter((post) => post.data.category === topic.id)
@@ -67,7 +70,16 @@ const topicData = topics.map((topic) => {
   ))}
 </div>
 
+{popularTags.length > 0 && <section class="tag-index" aria-labelledby="tag-index-title"><h2 id="tag-index-title">概念索引 <small>INDEX OF IDEAS</small></h2><p>按文章中已有的标签发现相关内容。</p><ul>{popularTags.map(([tag,count])=><li><a href={'/archive/?q='+encodeURIComponent(tag)}>{tag} <small>{count}</small></a></li>)}</ul></section>}
+
 <style>
+  .tag-index { margin-top:3rem; border-top:2px solid var(--ed-ink); padding-top:1rem; }
+  .tag-index h2 small { font:600 .7rem var(--ed-ui); letter-spacing:.1em; color:var(--ed-muted); }
+  .tag-index ul { list-style:none; display:flex; flex-wrap:wrap; gap:.7rem 1.2rem; padding:0; }
+  .tag-index li { margin:0; }
+  .tag-index a { color:var(--ed-ink); text-decoration:none; border-bottom:1px solid var(--ed-rule); padding:.2rem 0; }
+  .tag-index a:hover { color:var(--ed-accent); }
+  .tag-index a small { color:var(--ed-muted); font-variant-numeric:tabular-nums; }
   .topic-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
