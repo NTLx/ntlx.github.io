@@ -103,3 +103,11 @@ html[data-reader-focus] { --sl-mobile-toc-height:0rem; }
 /* The sidebar is retained only for reference pages. */
 .page[data-editorial="article"] .right-sidebar-container :is(a,summary) { overflow-wrap:anywhere; }
 @media(max-width:30rem) { .page .header .actions { gap:.3rem; } }
+
+/* At narrow desktop sizes the TOC must fit its actual grid track. */
+.page[data-editorial="article"] .right-sidebar .sl-container { width:auto; max-width:100%; margin:0; }
+.page[data-editorial="article"] .right-sidebar-panel { padding-inline:.75rem; }
+html[data-reader-focus] { --sl-nav-height:0rem; }
+html[data-reader-focus] .page[data-editorial="article"] > header.header { display:none; }
+html[data-reader-focus] .reader-tools [data-reader-focus] { position:fixed; inset:auto 1rem 1rem auto; z-index:var(--sl-z-index-skiplink); background:var(--ed-paper); border:1px solid var(--ed-accent); box-shadow:var(--sl-shadow-md); padding:.7rem 1rem; }
+@media print { html[data-reader-focus] .reader-tools { display:none; } }

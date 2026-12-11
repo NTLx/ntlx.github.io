@@ -66,7 +66,6 @@ const years = [...new Set(
         <li
           data-article-item
           data-category={post.data.category}
-          data-path={`/${post.id}/`}
           data-search={searchText}
         >
           <a class="article-link" href={`/${post.id}/`}>
@@ -139,8 +138,9 @@ const years = [...new Set(
       if (next instanceof HTMLButtonElement) next.disabled=page===totalPages;
       if (pageLabel) pageLabel.textContent=page+' / '+totalPages;
     };
-    prev?.addEventListener('click',()=>{page--;renderPage();});
-    next?.addEventListener('click',()=>{page++;renderPage();});
+    const jumpToResults = () => root.querySelector('[data-result-count]')?.scrollIntoView({block:'center',behavior:'instant'});
+    prev?.addEventListener('click',()=>{page--;renderPage();jumpToResults();});
+    next?.addEventListener('click',()=>{page++;renderPage();jumpToResults();});
     let queryTimer;
     const emitFilterEvent = (filterType, value, visible) => {
       root.dispatchEvent(new CustomEvent('blog:archive-filter', {
@@ -165,7 +165,7 @@ const years = [...new Set(
         const matchesQuery = !query || (item.dataset.search ?? '').includes(query);
         const matchesCategory = !category || item.dataset.category === category;
         const matchesYear = !year || item.querySelector('time')?.dateTime.slice(0, 4) === year;
-        const show = matchesQuery && matchesCategory && matchesYear && (!onlySaved || bookmarked(item.dataset.path));
+        const show = matchesQuery && matchesCategory && matchesYear && (!onlySaved || bookmarked(item.querySelector('a')?.getAttribute('href') ?? ''));
         if (show) matches.push(item);
       }
 

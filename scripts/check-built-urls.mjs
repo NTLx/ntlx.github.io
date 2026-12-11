@@ -7,7 +7,8 @@ const categories = new Set(['ai-coding','ai-agents','ai-industry','ai-models','s
 const current = (await readdir(resolve(root,'src/content/docs/articles'),{withFileTypes:true}))
   .filter(e=>e.isFile() && /\.mdx?$/.test(e.name))
   .map(e=>e.name.replace(/\.mdx?$/,'')).filter(s=>!categories.has(s)).map(s=>'/articles/'+s+'/');
-const urls = [...new Set([...baseline.urls,...current,...[...categories].map(c=>'/articles/'+c+'/'),'/','/archive/','/topics/','/notes/','/about/'])];
+const reference = JSON.parse(await readFile(resolve(root,'scripts/public-reference-urls.json'),'utf8'));
+const urls = [...new Set([...reference.urls,...baseline.urls,...current,...[...categories].map(c=>'/articles/'+c+'/'),'/','/archive/','/topics/','/notes/','/about/'])];
 let failures = 0;
 for (const url of urls) {
   try {

@@ -51,6 +51,7 @@
     const focus=tools.querySelector('[data-reader-focus]');
     const setFocus=(active:boolean)=>{root.toggleAttribute('data-reader-focus',active);focus?.setAttribute('aria-pressed',String(active));if(focus)focus.textContent=active?'退出专注':'专注模式';};
     focus?.addEventListener('click',()=>setFocus(!root.hasAttribute('data-reader-focus')));
+    addEventListener('keydown',e=>{if(e.key==='Escape' && root.hasAttribute('data-reader-focus')) setFocus(false);});
     const bookmark=tools.querySelector('[data-reader-bookmark]');
     const updateBookmark=()=>{const saved=get(bookmarkKey)==='1';bookmark?.setAttribute('aria-pressed',String(saved));if(bookmark)bookmark.textContent=saved?'已收藏':'书签';};
     updateBookmark();
@@ -99,5 +100,5 @@
 
 <style>
 .reader-library { color:var(--ed-accent); padding:.4rem .2rem; text-decoration:underline; }
-@media(max-width:30rem) { .reader-settings { inset-inline-end:auto; inset-inline-start:0; } }
+@media(max-width:30rem) { .reader-settings { inset-inline-end:0; inset-inline-start:auto; } }
 </style>

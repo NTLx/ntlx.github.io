@@ -13,3 +13,6 @@ The design direction is a unified independent technology journal: warm paper / c
 - Existing verification chain plus built URL/canonical assertions.
 - Visual review in light/dark on phone, tablet, desktop; inspect mixed CJK/Latin titles, long code, tables, images, search and keyboard focus.
 - No production deployment before review. Baseline performance measurements and real browser checks must not be inferred from build success.
+
+## Browser QA
+PR CI installs a pinned Playwright version only in the runner, exercises Chromium in six light/dark viewport combinations, and uploads screenshots. Third-party resources are blocked for deterministic smoke tests; the screenshots are not production CDN or real-user performance measurements.
