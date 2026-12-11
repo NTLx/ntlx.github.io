@@ -141,3 +141,23 @@ export function uncoveredClaims(draftText, rows) {
   }
   return [...seen.values()];
 }
+/** One deterministic coverage decision, shared by diagnostic and atomic freeze.
+ * Coverage is not evidence of truth or of an actual native Skill invocation.
+ */
+export function checkClaimCoverage(draft, brief, {all=false}={}) {
+  const ledger = extractLedgerRows(brief);
+  const fail = (message, extra={}) => ({ok:false,errors:[message],...extra});
+  if (!ledger.found) return fail("understanding-brief.md has no 允许援引的事实 ledger section");
+  if (ledger.malformed.length) return fail("ledger row missing source span / derived / rhetoric: " + ledger.malformed[0]);
+  const uncovered = uncoveredClaims(draft, ledger.rows);
+  const byClass = {};
+  for (const {cls} of uncovered) byClass[cls] = (byClass[cls] ?? 0) + 1;
+  if (uncovered.length) {
+    const summary=Object.entries(byClass).map(([cls,count])=>cls+" "+count).join(", ");
+    return fail(uncovered.length+" claim(s) not covered by the ledger ("+summary+")", {
+      uncovered:(all?uncovered:uncovered.slice(0,5)).map(c=>c.cls+": "+c.text),
+      uncovered_count:uncovered.length,by_class:byClass,ledger_rows:ledger.rows.length
+    });
+  }
+  return {ok:true,ledger_rows:ledger.rows.length,scanned_claims:extractClaims(draft).length};
+}

@@ -2,15 +2,15 @@
 /** Small state-v2 CLI used to resume the article workflow. */
 
 import {
-  initState, loadState, markBlogBlocked, markStepDone, markStepFailed,
-  markWechatDone, markWechatFailed, nextStep, getPublishState, setStrategy,
+  initState, loadState, markBlogBlocked, markStepFailed,
+  markWechatFailed, nextStep, getPublishState, setStrategy,
 } from "./state-lib.mjs";
 
 const STRATEGIES = new Set(["reader-response", "tutorial", "news-digest"]);
 const COMMANDS = new Set(["init", "get", "next", "done", "fail", "blog", "wechat", "dump", "strategy"]);
 
 function usage() {
-  process.stdout.write(`state.mjs <command> <date-slug> [args...]\n\ninit/get/next/dump: inspect or create state\ndone/fail: mark a numeric Step 1-6\nblog: blocked|get（done 只能由 reconcile-blog-deploy.mjs 写入）\nwechat: done|failed|get [error]\nstrategy: set|get (reader-response|tutorial|news-digest)\n`);
+  process.stdout.write(`state.mjs <command> <date-slug> [args...]\n\ninit/get/next/dump: inspect or create state\ndone: retired; only a successful Gate may advance state\nfail: request recovery of a numeric Step 1-6\nblog: blocked|get（done 只能由 reconcile-blog-deploy.mjs 写入）\nwechat: failed|get [error] (completion through publish-wechat.mjs)\nstrategy: set|get (reader-response|tutorial|news-digest)\n`);
 }
 
 function fail(message) { process.stderr.write(`state.mjs: ${message}\n`); process.exit(1); }
@@ -22,16 +22,14 @@ if (!COMMANDS.has(cmd)) fail(`unknown command ${cmd}`);
 let slug = args[1];
 let rest = args.slice(2);
 if (slug === "--slug") { slug = args[2]; rest = args.slice(3); }
-if (!slug || !/^\d{4}-\d{2}-\d{2}-/.test(slug)) fail("missing or invalid <date-slug>");
+if (!slug || !/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug)) fail("missing or invalid <date-slug>");
 
 switch (cmd) {
-  case "init": initState(slug, rest[0]); process.stdout.write("ok\n"); break;
+  case "init": if (rest[0] && !STRATEGIES.has(rest[0])) fail("invalid strategy"); initState(slug, rest[0]); process.stdout.write("ok\n"); break;
   case "get": process.stdout.write(`${loadState(slug)?.last_complete_step ?? 0}\n`); break;
   case "next": process.stdout.write(`${nextStep(slug)}\n`); break;
   case "done": {
-    const step = Number(rest[0]);
-    if (!Number.isInteger(step) || step < 1 || step > 6) fail("done expects Step 1-6");
-    markStepDone(slug, step); process.stdout.write(`ok: step ${step} done\n`); break;
+    fail("manual completion is retired; run the owning Gate"); break;
   }
   case "fail": {
     const step = Number(rest[0]);
@@ -49,10 +47,10 @@ switch (cmd) {
   }
   case "wechat": {
     const action = rest[0];
-    if (action === "done") markWechatDone(slug);
+    if (action === "done") fail("manual WeChat completion is retired; use the validated publication boundary");
     else if (action === "failed") markWechatFailed(slug, rest.slice(1).join(" ") || "wechat publish failed");
     else if (action === "get") { process.stdout.write(`${getPublishState(slug).wechat}\n`); break; }
-    else fail("wechat expects done|failed|get");
+    else fail("wechat expects failed|get");
     process.stdout.write(`ok: wechat ${action}\n`); break;
   }
   case "strategy": {

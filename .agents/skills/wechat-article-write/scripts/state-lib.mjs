@@ -18,7 +18,8 @@
  * nextStep() 仅在博客 done + site_deployed=true + 微信 done 时返回 "done"
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { statePath } from "./path-resolver.mjs";
 
@@ -29,6 +30,7 @@ const RESERVED_STATE_KEYS = new Set([
   "last_complete_step",
   "publish",
   "failed_step",
+  "workflow_cursor",
 ]);
 
 function applyExtra(state, extra = {}) {
@@ -98,7 +100,9 @@ export function readState(slug) {
 export function saveState(slug, state) {
   const p = statePath(slug);
   mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(state, null, 2) + "\n");
+  const temporary = p + "." + randomUUID() + ".tmp";
+  try { writeFileSync(temporary, JSON.stringify(state, null, 2) + "\n", {mode:0o600}); renameSync(temporary,p); }
+  finally { rmSync(temporary,{force:true}); }
 }
 
 /** 初始化状态（如果不存在）；可按需携带初始 strategy（Step 0 选定） */
