@@ -85,23 +85,15 @@ export function normalizeVisibleText(value) {
   return normalizeText(value).replace(/\s+/gu, "");
 }
 
-/** Clause boundaries used for section-window coverage; commas are too fine-grained. */
-const FRAGMENT_SPLIT_RE = /[。！？；：!?;:]/u;
-const MIN_FRAGMENT_LENGTH = 4;
-
-/**
- * Split a normalized block into clause fragments. gzh-design may hoist one clause
- * out of a paragraph into a callout card, so the HTML track can hold a block's
- * content in several non-adjacent pieces within the same section.
+/** Split at clause boundaries without dropping their literal punctuation.
+ * A theme may move an intact clause to a callout in the same section, but
+ * splitting must not silently normalize half/full-width punctuation or omit
+ * short source fragments. Commas remain part of the surrounding clause.
  */
 export function splitBlockFragments(block) {
   const text = String(block ?? "");
-  const parts = text
-    .split(FRAGMENT_SPLIT_RE)
-    .map((part) => part.trim())
-    .filter((part) => part.length >= MIN_FRAGMENT_LENGTH);
-  if (parts.length > 0) return parts;
-  return text ? [text] : [];
+  return (text.match(/[^。！？；：!?;:]+[。！？；：!?;:]*|[。！？；：!?;:]+/gu) ?? [])
+    .map(part => part.trim()).filter(Boolean);
 }
 
 /**

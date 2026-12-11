@@ -343,7 +343,8 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
 
   // Body text must survive into the HTML inside its own section. gzh-design legitimately
   // re-orders clauses within a section (for example hoisting one into a callout card),
-  // so coverage is checked per clause fragment instead of as one contiguous needle.
+  // so coverage is checked per punctuation-preserving clause fragment instead of
+  // as one contiguous needle. This preserves literal delimiters and short clauses.
   const sourceEntries = extractSubstantiveMarkdownBlockEntries(sourceMarkdown);
   const sourceCodeEntries = sourceEntries.filter((entry) => entry.kind === "code");
   const htmlCodeBlocks = flattened.codeBlocks.map((block) => ({

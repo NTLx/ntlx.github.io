@@ -18,7 +18,7 @@ applies_when: 用户要求汇总 AI 资讯、行业动态、新闻简报或热�
 并记录覆盖范围和未知项。
 
 将每条候选事件的发生时间、主体、事实来源、影响对象、可信度和作者判断
-写入 `materials.md`，并通过：
+写入 `materials.md`，。
 
 每个正式纳入事件的直接原始来源都必须进入单独的 `## 原始来源`，例如：
 
@@ -34,11 +34,6 @@ applies_when: 用户要求汇总 AI 资讯、行业动态、新闻简报或热�
 如果某个 source 已被覆盖，从材料中剔除该事件并重新整理后再跑 Step 1 / 1.5；全部核心来源
 均已覆盖时 STOP，不再次摘要或创建新文章。
 
-```bash
-bun run .agents/skills/wechat-article-write/scripts/step1-collect.mjs <date-slug>
-bun run .agents/skills/wechat-article-write/scripts/select-related-articles.mjs <date-slug>
-```
-
 ## Step 2：压缩写作
 
 由 Agent 根据简报目标决定原生写作或委托合适的写作能力。每条事件应有
@@ -51,28 +46,16 @@ bun run .agents/skills/wechat-article-write/scripts/select-related-articles.mjs 
 保留 `## 参考资料`；结尾可以交代观察点、行动或自然收束，互动问题可选。如果某条消息无法核实，就删掉或明确标成未证实，不用语气
 把猜测伪装成事实。
 
-保存完整文字版 `draft.md` 并运行 Step 2 Gate：
-
-```bash
-bun run .agents/skills/wechat-article-write/scripts/step2-write.mjs <date-slug>
-```
+保存完整文字版 `draft.md`，执行 router 发出的 Step 2 Gate。
 
 Step 4 将最终本地图片集成到 `visual-draft.md`；source 依据保留在材料与文章上下文，
-source 与 generated 都可作为正文视觉辅助，再运行 Step 4 Gate：
-
-```bash
-bun run .agents/skills/wechat-article-write/scripts/step4-images.mjs <date-slug>
-```
+source 与 generated 都可作为正文视觉辅助，再执行 router 发出的 Step 4 Gate。
 
 ## Step 3：按问题 refine
 
 只处理实际发现的事实表达、结构、可读性或格式问题；按主 SKILL.md 先审查事件取舍、事实与影响，再应用
 `humanizer-zh`，已经清楚的条目可以零改动，不要为了统一风格而全文重写或
-编造作者经历。修改后运行：
-
-```bash
-bun run .agents/skills/wechat-article-write/scripts/step3-polish.mjs <date-slug>
-```
+编造作者经历。修改后执行 router 发出的 Gate。
 
 ## 后续阶段
 

@@ -3,6 +3,7 @@
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { workflow, validateWorkflow, specialistActions, missingSkills } from "./workflow-lib.mjs";
 
 const skillDir = resolve(import.meta.dir, "..");
 const repoRoot = resolve(skillDir, "../../..");
@@ -45,6 +46,7 @@ if (/disable-model-invocation\s*:/u.test(skillText)) errors.push("model invocati
 
 for (const rel of [
   "EXTEND.md",
+  "workflow.json", "scripts/workflow-lib.mjs", "references/author-identity.md", "references/authoring.md", "references/research.md",
   "references/research-delegation.md",
   "references/content-invariants.md",
   "references/image-policy.md",
@@ -63,11 +65,8 @@ for (const rel of [
 ]) requireFile(rel);
 if (existsSync(file("references/delegated-execution.md"))) errors.push("obsolete delegated-execution reference remains");
 
-for (const name of [
-  "humanizer-zh", "baoyu-cover-image", "baoyu-infographic",
-  "baoyu-article-illustrator", "baoyu-image-gen", "baoyu-compress-image",
-  "github-image-hosting", "gzh-design", "baoyu-post-to-wechat",
-]) if (!existsSync(resolve(skillsRoot, name, "SKILL.md"))) errors.push(`direct Specialist missing: ${name}`);
+errors.push(...validateWorkflow());
+for (const name of missingSkills(repoRoot, specialistActions(workflow.stages).map(a => a.skill))) errors.push(`direct Specialist missing: ${name}`);
 
 for (const rel of [
   "scripts/step1-collect.mjs", "scripts/step2-write.mjs", "scripts/step3-polish.mjs",
@@ -84,39 +83,10 @@ for (const contract of [
   "Background research may be delegated",
 ]) if (!skillText.includes(contract)) errors.push(`SKILL.md missing execution boundary: ${contract}`);
 
-const directSkillRoutes = [
-  ["Humanization", "humanizer-zh"],
-  ["Cover", "baoyu-cover-image"],
-  ["Header infographic", "baoyu-infographic"],
-  ["Body illustration analysis + generation", "baoyu-article-illustrator"],
-  ["Raster generation backend", "baoyu-image-gen"],
-  ["Image compression", "baoyu-compress-image"],
-  ["Blog/CDN hosting", "github-image-hosting"],
-  ["WeChat HTML layout", "gzh-design"],
-  ["WeChat draft publishing", "baoyu-post-to-wechat"],
-];
-for (const [unit, specialist] of directSkillRoutes) {
-  const route = skillText.split("\n").find((line) => line.includes(`| ${unit} |`));
-  if (!route || !route.includes(specialist)) errors.push(`Main route missing: ${unit} → ${specialist}`);
-}
-
-// On-demand understanding candidates are a closed, validated list, deliberately absent from
-// Fixed Specialist ownership: that table means "mandatory unique owner", which optional
-// candidates must not claim. Adding them there would fake a hard dependency and contradict
-// AGENTS.md, which forbids research/writing catalogs while permitting this closed list.
-const understandingCandidates = ["ljg-structure", "ljg-paper", "ljg-constraint"];
 const understandingContract = read("references/material-understanding.md");
-if (!skillText.includes("on-demand understanding candidates")) {
-  errors.push("SKILL.md must name the closed on-demand understanding candidate list");
-}
-for (const candidate of understandingCandidates) {
-  if (!skillText.includes(candidate)) errors.push(`SKILL.md must name understanding candidate: ${candidate}`);
-  if (!understandingContract.includes(candidate)) {
-    errors.push(`material-understanding.md must name understanding candidate: ${candidate}`);
-  }
-  if (!existsSync(resolve(skillsRoot, candidate, "SKILL.md"))) {
-    warnings.push(`optional understanding candidate unavailable: ${candidate}`);
-  }
+for (const candidate of workflow.optional_understanding) {
+  if (!understandingContract.includes(candidate)) errors.push(`material-understanding.md must name understanding candidate: ${candidate}`);
+  if (!existsSync(resolve(skillsRoot, candidate, "SKILL.md"))) warnings.push(`optional understanding candidate unavailable: ${candidate}`);
 }
 
 const baoyuSkillsRoot = resolve(repoRoot, ".baoyu-skills");
@@ -190,11 +160,12 @@ for (const entry of existsSync(baoyuSkillsRoot) ? readdirSync(baoyuSkillsRoot, {
 const imagePolicy = read("references/image-policy.md");
 if (!/conditional|when needed|需要压缩/u.test(imagePolicy)) errors.push("image compression must remain conditional");
 for (const artifact of ["draft.md", "visual-draft.md", "imgs/"]) {
-  if (!skillText.includes(artifact)) errors.push(`SKILL.md missing visual artifact: ${artifact}`);
+  if (!imagePolicy.includes(artifact)) errors.push(`image-policy.md missing visual artifact: ${artifact}`);
 }
 
 const contractFiles = [
   "SKILL.md",
+  "references/author-identity.md", "references/authoring.md", "references/research.md",
   "references/research-delegation.md",
   "references/adapter-gzh-design.md",
   "references/troubleshooting.md",
@@ -233,7 +204,7 @@ for (const rel of contractFiles) {
 }
 
 const pipelineText = read("scripts/pipeline.mjs");
-if (pipelineText.includes("spawnSync") || pipelineText.includes("PIPELINE_AUTO")) errors.push("pipeline must remain advisory and non-orchestrating");
+if (pipelineText.includes("spawnSync") || pipelineText.includes("PIPELINE_AUTO") || !pipelineText.includes("stageFor")) errors.push("pipeline must remain advisory and non-orchestrating");
 
 // The raster backend resolves project configuration from the working directory, so Step 4 must
 // refuse to run outside the project root instead of silently using environment-level config.

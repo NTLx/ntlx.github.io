@@ -62,6 +62,14 @@ export function upstreamIdentityMatches(postDir, manifest) {
   return HOSTING_FIELDS.every((field) => manifest[field] === current[field]);
 }
 
+/** Shared read-only hosting status: preserve the existing Step 5 preflight semantics. */
+export function hostingStatusFor(postDir) {
+  try {
+    const manifest = readArtifactManifest(postDir);
+    return manifest && upstreamIdentityMatches(postDir, manifest) ? "FROZEN" : "NEEDED";
+  } catch { return "NEEDED"; }
+}
+
 /** Publication inputs are stricter than the body-image hosting identity. */
 export function publicationIdentityMatches(postDir, manifest) {
   if (manifest?.version !== 4 || !upstreamIdentityMatches(postDir, manifest)) return false;

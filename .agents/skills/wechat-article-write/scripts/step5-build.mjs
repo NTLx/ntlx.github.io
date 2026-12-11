@@ -13,7 +13,7 @@ import { postsRoot } from "./path-resolver.mjs";
 import { readFmValue } from "./frontmatter-lib.mjs";
 import { buildWechatSourceMarkdown, finalizeStep5Artifacts, validateBlogArtifact } from "./step5-lib.mjs";
 import { assertMarkdownParity } from "./content-parity-lib.mjs";
-import { assertMappedArtifactsUnchanged, publicationIdentityMatches, assertFinalizeInputsFresh, readArtifactManifest, sha256File, upstreamIdentityMatches, writeFinalizedArtifactManifest, writePreparedArtifactManifest } from "./artifact-integrity-lib.mjs";
+import { hostingStatusFor, assertMappedArtifactsUnchanged, publicationIdentityMatches, assertFinalizeInputsFresh, readArtifactManifest, sha256File, upstreamIdentityMatches, writeFinalizedArtifactManifest, writePreparedArtifactManifest } from "./artifact-integrity-lib.mjs";
 import { validateVisualDraft } from "./visual-draft-lib.mjs";
 import { imageMime } from "./image-asset-lib.mjs";
 import { applyImageMapToMarkdown } from "./step5-lib.mjs";
@@ -97,16 +97,6 @@ function validateCoverFormat(path, expectedMime) {
 function validateCoverFormats() {
   if (existsSync(coverPng)) validateCoverFormat(coverPng, "image/png");
   if (existsSync(coverJpg)) validateCoverFormat(coverJpg, "image/jpeg");
-}
-
-/** Deterministic preflight for the hosting dispatch boundary. */
-function hostingStatusFor(baseDir) {
-  try {
-    const manifest = readArtifactManifest(baseDir);
-    return manifest && upstreamIdentityMatches(baseDir, manifest) ? "FROZEN" : "NEEDED";
-  } catch {
-    return "NEEDED";
-  }
 }
 
 function loadImageMap() {

@@ -65,7 +65,7 @@ export function loadState(slug) {
 }
 
 /** Read existing state without performing the v1→v2 migration write. */
-function readState(slug) {
+export function readState(slug) {
   const p = statePath(slug);
   if (!existsSync(p)) return null;
   try {

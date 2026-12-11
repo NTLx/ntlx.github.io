@@ -1,9 +1,14 @@
 #!/usr/bin/env bun
 
 import { describe, expect, test } from "bun:test";
-import { validateMarkdownParity } from "../scripts/content-parity-lib.mjs";
+import { validateMarkdownParity, splitBlockFragments } from "../scripts/content-parity-lib.mjs";
 
 describe("content parity normalization", () => {
+  test("clause partition retains literal delimiters and short fragments", () => {
+    for (const text of ["A:B！C?", "可选：是。否！", "？！", "A,B。"]) {
+      expect(splitBlockFragments(text).join("")).toBe(text);
+    }
+  });
   test("normalizes links whose labels contain nested square brackets", () => {
     const article = `---
 title: parity test

@@ -17,7 +17,7 @@ owner，不能让 gzh-design 或其它 Skill 代修。
 |---|---|
 | Step 1 证据缺口 | 按策略判断：tutorial 本地证据充分可继续；reader-response 缺背景是 warning；news-digest 补外部核验；需要时使用 research child |
 | Step 2 H2/frontmatter 失败 | Main 修复 draft/content invariants → Step 2 Gate |
-| Step 3 hash 不新鲜 | Main 调用 `humanizer-zh` → frozen draft → Step 3 Gate |
+| Step 3 hash 不新鲜（router 在视觉/构建派发前阻断） | 优先恢复已冻结 draft；若有意修改，回到 Main 编辑 → `humanizer-zh` → `validate-claims.mjs` → Step 3 Gate，再恢复 Step 4。已有发布证据不清除；已发布内容变化按更新任务处理 |
 | Step 3 账本覆盖失败 | 改写未覆盖的主张，或在 `understanding-brief.md` 账本登记来源片段 / derived / rhetoric → 只重跑 `validate-claims.mjs` → Step 3 Gate；不得重跑 Step 1.8 的 understanding Gate |
 | Step 3 账本缺失或行不合法 | 回 Step 1.8 补 `## 允许援引的事实`（每行必须带来源片段、derived 或 rhetoric）→ 仅在真正退回 Step 1.8 时才重跑 `validate-understanding.mjs` |
 | Step 4 缺图、比例或 source 不一致 | Main 调用对应 visual Skill → `visual-draft.md` / 最终本地 raster → Step 4 Gate |
@@ -32,7 +32,7 @@ owner，不能让 gzh-design 或其它 Skill 代修。
 | 图床网络失败 | Main 重试 `github-image-hosting` → Step 5A Gate |
 | primary source already published | 按 originality-policy 更新已有文章或停止；多来源任务仅在实际移除已覆盖写作对象后重跑，不能改 provenance 绕过去重 |
 | specialist artifact 需要修改 | 回到原 Skill owner，以 frozen input 重做 → 原 Gate |
-| 发布失败 | Main 读取 `state.mjs next` → 只恢复失败的 blog/WeChat 子状态 |
+| 发布失败 | Main 运行 `pipeline.mjs <date-slug> --channels <authorized>` → 只恢复失败的 blog/WeChat 子状态 |
 
 建议的 Step 5 structural diagnostic：
 

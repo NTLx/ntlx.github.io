@@ -41,12 +41,7 @@ Uniqueness；同一 normalized primary source 已有已发布文章时 STOP，�
 不因换标题、opening、thesis 或 visual 而创建第二篇文章。
 
 通常应在 `## 背景调研` 补充可追溯证据；缺少背景证据时 Gate 给出 warning，
-Main 判断已有材料是否足够，事实缺口仍须补齐。然后运行：
-
-```bash
-bun run .agents/skills/wechat-article-write/scripts/step1-collect.mjs <date-slug>
-bun run .agents/skills/wechat-article-write/scripts/select-related-articles.mjs <date-slug>
-```
+Main 判断已有材料是否足够，事实缺口仍须补齐。随后执行 router 发出的研究 Gate。
 
 若需要近期社区反馈，记录实际覆盖范围、来源和不确定性；不要把调研工具
 的报告格式直接变成文章结构。
@@ -55,11 +50,7 @@ bun run .agents/skills/wechat-article-write/scripts/select-related-articles.mjs 
 
 读取 `materials.md`、`blog-memory.md`、用户意图及可用的本地作者背景（`.me`）。
 先定义缺口，再选择能补齐缺口的方法；按 material-understanding.md 判断何种写作角度真正值得展开。
-生成 `understanding-brief.md`，并运行：
-
-```bash
-bun run .agents/skills/wechat-article-write/scripts/validate-understanding.mjs <date-slug>
-```
+生成 `understanding-brief.md`，并执行 router 发出的 Understanding Gate。
 
 brief 要说明证据、中心判断、边界和写作应用；需要时展开机制与反方。
 具体质量要求见 material-understanding.md 和 originality-policy.md，不强制视觉节点或增量条数。
@@ -84,11 +75,7 @@ brief 要说明证据、中心判断、边界和写作应用；需要时展开�
 不要把理解简报的小标题直接搬成正文；让材料决定篇幅、段落节奏和结束位置。
 不强求金句、行动清单、反转或回扣开头。技术词汇有实际含义就保留。
 
-保存 `draft.md` 并运行 Step 2 Gate：
-
-```bash
-bun run .agents/skills/wechat-article-write/scripts/step2-write.mjs <date-slug>
-```
+保存 `draft.md`，执行 router 发出的 Step 2 Gate。
 
 Step 4 由视觉 Specialist 分析并将图片集成到 `visual-draft.md`，再运行图片校验；
 具体职责见 [image-policy.md](image-policy.md)。
@@ -100,11 +87,7 @@ Step 4 由视觉 Specialist 分析并将图片集成到 `visual-draft.md`，再�
 
 按主 SKILL.md 先做文章整体编辑，再必须读取并应用 `humanizer-zh`。humanizer 可以零改动，
 不得抹掉已有第一人称判断、编造作者经历或把全文套成“去 AI”模板。
-完成后运行：
-
-```bash
-bun run .agents/skills/wechat-article-write/scripts/step3-polish.mjs <date-slug>
-```
+完成后执行 router 发出的 Gate。
 
 ## 后续工程阶段
 

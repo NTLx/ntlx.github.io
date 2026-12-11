@@ -48,25 +48,13 @@ posts/{date-slug}/draft.md
 调用专业视觉 Skills；正文插图分析概念、流程、配置关系或常见误区，不按章节凑数。
 已有高价值 source evidence 可复用，设计形式与位置由对应 Skill 决定。
 
-完成后运行：
-
-```bash
-bun run .agents/skills/wechat-article-write/scripts/step2-write.mjs <date-slug> \
-  --allow-no-references
-```
-
-此 flag 表示本策略的参考资料例外，不代表跳过 frontmatter、链接和
-其它工程校验。
+Step 2 由 router 按 tutorial 策略传入 `--allow-no-references`；这只表达参考资料例外，不跳过 frontmatter、链接及其它工程校验。
 
 ## refine 阶段
 
 教程默认保留技术文档语气。按主 SKILL.md 先审查步骤、前提、解释和验证的完整性，再读取并应用 `humanizer-zh`，清理 AI 写作痕迹但
 不编造作者经历或改动技术事实；humanizer 可以零改动。只有发现具体的错误、
-歧义、重复或格式问题时才做其它修改。完成后运行：
-
-```bash
-bun run .agents/skills/wechat-article-write/scripts/step3-polish.mjs <date-slug>
-```
+歧义、重复或格式问题时才做其它修改。
 
 ## 后续阶段
 

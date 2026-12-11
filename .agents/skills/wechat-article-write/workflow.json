@@ -1,0 +1,259 @@
+{
+  "schema_version": 1,
+  "stages": [
+    {
+      "id": "research",
+      "steps": [
+        1
+      ],
+      "references": [
+        "references/author-identity.md",
+        "references/research.md",
+        "references/material-understanding.md",
+        "references/originality-policy.md"
+      ],
+      "strategy": true,
+      "actions": [
+        {
+          "task": "Main reads primary source directly; collect strategy-appropriate evidence in materials.md. Reuse fresh existing artifacts."
+        },
+        {
+          "command": "step1-collect.mjs",
+          "args": [
+            "$slug"
+          ]
+        },
+        {
+          "command": "select-related-articles.mjs",
+          "args": [
+            "$slug"
+          ]
+        },
+        {
+          "task": "Review blog-memory.md; resolve duplicate-source or evidence gaps; produce understanding-brief.md with fact ledger."
+        },
+        {
+          "command": "validate-understanding.mjs",
+          "args": [
+            "$slug"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "draft",
+      "steps": [
+        2
+      ],
+      "references": [
+        "references/author-identity.md",
+        "references/authoring.md",
+        "references/content-invariants.md",
+        "references/originality-policy.md"
+      ],
+      "strategy": true,
+      "actions": [
+        {
+          "task": "Main writes and reviews text-only draft.md from materials, brief and blog memory."
+        },
+        {
+          "command": "step2-write.mjs",
+          "args": [
+            "$slug"
+          ],
+          "args_by_strategy": {
+            "tutorial": [
+              "--allow-no-references"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "humanization",
+      "steps": [
+        3
+      ],
+      "references": [
+        "references/author-identity.md",
+        "references/authoring.md",
+        "references/content-invariants.md"
+      ],
+      "actions": [
+        {
+          "task": "Reuse current draft.md; editorial review before humanization. Do not regenerate unless evidence requires returning to its owner."
+        },
+        {
+          "skill": "humanizer-zh",
+          "mode": "required",
+          "task": "Apply native workflow to draft.md; zero edits are legal. Review semantic drift and ledger coverage."
+        },
+        {
+          "command": "validate-claims.mjs",
+          "args": [
+            "$slug"
+          ]
+        },
+        {
+          "command": "step3-polish.mjs",
+          "args": [
+            "$slug"
+          ]
+        }
+      ],
+      "strategy": true
+    },
+    {
+      "id": "visuals",
+      "steps": [
+        4
+      ],
+      "references": [
+        "references/image-policy.md"
+      ],
+      "actions": [
+        {
+          "command": "step4-images.mjs",
+          "args": [
+            "$slug",
+            "--initialize-only"
+          ]
+        },
+        {
+          "skill": "baoyu-cover-image",
+          "mode": "required",
+          "task": "Generate and inspect root cover."
+        },
+        {
+          "skill": "baoyu-infographic",
+          "mode": "required",
+          "task": "Generate and integrate lead infographic; inspect final raster."
+        },
+        {
+          "skill": "baoyu-article-illustrator",
+          "mode": "required",
+          "task": "Native analysis, outline, generation and insertion into visual-draft.md; inspect."
+        },
+        {
+          "skill": "baoyu-image-gen",
+          "mode": "backend",
+          "task": "Shared serial raster backend invoked by the three visual owners, not a separate Main generation step."
+        },
+        {
+          "skill": "baoyu-compress-image",
+          "mode": "conditional",
+          "task": "Compress and reopen exact final raster; update references if needed.",
+          "when": "Compression is needed"
+        },
+        {
+          "command": "step4-images.mjs",
+          "args": [
+            "$slug"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "build",
+      "steps": [
+        5
+      ],
+      "references": [
+        "references/publishing.md",
+        "references/adapter-gzh-design.md"
+      ],
+      "actions": [
+        {
+          "skill": "github-image-hosting",
+          "mode": "conditional",
+          "task": "Host final referenced body rasters and produce image-map.json.",
+          "condition": "hosting-needed"
+        },
+        {
+          "command": "step5-build.mjs",
+          "args": [
+            "$slug",
+            "--prepare-only"
+          ],
+          "condition": "prepare-needed"
+        },
+        {
+          "skill": "gzh-design",
+          "mode": "required",
+          "task": "Invoke native layout with the emitted adapter capsule. Reuse current native HTML and preview on recovery; verify or repair them rather than switching themes or regenerating unchanged sections.",
+          "capsule": "references/adapter-gzh-design.md"
+        },
+        {
+          "command": "step5-build.mjs",
+          "args": [
+            "$slug",
+            "--finalize-only"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "publish",
+      "steps": [
+        6,
+        6.1,
+        6.2
+      ],
+      "references": [
+        "references/publishing.md"
+      ],
+      "actions": [
+        {
+          "command": "publish-blog.mjs",
+          "args": [
+            "$slug"
+          ],
+          "condition": "blog-publish"
+        },
+        {
+          "condition": "blog-local-commit",
+          "task": "Existing local commit or explicitly blocked publication. Inspect RESUME.md / repository evidence, resolve the existing commit or report blocked; do not create a duplicate article commit."
+        },
+        {
+          "command": "reconcile-blog-deploy.mjs",
+          "args": [
+            "$slug",
+            "--wait"
+          ],
+          "condition": "blog-reconcile",
+          "when": "After successful push, or reconcile existing pushed commit; do not repeat the same failed reconciliation within this attempt."
+        },
+        {
+          "command": "publish-wechat.mjs",
+          "args": [
+            "$slug",
+            "--prepare-only"
+          ],
+          "when": "Only after blog verified done or explicitly blocked; if still pending/failed, stop without sending.",
+          "condition": "wechat-incomplete"
+        },
+        {
+          "skill": "baoyu-post-to-wechat",
+          "mode": "conditional",
+          "task": "Use entire frozen publishing capsule; require actual draft creation evidence.",
+          "when": "Only after successful prepare and its complete frozen capsule.",
+          "condition": "wechat-incomplete"
+        },
+        {
+          "command": "publish-wechat.mjs",
+          "args": [
+            "$slug",
+            "--finalize-only"
+          ],
+          "when": "Only after native draft creation confirmed; include --media-id when returned.",
+          "condition": "wechat-incomplete"
+        }
+      ]
+    }
+  ],
+  "optional_understanding": [
+    "ljg-structure",
+    "ljg-paper",
+    "ljg-constraint"
+  ]
+}
