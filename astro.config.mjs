@@ -79,7 +79,7 @@ export default defineConfig({
 			// 404.md in docs is the custom 404 page; avoid a duplicate injected route.
 			disable404Route: true,
 			// 自定义 CSS：引入霞鹜文楷 Screen，仅作用于文章正文
-			customCss: ['./src/styles/fonts.css'],
+			customCss: ['./src/styles/fonts.css', './src/styles/editorial.css'],
 			// 显示最后更新时间
 			lastUpdated: true,
 			// 博客展示层覆盖：保留 Starlight 内容/搜索能力，文章使用博客化导航与元数据。
