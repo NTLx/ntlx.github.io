@@ -100,3 +100,25 @@ test("one-shot pending workflow remains pending and resumable", () => {
   expect(state.publish.blog).toBe("pending");
   expect(state.publish_result.blog.site_deployed).toBe(null);
 });
+
+test("interrupted publication can reconcile explicit commit from Step 5; failed evidence preserves checkpoint", () => {
+  for (const conclusion of ["failure","success"]) {
+    const fx=fixture({conclusion});
+    const state=JSON.parse(readFileSync(fx.statePath,"utf8"));
+    state.last_complete_step=5; delete state.commit; delete state.pushed; delete state.publish_result;
+    const before=JSON.stringify(state);writeFileSync(fx.statePath,before);
+    expect(run(fx).status).not.toBe(0);
+    expect(readFileSync(fx.statePath,"utf8")).toBe(before);
+    const result=run(fx,"--commit","abc123");
+    if(conclusion==="failure") {
+      expect(result.status).toBe(3);
+      expect(readFileSync(fx.statePath,"utf8")).toBe(before);
+    } else {
+      expect(result.status).toBe(0);
+      const recovered=JSON.parse(readFileSync(fx.statePath,"utf8"));
+      expect(recovered.last_complete_step).toBe(6);
+      expect(recovered.publish.blog).toBe("done");
+      expect(recovered.publish_result.blog.remote_pushed).toBe(true);
+    }
+  }
+});

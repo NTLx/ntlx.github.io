@@ -43,6 +43,8 @@ Main 不调用其内部 API script；Skill 失败时重试该 Skill，创建草�
 发布文章来“碰碰运气”；直接重跑 reconciliation。`publish_result.blog.site_deployed` 为 `true` 才代表
 线上已确认，`null` 表示证据不足，`false` 表示已观察到明确失败。
 
+新 Step 4 完成时记录视觉稿、冻结正文、全部最终 raster、封面及 outline 的 identity；进入 Step 5 前重新核验，防止已验收产物在 hosting 前被替换。历史 v2 state 若未记录此字段，沿用原有 Step 5 校验，不虚构历史哈希。
+
 Step 5 artifact manifest is v4; pipeline business state remains v2. Older manifests cannot
 authorize finalize or publish. A v3 manifest may still establish FROZEN hosting when its visual
 inputs match; the existing image map and track outputs must still match their recorded hashes.
@@ -60,4 +62,4 @@ hosting preflight 仍按实际 visual-draft / imgs identity 判断。
 
 Controller 持有待执行任务 token，不在调用之间持锁。同一文章只允许一个活跃执行者；不同 Harness 可顺序接手，不能并发操作同一篇文章。微信任务首次派发后若中断，后续不自动重新派发；检查原生草稿箱，确认既有成功才用 `--complete <token>` 携带 media ID 或 `--confirmed-draft`。只有取得未创建的证据才用 `--retry <token>`。`native-result-reported` 是原生结果经执行者转达，不等于 controller 独立访问微信核验。
 
-博客 commit/push 中断时核对仓库路径、提交与远端，不覆盖已有文章，不重跑原发布脚本来重新 commit。若确实未写入且不存在冲突文件，`--retry <token>` 可恢复；若已存在 commit，则手动恢复该 commit 的推送，使用已验证的 commit 运行 reconciliation 恢复业务状态。已授权的博客状态仍需部署证据。
+博客 commit/push 中断时核对仓库路径、提交与远端，不覆盖已有文章，不重跑原发布脚本来重新 commit。若确实未写入且不存在冲突文件，`--retry <token>` 可恢复；若已存在 commit，则手动恢复该 commit 的推送，使用已验证的 commit 运行 reconciliation 恢复业务状态；若 push 后在 Step 6 检查点写入前中断，Step 5 状态下允许 `reconcile-blog-deploy.mjs <slug> --commit <verified-sha> --wait`，失败证据不推进状态。已授权的博客状态仍需部署证据。

@@ -50,4 +50,4 @@ samples:
 ```
 
 
-Controller 失败后默认重跑当前确定性 Gate。若需要前面的语义 owner，使用 `--repair <action-id>`；visuals / gzh layout 局部修复后回到失败 Gate，不重新执行其它已完成的视觉 owner。若故意修改上游冻结内容，先保留产物与发布证据，再以 `state.mjs fail <slug> <owning-step> <reason>` 请求回到真实 owner（禁止手工 done），调用 controller 恢复。若当前有未解决的外部写入，先核对发布证据，不回退或重复发送。陈旧 `.workflow.lock` 只在核实记录的进程已退出且没有并发调用后移除。
+Controller 失败后默认重跑当前确定性 Gate。若需要前面的语义 owner，使用 `--repair <action-id>`；visuals / gzh layout 局部修复后回到失败 Gate，不重新执行其它已完成的视觉 owner。未发生发布活动时，若故意修改上游冻结内容，先保留产物，再以 `state.mjs fail <slug> <owning-step> <reason>` 清除旧控制游标并请求回到真实 owner（禁止手工 done），调用 controller 恢复。已有发布活动时不得用通用 fail 回滚发布检查点，按明确的更新或恢复任务处理。若当前有未解决的外部写入，先核对发布证据，不回退或重复发送。陈旧 `.workflow.lock` 只在核实记录的进程已退出且没有并发调用后移除。

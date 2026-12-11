@@ -107,6 +107,19 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(blocked(f.run("--through","build")).error).toContain("Step 4 visual checkpoint changed");
     f.write("imgs/outline.md",original);
   });
+  test("direct deterministic commands cannot skip completed predecessors",()=>{
+    const f=fixture(1);
+    const before=readFileSync(f.statePath,"utf8");
+    for(const [file,args,reason] of [["step5-build.mjs",["--prepare-only"],"completed Step 4"],["publish-blog.mjs",["--dry-run"],"completed Step 5"]]){
+      const r=spawnSync("bun",["run",resolve(import.meta.dir,"../scripts",file),SLUG,...args],{cwd:PROJECT,env:{...process.env,PIPELINE_POSTS_ROOT:f.root},encoding:"utf8"});
+      expect(r.status).not.toBe(0);expect(r.stderr).toContain(reason);
+      expect(readFileSync(f.statePath,"utf8")).toBe(before);
+    }
+    const fresh=fixture();fresh.write("draft.md",draft);
+    const r=spawnSync("bun",["run",resolve(import.meta.dir,"../scripts/step2-write.mjs"),SLUG],{cwd:PROJECT,env:{...process.env,PIPELINE_POSTS_ROOT:fresh.root},encoding:"utf8"});
+    expect(r.status).not.toBe(0);expect(r.stderr).toContain("completed Step 1");
+    expect(existsSync(fresh.statePath)).toBe(false);
+  });
   test("frozen text drift prevents dispatch before raster generation",()=>{
     const f=fixture(3);f.write("draft.md",draft+"changed");
     expect(blocked(f.run()).error).toContain("Step 3 checkpoint");

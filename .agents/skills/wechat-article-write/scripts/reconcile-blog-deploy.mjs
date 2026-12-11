@@ -100,6 +100,12 @@ function blogResult(state, patch) {
 }
 
 function block(slug, state, patch, message, exitCode) {
+  // An interrupted Step 5 -> publication boundary has no durable push evidence yet.
+  // A failed probe must not create a blocked Step 6 that would enable WeChat.
+  if (state.last_complete_step < 6) {
+    process.stderr.write(`reconcile-blog-deploy: ${message}; Step 5 checkpoint preserved\n`);
+    process.exit(exitCode);
+  }
   markBlogBlocked(slug, {
     commit: patch.deployed_commit ?? state.commit ?? null,
     pushed: state.pushed ?? true,
@@ -122,8 +128,8 @@ if (!state) {
   process.stderr.write(`reconcile-blog-deploy: no pipeline state for ${opts.slug}\n`);
   process.exit(1);
 }
-if (state.last_complete_step < 6) {
-  process.stderr.write("reconcile-blog-deploy: blog publish has not reached Step 6\n");
+if (state.last_complete_step < 5 || (state.last_complete_step < 6 && !opts.commit)) {
+  process.stderr.write("reconcile-blog-deploy: completed Step 5 and explicit verified commit are required for interrupted publication recovery\n");
   process.exit(1);
 }
 
@@ -183,7 +189,7 @@ while (true) {
     process.exit(2);
   }
 
-  if (lastRun.headSha && lastRun.headSha !== commit) {
+  if (lastRun.headSha !== commit) {
     block(opts.slug, state, {
       site_deployed: null,
       deployed_commit: commit,
@@ -232,6 +238,8 @@ while (true) {
 
   const checkedAt = new Date().toISOString();
   const result = blogResult(state, {
+    commit_created: true,
+    remote_pushed: true,
     site_deployed: true,
     deployed_commit: commit,
     deploy_check: "verified",
