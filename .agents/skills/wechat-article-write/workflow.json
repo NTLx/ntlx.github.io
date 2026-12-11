@@ -48,7 +48,8 @@
       "references": [
         "references/author-identity.md",
         "references/authoring.md",
-        "references/content-invariants.md"
+        "references/content-invariants.md",
+        "references/originality-policy.md"
       ],
       "strategy": true,
       "actions": [

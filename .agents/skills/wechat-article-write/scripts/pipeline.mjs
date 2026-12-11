@@ -26,7 +26,6 @@ try {
   const missing = route.blocked.length || route.done ? [] : missingSkills(repoRoot(), [
     ...requiredSkills(stage),
     ...route.actions.filter(a => a.skill && !a.when && a.mode === "conditional").map(a=>a.skill),
-    ...route.actions.filter(a => a.skill === "baoyu-post-to-wechat").map(a=>a.skill),
   ]);
   const status = route.done ? "DONE" : route.blocked.length || missing.length ? "BLOCKED" : "READY";
   const strategy = state?.strategy;

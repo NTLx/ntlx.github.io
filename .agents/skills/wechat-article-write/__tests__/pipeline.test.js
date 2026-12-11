@@ -51,6 +51,8 @@ describe("workflow control plane", () => {
     expect(validateWorkflow(duplicate).length).toBeGreaterThan(0);
     const unsafe=structuredClone(workflow);unsafe.stages[0].references=["../../secret.md"];
     expect(validateWorkflow(unsafe).length).toBeGreaterThan(0);
+    const invalidCondition=structuredClone(workflow);invalidCondition.stages[4].actions[0].condition="invented";
+    expect(validateWorkflow(invalidCondition)).toContain("unknown action condition: invented");
   });
   test("loads only current phase and its exact ordered actions",()=>{
     const names=["research","draft","humanization","visuals","build","publish"];
@@ -75,7 +77,11 @@ describe("workflow control plane", () => {
     const r=route(4);expect(r.references).toContain("references/adapter-gzh-design.md");
     expect(r.actions.filter(a=>a.skill).map(a=>[a.skill,a.mode])).toEqual([["github-image-hosting","conditional"],["gzh-design","required"]]);
     expect(r.actions.filter(a=>a.command).map(a=>a.args[1])).toEqual(["--prepare-only","--finalize-only"]);
-    expect(r.actions.find(a=>a.skill==="gzh-design").capsule).toContain("Override native Chinese punctuation normalization and WARNING-zero requirements");
+    const capsule=r.actions.find(a=>a.skill==="gzh-design").capsule;
+    expect(capsule).toContain("Override native Chinese punctuation normalization and WARNING-zero requirements");
+    expect(capsule).toContain("Complete the native validator and matching preview");
+    expect(capsule).toContain("Read canonical author name and bio");
+    expect(capsule).toContain("presentation metadata required by the selected gzh theme");
   });
   test("publication reports independent status and complete capsule condition",()=>{
     const f=makeFixture(6,{blog:"done",wechat:"pending"});cleanup.push(f.root);
@@ -95,6 +101,9 @@ describe("workflow control plane", () => {
     let result=invoke();expect(result.status).toBe(0);
     let r=JSON.parse(result.stdout);expect(r.hosting).toBe("FROZEN");expect(r.prepare).toBe(false);
     expect(r.actions.map(a=>a.command||a.skill)).toEqual(["gzh-design","step5-build.mjs"]);
+    const root=join(f.root,"only-gzh");const d=join(root,".agents/skills/gzh-design");mkdirSync(d,{recursive:true});writeFileSync(join(d,"SKILL.md"),"fixture");
+    const isolated=spawnSync("bun",["run",SCRIPT,f.slug,"--json"],{cwd:PROJECT_ROOT,env:{...process.env,PIPELINE_POSTS_ROOT:f.postsRoot,PIPELINE_REPO_ROOT:root},encoding:"utf8"});
+    expect(isolated.status).toBe(0);expect(JSON.parse(isolated.stdout).missing).toEqual([]);
     writeFileSync(join(f.postDir,"article-wechat-source.md"),"mutated");
     result=invoke();expect(result.status).toBe(2);r=JSON.parse(result.stdout);expect(r.actions).toEqual([]);expect(r.blocked[0]).toContain("Frozen artifacts");
   });

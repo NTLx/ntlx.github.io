@@ -9,6 +9,12 @@ export const specialistActions = stages => stages.flatMap(stage => stage.actions
 export const requiredSkills = stage => specialistActions([stage]).filter(a => a.mode === "required" || a.mode === "backend").map(a => a.skill);
 const CONDITIONS = new Set(["hosting-needed","prepare-needed","blog-publish","blog-local-commit","blog-reconcile","wechat-incomplete"]);
 export const missingSkills = (root, names) => [...new Set(names)].filter(name => !existsSync(resolve(root, ".agents/skills", name, "SKILL.md")));
+function readInvocationCapsule(base, rel) {
+  const source = readFileSync(resolve(base, rel), "utf8");
+  const matches = [...source.matchAll(/\x60\x60\x60text\n(Mode:\n[\s\S]*?)\n\x60\x60\x60/gu)];
+  if (matches.length !== 1) throw Error("expected one native invocation capsule: " + rel);
+  return matches[0][1];
+}
 export function validateWorkflow(def = workflow, base = skillDir) {
   const errors = [];
   if (def?.schema_version !== 1 || !Array.isArray(def.stages) || !Array.isArray(def.optional_understanding)) return ["invalid workflow schema"];
@@ -26,7 +32,10 @@ export function validateWorkflow(def = workflow, base = skillDir) {
       if (!kinds.length && typeof action.task !== "string") errors.push("action missing task");
       if (kinds.length > 1) errors.push("action has multiple kinds");
       if (action.condition && !CONDITIONS.has(action.condition)) errors.push("unknown action condition: " + action.condition);
-      if (action.capsule && (!stage.references.includes(action.capsule) || !existsSync(resolve(base, action.capsule)))) errors.push("invalid capsule reference: " + action.capsule);
+      if (action.capsule) {
+        if (!action.skill || !stage.references.includes(action.capsule) || !/^references\/[a-z-]+\.md$/u.test(action.capsule)) errors.push("invalid capsule reference: " + action.capsule);
+        else { try { readInvocationCapsule(base, action.capsule); } catch (error) { errors.push(error.message); } }
+      }
       if (action.command && (!/^[a-z0-9-]+\.mjs$/u.test(action.command) || !existsSync(resolve(base, "scripts", action.command)) || !Array.isArray(action.args) || action.args.some(arg => typeof arg !== "string"))) errors.push("invalid command: " + action.command);
       if (action.skill) {
         if (!/^[a-z0-9-]+$/u.test(action.skill) || owners.has(action.skill) || !["required", "conditional", "backend"].includes(action.mode) || (action.mode === "conditional" && !action.when && !action.condition) || typeof action.task !== "string") errors.push("invalid specialist: " + action.skill);
@@ -64,7 +73,7 @@ export function publicationRoute(state, channels) {
   const publish = state?.publish ?? {blog:"pending",wechat:"pending"};
   const verified = publish.blog === "done" && state?.publish_result?.blog?.site_deployed === true;
   const pushed = state?.pushed === true || state?.publish_result?.blog?.remote_pushed === true;
-  const commit = state?.commit || state?.publish_result?.blog?.commit || state?.publish_result?.blog?.deployed_commit;
+  const commit = state?.commit || state?.publish_result?.blog?.commit;
   const blog = channels.includes("blog") && !verified;
   const wechat = channels.includes("wechat") && publish.wechat !== "done";
   const local = blog && !pushed && (Boolean(commit) || publish.blog === "blocked");
@@ -93,12 +102,7 @@ export function selectActions(stage, {slug, state, postDir, channels=[]}) {
   const actions = blocked.length ? [] : stage.actions.filter(a => !a.condition || predicates[a.condition]).map(action => {
     const {condition, ...rest} = action;
     if (rest.command) rest.args = rest.args.map(arg => arg === "$slug" ? slug : arg);
-    if (rest.capsule) {
-      const source = readFileSync(resolve(skillDir, rest.capsule), "utf8");
-      const match = source.match(/\x60\x60\x60text\n(Mode:\n[\s\S]*?)\n\x60\x60\x60/u);
-      if (!match) throw Error("native invocation capsule missing: " + rest.capsule);
-      rest.capsule = match[1];
-    }
+    if (rest.capsule) rest.capsule = readInvocationCapsule(skillDir, rest.capsule);
     return rest;
   });
   return {actions, blocked, ...(build ? {hosting:build.hosting,prepare:build.prepare} : {}), ...(publication ? {publish:publication.publish,done:publication.done} : {})};
