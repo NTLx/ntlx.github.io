@@ -2,7 +2,6 @@
 /** Article-specific controller. Execute registered deterministic commands, yield one semantic task.
  * The cursor is resumable control state, NOT a Skill invocation receipt or an authorization token.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, dirname, basename } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
@@ -12,7 +11,7 @@ import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STR
 import { assertFinalizedArtifactFreshness, sha256File } from "./artifact-integrity-lib.mjs";
 import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
 import { syncCompressionResults } from "./visual-asset-sync.mjs";
-import { acquireProcessLock } from "./process-lock-lib.mjs";
+import { acquireProcessLock,lockedSpawnSync as spawnSync } from "./process-lock-lib.mjs";
 
 const commands = new Set(["step1-collect.mjs","select-related-articles.mjs","validate-understanding.mjs","step2-write.mjs","step3-polish.mjs","step4-images.mjs","step5-build.mjs","publish-blog.mjs","reconcile-blog-deploy.mjs","publish-wechat.mjs"]);
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");

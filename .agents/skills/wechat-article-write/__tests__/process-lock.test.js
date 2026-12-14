@@ -3,7 +3,7 @@ import {mkdtempSync,readFileSync,writeFileSync,existsSync,rmSync} from "node:fs"
 import {tmpdir,hostname} from "node:os";
 import {join,resolve} from "node:path";
 import {spawn} from "node:child_process";
-import {acquireProcessLock} from "../scripts/process-lock-lib.mjs";
+import {acquireProcessLock,lockedSpawnSync} from "../scripts/process-lock-lib.mjs";
 test("lock preserves foreign, live and ambiguous records; release is owner-bound",()=>{
   const root=mkdtempSync(join(tmpdir(),"owner-lock-")),path=join(root,"lock");
   try{
@@ -33,4 +33,15 @@ test("SIGTERM releases owned lock and another process can acquire",async()=>{
     expect(result.code).toBe(143);expect(existsSync(path)).toBe(false);
     const next=acquireProcessLock(path);next.release();expect(existsSync(path)).toBe(false);
   }finally{if(child.exitCode===null&&child.signalCode===null){child.kill("SIGKILL");await exit;}rmSync(root,{recursive:true,force:true});}
+},15000);
+
+test("interrupted subprocess leaves its lock for explicit reconciliation",()=>{
+ const root=mkdtempSync(join(tmpdir(),"child-lock-")),path=join(root,"lock");
+ try{
+  const lock=acquireProcessLock(path);
+  const result=lockedSpawnSync(process.execPath,["-e","process.kill(process.pid,'SIGTERM')"],{encoding:"utf8"});
+  expect(result.status).toBeNull();expect(result.signal).toBe("SIGTERM");
+  lock.release();expect(existsSync(path)).toBe(true);
+  expect(()=>acquireProcessLock(path)).toThrow("lock exists");
+ }finally{rmSync(root,{recursive:true,force:true});}
 },15000);

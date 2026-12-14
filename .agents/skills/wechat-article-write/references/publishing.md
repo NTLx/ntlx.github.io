@@ -67,4 +67,4 @@ Controller 持有待执行任务 token，不在调用之间持锁。同一文章
 
 升级提示：workflow revision 变更前完成旧版尚未确认的任务；旧游标存在待执行外部副作用时，先按旧版本核实并恢复，不删除 token 或重发。rebase 后若完整 verify 未通过，修复并重新验证该 commit 后才允许恢复推送。已确认的部署不允许被不同 commit 的 reconciliation 覆写。
 
-The common-dir lock uses the same process-owner lifecycle as the article controller; a catchable termination releases its owned lock, but forced kill or uncertain child activity requires explicit reconciliation. Locks are not distributed coordination or permission to replay external writes.
+The common-dir lock uses the same process-owner lifecycle as the article controller; a catchable termination releases its owned lock only if child activity is settled; forced kill or uncertain child activity requires explicit reconciliation. Locks are not distributed coordination or permission to replay external writes.

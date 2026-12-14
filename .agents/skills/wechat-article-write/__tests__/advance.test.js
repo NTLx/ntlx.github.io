@@ -67,14 +67,15 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     const fail=blocked(f.ack(humanizer,"--through","humanization"));
     expect(fail.failed_action).toBe("humanization.freeze");expect(f.readState().last_complete_step).toBe(2);
     f.write("understanding-brief.md",brief);
-    const stopped=f.run("--through","humanization");
-    expect(stopped.status,JSON.stringify(stopped)).toBe("STOPPED");
+    const stopped=f.run("--handoff-after-freeze");
+    expect(stopped.status,JSON.stringify(stopped)).toBe("HANDOFF_READY");
+    expect(stopped.channels).toEqual([]);
     expect(f.readState().last_complete_step).toBe(3);
     expect(f.readState().step3_draft_sha256).toBe(hash(draft));
     expect(f.readState().workflow_cursor).toBeUndefined();
   },15000);
   test("frozen handoff is bounded, preserves authorized scope, and resumes without restarting text",()=>{
-    const f=fixture(3),before=readFileSync(f.statePath,"utf8");
+    const f=fixture(3);
     const h=f.run("--handoff-after-freeze","--channels","blog,wechat");
     expect(h.status,JSON.stringify(h)).toBe("HANDOFF_READY");expect(h.channels).toEqual(["blog","wechat"]);
     expect(h.draft_sha256).toBe(hash(draft));expect(h.resume_argv.slice(-2)).toEqual(["--channels","blog,wechat"]);

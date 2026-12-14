@@ -4,6 +4,20 @@
 import {openSync,closeSync,writeFileSync,readFileSync,unlinkSync,lstatSync} from "node:fs";
 import {hostname} from "node:os";
 import {randomUUID} from "node:crypto";
+import {spawnSync} from "node:child_process";
+
+const held=new Set();
+// Keep an owner record if a child is still active or may have been interrupted.
+// A child exit code is an ordinary failure; a signal/timeout can leave descendants.
+export function lockedSpawnSync(...args){
+  const locks=[...held];for(const lock of locks)lock.active++;
+  try{
+    const result=spawnSync(...args);
+    if(result.signal||(result.error&&result.error.code!=="ENOENT"))for(const lock of locks)lock.uncertain=true;
+    return result;
+  }catch(error){for(const lock of locks)lock.uncertain=true;throw error;}
+  finally{for(const lock of locks)lock.active--;}
+}
 
 export function describeLock(path) {
   try {
@@ -29,12 +43,14 @@ export function acquireProcessLock(path) {
   catch(error){try{unlinkSync(path);}catch{}throw error;}
   finally{closeSync(fd);}
   let released=false;
+  const activity={active:0,uncertain:false};held.add(activity);
   const handlers=new Map();
   function release(){
     if(released)return;
-    released=true;
+    released=true;held.delete(activity);
     process.removeListener("exit",release);
     for(const [signal,handler] of handlers)process.removeListener(signal,handler);
+    if(activity.active||activity.uncertain)return;
     // Never intentionally unlink a different owner's record. External manual
     // deletion/replacement while a writer is alive is outside this protocol.
     try{

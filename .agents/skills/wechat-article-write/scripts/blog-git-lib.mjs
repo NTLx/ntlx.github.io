@@ -1,12 +1,11 @@
 /** Git publishing is serialized per repository; remote races still use non-force Git. */
-import {spawnSync} from "node:child_process";
 import {existsSync,openSync,closeSync,readFileSync,readdirSync,mkdirSync,renameSync,lstatSync,realpathSync} from "node:fs";
 import {resolve,relative,basename} from "node:path";
 import {createHash,randomUUID} from "node:crypto";
 import {listContentBackups} from "../../../../scripts/content-hygiene.mjs";
 import {parseFrontmatter} from "./frontmatter-lib.mjs";
 import {findSameSourceMatches,parsePrimarySourceUrlsFrontmatter} from "./source-provenance-lib.mjs";
-import {acquireProcessLock} from "./process-lock-lib.mjs";
+import {acquireProcessLock,lockedSpawnSync as spawnSync} from "./process-lock-lib.mjs";
 
 export const digest = value=>createHash("sha256").update(value).digest("hex");
 export function git(root,args,{timeout=30000}={}){
