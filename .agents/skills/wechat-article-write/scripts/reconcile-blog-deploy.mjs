@@ -15,12 +15,13 @@
  *   5 workflow succeeded but the canonical URL could not be verified
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { loadState, markBlogBlocked, markBlogDone } from "./state-lib.mjs";
 import { postsRoot, repoRoot } from "./path-resolver.mjs";
 import { parseFrontmatter } from "./frontmatter-lib.mjs";
+import { resolveCommit,git,digest } from "./blog-git-lib.mjs";
 
 function parseArgs(argv) {
   const opts = { slug: null, wait: false, timeoutSeconds: 300, pollSeconds: 5, commit: null };
@@ -47,6 +48,7 @@ function queryWorkflow(commit) {
   const result = spawnSync("gh", [
     "run", "list",
     "--workflow", "deploy.yml",
+    "--branch", "main",
     "--commit", commit,
     "--limit", "1",
     "--json", "databaseId,status,conclusion,headSha,url",
@@ -86,7 +88,9 @@ async function probeUrl(url) {
       signal: AbortSignal.timeout(15_000),
       headers: { "user-agent": "wechat-article-write-deploy-reconciler/1" },
     });
-    return { ok: response.ok, status: response.status, finalUrl: response.url };
+    const expected=new URL(url), actual=new URL(response.url);
+    const same=expected.origin===actual.origin&&expected.pathname.replace(/\/+$/u,"")===actual.pathname.replace(/\/+$/u,"");
+    return { ok: response.ok&&same, status: response.status, finalUrl: response.url };
   } catch (error) {
     return { ok: false, status: null, finalUrl: null, error: error.message };
   }
@@ -133,11 +137,20 @@ if (state.last_complete_step < 5 || (state.last_complete_step < 6 && !opts.commi
   process.exit(1);
 }
 
-const commit = opts.commit || state.commit || state.publish_result?.blog?.commit || null;
-if (!commit) {
+const candidate = opts.commit || state.commit || state.publish_result?.blog?.commit || null;
+if (!candidate) {
   process.stderr.write("reconcile-blog-deploy: pushed commit is missing from pipeline state; use --commit only for verified recovery\n");
   process.exit(1);
 }
+let commit;
+try {
+  commit=resolveCommit(repoRoot(),candidate);
+  if(state.blog_target&&state.blog_content_sha256){
+    if(!/^src\/content\/docs\/[a-z0-9-]+(?:\/[a-z0-9-]+)*\.md$/u.test(state.blog_target))throw Error("invalid saved publication target");
+    const blob=git(repoRoot(),["show",commit+":"+state.blog_target]);
+    if(!blob.ok||digest(blob.stdout)!==state.blog_content_sha256)throw Error("commit does not contain the prepared article bytes");
+  }
+} catch(error){process.stderr.write("reconcile-blog-deploy: "+error.message+"\n");process.exit(1);}
 const sourceUrl = canonicalSourceUrl(opts.slug, state);
 if (!sourceUrl) {
   process.stderr.write("reconcile-blog-deploy: canonical sourceUrl is missing\n");
@@ -259,6 +272,11 @@ while (true) {
       publish_result: { blog: result },
     },
   });
+  const resume=resolve(postsRoot(),opts.slug,"RESUME.md");
+  if(existsSync(resume)){
+    const archived=resume+".resolved-"+commit.slice(0,12);
+    if(!existsSync(archived))renameSync(resume,archived);
+  }
   process.stdout.write(JSON.stringify({
     slug: opts.slug,
     commit,

@@ -293,3 +293,55 @@ describe("publish-blog", () => {
     expect(source).not.toMatch(/git\s+add\s+--force\b/);
   });
 });
+
+test("publish preflight fast-forwards remote and moves ignored legacy backups, without mixing staged files",()=>{
+ const fx=makeFixture();
+ try{
+  const dateSlug="2026-05-17-preflight";
+  writeArticle(fx.postsRoot,dateSlug);
+  initPipelineGitRepo(fx.repoRoot);
+  seedTrackedPipelineFile(fx.repoRoot,"export const version=1;\n");
+  writeFileSync(join(fx.repoRoot,".gitignore"),"posts/\n*.backup-*.md\n");
+  expect(spawnSync("git",["add",".gitignore"],{cwd:fx.repoRoot}).status).toBe(0);
+  expect(spawnSync("git",["commit","-m","ignore"],{cwd:fx.repoRoot}).status).toBe(0);
+  const remote=addLocalOrigin(fx),other=join(fx.root,"other");
+  expect(spawnSync("git",["clone","--branch","main",remote,other]).status).toBe(0);
+  expect(spawnSync("git",["config","user.email","test@example.com"],{cwd:other}).status).toBe(0);
+  expect(spawnSync("git",["config","user.name","Test User"],{cwd:other}).status).toBe(0);
+  writeFileSync(join(other,"upstream.txt"),"upstream");
+  expect(spawnSync("git",["add","upstream.txt"],{cwd:other}).status).toBe(0);
+  expect(spawnSync("git",["commit","-m","upstream"],{cwd:other}).status).toBe(0);
+  expect(spawnSync("git",["push","origin","main"],{cwd:other}).status).toBe(0);
+  const backup=join(fx.repoRoot,"src/content/docs/articles/old.backup-1.md");
+  writeFileSync(backup,"private backup");
+  const dirty=join(fx.repoRoot,"staged.txt");writeFileSync(dirty,"unrelated");
+  expect(spawnSync("git",["add","staged.txt"],{cwd:fx.repoRoot}).status).toBe(0);
+  const blocked=runPublish([dateSlug,"--no-build"],fx);expect(blocked.status).toBe(7);expect(blocked.stderr).toContain("unrelated");
+  expect(spawnSync("git",["reset","--","staged.txt"],{cwd:fx.repoRoot}).status).toBe(0);rmSync(dirty);
+  const result=runPublish([dateSlug,"--no-build"],fx);
+  expect(result.status,result.stderr).toBe(0);
+  expect(existsSync(backup)).toBe(false);
+  expect(readFileSync(join(fx.repoRoot,"upstream.txt"),"utf8")).toBe("upstream");
+  const names=spawnSync("git",["diff-tree","--no-commit-id","--name-only","-r","HEAD"],{cwd:fx.repoRoot,encoding:"utf8"});
+  expect(names.stdout.trim()).toBe("src/content/docs/articles/frontmatter-blog-slug.md");
+ }finally{rmSync(fx.root,{recursive:true,force:true});}
+},{timeout:15000});
+
+test("verify failure keeps exact prepared file and resumes without overwriting different bytes",()=>{
+ const fx=makeFixture();
+ try{
+  const dateSlug="2026-05-17-verify-retry";writeArticle(fx.postsRoot,dateSlug);
+  initPipelineGitRepo(fx.repoRoot);seedTrackedPipelineFile(fx.repoRoot,"export const version=1;\n");
+  writeFileSync(join(fx.repoRoot,"package.json"),JSON.stringify({scripts:{verify:"node -e \"process.exit(3)\""}}));
+  expect(spawnSync("git",["add","package.json"],{cwd:fx.repoRoot}).status).toBe(0);
+  expect(spawnSync("git",["commit","-m","verify fixture"],{cwd:fx.repoRoot}).status).toBe(0);addLocalOrigin(fx);
+  const failed=runPublish([dateSlug],fx);
+  expect(failed.status,failed.stderr).toBe(3);expect(failed.stderr).toContain("VERIFY_FAILED");
+  const target=join(fx.repoRoot,"src/content/docs/articles/frontmatter-blog-slug.md");
+  const prepared=readFileSync(target,"utf8");
+  writeFileSync(target,"changed");expect(runPublish([dateSlug,"--no-build"],fx).status).toBe(7);
+  writeFileSync(target,prepared);
+  const resumed=runPublish([dateSlug,"--no-build"],fx);expect(resumed.status,resumed.stderr).toBe(0);
+  expect(readFileSync(target,"utf8")).toBe(prepared);
+ }finally{rmSync(fx.root,{recursive:true,force:true});}
+},{timeout:15000});
