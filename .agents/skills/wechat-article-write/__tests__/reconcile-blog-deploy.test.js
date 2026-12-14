@@ -134,3 +134,13 @@ test("verified deployment is idempotent and archives interrupted recovery notes"
  expect(readFileSync(resume+".resolved-"+FULL_SHA.slice(0,12),"utf8")).toBe("old recovery");
  expect(readFileSync(fx.statePath,"utf8")).toBe(before);
 });
+
+test("wait handles transient gh query and URL failures without requerying verified workflow",()=>{
+ const fx=fixture();
+ const queryCount=join(fx.root,"query-count");
+ writeFileSync(join(fx.binDir,"gh"),`#!/usr/bin/env node\nconst fs=require("fs");const p=${JSON.stringify(queryCount)};const n=fs.existsSync(p)?Number(fs.readFileSync(p)):0;fs.writeFileSync(p,String(n+1));if(n===0){console.error("temporary network timeout");process.exit(1);}console.log(JSON.stringify([{databaseId:123,status:"completed",conclusion:"success",headSha:"${FULL_SHA}",url:"https://github.com/example/repo/actions/runs/123"}]));\n`);
+ writeFileSync(fx.preload,"let n=0;globalThis.fetch=async(url)=>({ok:++n>1,status:n>1?200:503,url:String(url)});\n");
+ const result=run(fx,"--wait","--timeout-seconds","5","--poll-seconds","0.05");
+ expect(result.status,result.stderr).toBe(0);expect(readFileSync(queryCount,"utf8")).toBe("2");
+ expect(JSON.parse(readFileSync(fx.statePath,"utf8")).publish.blog).toBe("done");
+},15000);

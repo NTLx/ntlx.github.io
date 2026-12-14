@@ -23,7 +23,7 @@
 
 import { existsSync, readFileSync, writeFileSync, copyFileSync, mkdirSync, lstatSync } from "node:fs";
 import { resolve, dirname, relative, basename } from "node:path";
-import { spawnSync } from "node:child_process";
+import { lockedSpawnSync as spawnSync } from "./process-lock-lib.mjs";
 import { assertStepPrerequisite, markBlogPushed, markBlogBlocked, markStepFailed, readState, saveState, markBlogCommitted } from "./state-lib.mjs";
 import { postsRoot, repoRoot } from "./path-resolver.mjs";
 import { VALID_CATEGORIES, ASCII_SLUG_RE } from "./validation-lib.mjs";

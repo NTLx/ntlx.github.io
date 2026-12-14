@@ -167,3 +167,9 @@ describe("governance compatibility adapters", () => {
     expect(existsSync(resolve(skillDir, "../../..", ".agents", "AGENTS.md"))).toBe(false);
   });
 });
+
+test("bounded raster inspection is discoverable during research and final visual review",()=>{
+  expect(readFileSync(resolve(skillDir,"references/research.md"),"utf8")).toContain("scripts/review-image.mjs");
+  expect(readFileSync(resolve(skillDir,"references/material-understanding.md"),"utf8")).toContain("review-image.mjs");
+  expect(imagePolicy).toContain("scripts/review-image.mjs");
+});

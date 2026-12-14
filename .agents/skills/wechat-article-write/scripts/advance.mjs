@@ -2,21 +2,21 @@
 /** Article-specific controller. Execute registered deterministic commands, yield one semantic task.
  * The cursor is resumable control state, NOT a Skill invocation receipt or an authorization token.
  */
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, openSync, closeSync, writeFileSync, rmSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, dirname, basename } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { initState, readState, saveState, nextStep } from "./state-lib.mjs";
 import { postDir, repoRoot, assertProjectCwd } from "./path-resolver.mjs";
-import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STRATEGIES, skillDir } from "./workflow-lib.mjs";
+import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STRATEGIES, skillDir, frozenDraftProblem } from "./workflow-lib.mjs";
 import { assertFinalizedArtifactFreshness, sha256File } from "./artifact-integrity-lib.mjs";
 import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
 import { syncCompressionResults } from "./visual-asset-sync.mjs";
+import { acquireProcessLock,lockedSpawnSync as spawnSync } from "./process-lock-lib.mjs";
 
 const commands = new Set(["step1-collect.mjs","select-related-articles.mjs","validate-understanding.mjs","step2-write.mjs","step3-polish.mjs","step4-images.mjs","step5-build.mjs","publish-blog.mjs","reconcile-blog-deploy.mjs","publish-wechat.mjs"]);
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build] [--complete <token> [--media-id <id> | --confirmed-draft] | --skip <token> | --repair <action-id> | --retry <token>]";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build | --handoff-after-freeze] [--complete <token> [--media-id <id> | --confirmed-draft] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
@@ -27,6 +27,7 @@ function parse(argv) {
     if(seen.has(k)) throw Error("duplicate option: "+k);
     seen.add(k);
     if(k==="--confirmed-draft"){o.confirmed=true;continue;}
+    if(k==="--handoff-after-freeze"){o.handoff=true;continue;}
     if(!["--strategy","--channels","--through","--complete","--skip","--repair","--retry","--media-id"].includes(k)) throw Error("unknown option: "+k);
     const v=rest.shift();if(!v||v.startsWith("--"))throw Error("missing value for "+k);
     if(k==="--channels")o.channels=v.split(",").sort();
@@ -37,6 +38,7 @@ function parse(argv) {
   if(o.strategy&&!STRATEGIES.includes(o.strategy))throw Error("invalid strategy");
   if(o.through&&!workflow.stages.some(s=>s.id===o.through&&s.id!=="publish"))throw Error("invalid through stage");
   if(o.through&&o.channels.length)throw Error("--through and --channels are mutually exclusive");
+  if(o.through&&o.handoff)throw Error("--through and --handoff-after-freeze are mutually exclusive");
   if([o.complete,o.skip,o.repair,o.retry].filter(Boolean).length>1)throw Error("choose exactly one acknowledgement or repair");
   if((o.mediaId||o.confirmed)&&!o.complete)throw Error("draft confirmation requires --complete");
   if(o.mediaId&&(!/^[A-Za-z0-9_-]{1,256}$/u.test(o.mediaId)))throw Error("invalid media id");
@@ -106,10 +108,8 @@ function main(o){
   const errors=validateWorkflow();if(errors.length)throw Error(errors.join("; "));
   const base=postDir(o.slug);mkdirSync(base,{recursive:true});
   // Serialize controller calls for one post; no lock is held across semantic work.
-  const lock=resolve(base,".workflow.lock");let fd;
-  try {fd=openSync(lock,"wx",0o600);}catch(e){if(e.code==="EEXIST")return blocked(null,"controller lock exists; inspect the owning process before removing a stale lock");throw e;}
+  const lock=acquireProcessLock(resolve(base,".workflow.lock"));
   try{
-    writeFileSync(fd,JSON.stringify({pid:process.pid})+"\n");closeSync(fd);fd=undefined;
     let state=readState(o.slug);
     if(!state&&!o.strategy)throw Error("initialize with --strategy reader-response|tutorial|news-digest");
     if(o.strategy&&state?.strategy&&state.strategy!==o.strategy)throw Error("existing strategy cannot be silently changed");
@@ -118,6 +118,14 @@ function main(o){
     for(let loop=0;loop<80;loop++){
       state=readState(o.slug);
       let step=nextStep(o.slug);
+      if(o.handoff&&step===4&&state.last_complete_step===3&&!state.failed_step&&!state.workflow_cursor){
+        if(request)throw Error("no pending task at the freeze boundary");
+        const problem=frozenDraftProblem(base,state);if(problem)return blocked("visuals",problem);
+        return emit({status:"HANDOFF_READY",stage:"visuals",slug:o.slug,project_root:repoRoot(),post_dir:base,
+          frozen_draft:resolve(base,"draft.md"),draft_sha256:state.step3_draft_sha256,
+          channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
+          instruction:"Optional native fresh-context handoff after freeze. Preserve the actual user authorization and explicit visual/platform requirements; transfer this capsule, not full history. The receiving context resumes the same controller; read relevant source evidence only as needed. No external effect has been authorized by this capsule itself."});
+      }
       if(step==="done"){if(request)throw Error("no pending action");if(state.workflow_cursor)saveCursor(o.slug,null);return emit({status:"DONE",publish:state.publish});}
       const stage=stageFor(step);if(!stage)throw Error("no stage for "+step);
       if(o.through&&workflow.stages.indexOf(stage)>workflow.stages.findIndex(s=>s.id===o.through)){
@@ -271,7 +279,7 @@ function main(o){
       c.index++;saveCursor(o.slug,c);
     }
     throw Error("controller progress bound exceeded");
-  }finally{if(fd!==undefined)closeSync(fd);rmSync(lock,{force:true});}
+  }finally{lock.release();}
 }
 try{if(process.argv[2]==="--help")console.log(usage);else main(parse(process.argv.slice(2)));}
 catch(error){blocked(null,error.message);}

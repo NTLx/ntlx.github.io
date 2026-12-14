@@ -1,11 +1,11 @@
 /** Git publishing is serialized per repository; remote races still use non-force Git. */
-import {spawnSync} from "node:child_process";
-import {existsSync,openSync,closeSync,writeFileSync,readFileSync,readdirSync,mkdirSync,renameSync,lstatSync,realpathSync,unlinkSync} from "node:fs";
+import {existsSync,openSync,closeSync,readFileSync,readdirSync,mkdirSync,renameSync,lstatSync,realpathSync} from "node:fs";
 import {resolve,relative,basename} from "node:path";
 import {createHash,randomUUID} from "node:crypto";
 import {listContentBackups} from "../../../../scripts/content-hygiene.mjs";
 import {parseFrontmatter} from "./frontmatter-lib.mjs";
 import {findSameSourceMatches,parsePrimarySourceUrlsFrontmatter} from "./source-provenance-lib.mjs";
+import {acquireProcessLock,lockedSpawnSync as spawnSync} from "./process-lock-lib.mjs";
 
 export const digest = value=>createHash("sha256").update(value).digest("hex");
 export function git(root,args,{timeout=30000}={}){
@@ -43,10 +43,7 @@ export function requireClean(root,allowedTarget=null){
 export function lockRepo(root){
   const common=resolve(root,gitText(root,["rev-parse","--git-common-dir"]));
   const path=resolve(common,"ntlx-article-publish.lock");
-  const fd=openSync(path,"wx",0o600);
-  try{writeFileSync(fd,JSON.stringify({pid:process.pid})+"\n");}finally{closeSync(fd);}
-  process.once("exit",()=>{try{unlinkSync(path);}catch{}});
-  return path;
+  return acquireProcessLock(path).path;
 }
 export function migrateBackups(root){
   const backups=listContentBackups(root), moved=[];

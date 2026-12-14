@@ -7,6 +7,7 @@ opinions, boundaries, and obvious problems. A research child may retrieve only s
 evidence and must not replace Main's primary-source understanding.
 
 Main merges evidence into `materials.md` as a compact source index, exact evidence spans and verification results; keep complete raw material in `material/` and read the primary source directly. Use exact URL or targeted search for discovery, locally filter large indexes before reading hits, and select platform-specific extraction only when needed. Avoid repeated full fetches; switch method after equivalent failures. Do not transcribe full media again when supplied complete text suffices; spot-check disputed passages against the recording. Preserve provenance and uniqueness.
+When inspecting source figures, start with `bun run .agents/skills/wechat-article-write/scripts/review-image.mjs <date-slug> <post-relative-image>` rather than a full-resolution image batch. Open the derived preview; use original-size `--crop left,top,width,height` or the native viewer whenever text or evidence is unresolved. Keep original bytes and provenance; never treat a thumbnail as proof of a numerical claim. See image-policy.md for the exact-byte review contract.
 For `reader-response` and `news-digest`, `## 原始来源` records the direct writing object and
 `## 背景调研` records supporting evidence. `tutorial` records provenance when a clear external
 primary source exists. Research follows evidence needs: reader-response normally supplements the
