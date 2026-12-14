@@ -352,7 +352,8 @@
         {
           "command": "publish-blog.mjs",
           "args": [
-            "$slug"
+            "$slug",
+            "--auto-rebase"
           ],
           "condition": "blog-publish",
           "id": "publish.blog"

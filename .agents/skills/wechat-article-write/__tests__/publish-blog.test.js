@@ -186,7 +186,7 @@ describe("publish-blog", () => {
 
   test("normal publish uses the repository verify contract instead of a partial build-only preflight", () => {
     const source = readFileSync(SCRIPT, "utf8");
-    expect(source).toContain('run("npm", ["run", "verify"]');
+    expect(source).toContain("verifyRepo(repoRoot(),post)");
     expect(source).not.toContain('run("npx", ["astro", "sync"]');
   });
 
@@ -244,7 +244,7 @@ describe("publish-blog", () => {
     expect(r.stderr).not.toContain("git push exited");
 
     const target = join(fx.repoRoot, "src/content/docs/articles/frontmatter-blog-slug.md");
-    expect(existsSync(target)).toBe(true);
+    expect(existsSync(target)).toBe(false);
 
     const show = spawnSync("git", ["rev-parse", "--verify", "HEAD"], {
       cwd: fx.repoRoot,

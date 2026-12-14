@@ -244,7 +244,7 @@ function main(o){
       const after=readState(o.slug);
       if(!result.ok){
         // Only known pre-write failures can be retried without an ambiguous external-write acknowledgement.
-        if(action.id==="publish.blog"&&[1,2,6,7].includes(result.code))delete c.pending;
+        if(action.id==="publish.blog"&&[1,2,3,6,7].includes(result.code))delete c.pending;
         // A failed blog publication may have written a durable block; otherwise remain ambiguous.
         if(action.id!=="publish.blog"||after.last_complete_step>=6&&(after.commit||after.publish.blog==="blocked"))delete c.pending;
         c.failed=action.id;
