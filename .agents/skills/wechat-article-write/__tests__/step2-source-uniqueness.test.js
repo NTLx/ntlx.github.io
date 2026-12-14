@@ -93,7 +93,7 @@ describe("step2 source uniqueness backstop", () => {
     const state=()=>JSON.parse(readFileSync(join(f.postDir,".pipeline-state.json"),"utf8"));
     expect(freeze().status).not.toBe(0);expect(state().last_complete_step).toBe(2);
     writeFileSync(join(f.postDir,"understanding-brief.md"),"## 允许援引的事实\n- 无关事实 ← source\n");
-    const r=freeze();expect(r.status).not.toBe(0);expect(r.stderr).toContain("95%");expect(state().step3_draft_sha256).toBeUndefined();
+    const r=freeze();expect(r.status).not.toBe(0);expect(JSON.parse(r.stdout).issues[0].text).toBe("95%");expect(state().step3_draft_sha256).toBeUndefined();
     writeFileSync(join(f.postDir,"understanding-brief.md"),"## 允许援引的事实\n- 服务处理 95% 的请求 ← source\n");
     expect(freeze().status).toBe(0);expect(state().last_complete_step).toBe(3);expect(state().step3_draft_sha256).toMatch(/^[0-9a-f]{64}$/);
   });

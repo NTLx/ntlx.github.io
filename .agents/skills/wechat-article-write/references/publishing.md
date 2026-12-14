@@ -15,7 +15,7 @@ finalize 只做 repository-specific structural/integrity Gate，不修改 HTML�
 最终保留：`article.md`（CDN 图片、博客链接）、`article-wechat-source.md`（本地图片、纯文本 URL）、
 `article-wechat.html`（gzh-design HTML）。Step 5 记录 deterministic artifact hash；draft 改变时必须
 回到 Step 3。文本 identity 为 `draft_sha256`，hosting identity 为
-`visual_draft_sha256` 与 `imgs_sha256`；发布 freshness 另纳入 root cover 的文件身份和内容 hash；继续记录 `image_map_sha256`、`article_sha256`、
+`hosting_scope` 与 `imgs_sha256`（历史 manifest 使用 `visual_draft_sha256`）；发布 freshness 另纳入 root cover 的文件身份和内容 hash；继续记录 `image_map_sha256`、`article_sha256`、
 `wechat_source_sha256` 和 `wechat_html_sha256`。Specialist auxiliary 文件与 candidates 不进入 hosting 集合。
 
 Step 5 finalize 后 `image-map.json` 与双轨产物即冻结：manifest 仍新鲜时 `--prepare-only` fail closed。
@@ -53,8 +53,7 @@ unchanged body images. Completed channel state remains independent.
 
 封面替换会使发布 freshness 失效。只要 `visual-draft.md` 和 `imgs/` 未变，hosting 保持
 FROZEN。Main 重新打开最终封面并通过 Step 4，再运行 prepare（复用原 image-map）、HTML 校验与 finalize。
-若扩展名变化需要修改 frontmatter.coverImage，按文本变更回到 Step 3，再生成一致的视觉稿；
-hosting preflight 仍按实际 visual-draft / imgs identity 判断。
+扩展名变化不修改冻结稿或视觉稿；Step 4 校验实际根封面，Step 5 仅在派生稿中同步 coverImage。新 manifest 的 hosting identity 绑定顶层最终 raster 名称/字节和发布命名空间；旧 manifest 沿用原匹配规则。
 即使封面仍存在、格式正确，也不能直接用旧 manifest 发布。
 
 
@@ -63,3 +62,7 @@ hosting preflight 仍按实际 visual-draft / imgs identity 判断。
 Controller 持有待执行任务 token，不在调用之间持锁。同一文章只允许一个活跃执行者；不同 Harness 可顺序接手，不能并发操作同一篇文章。微信任务首次派发后若中断，后续不自动重新派发；检查原生草稿箱，确认既有成功才用 `--complete <token>` 携带 media ID 或 `--confirmed-draft`。只有取得未创建的证据才用 `--retry <token>`。`native-result-reported` 是原生结果经执行者转达，不等于 controller 独立访问微信核验。
 
 博客 commit/push 中断时核对仓库路径、提交与远端，不覆盖已有文章，不重跑原发布脚本来重新 commit。若确实未写入且不存在冲突文件，`--retry <token>` 可恢复；若已存在 commit，则手动恢复该 commit 的推送，使用已验证的 commit 运行 reconciliation 恢复业务状态；若 push 后在 Step 6 检查点写入前中断，Step 5 状态下允许 `reconcile-blog-deploy.mjs <slug> --commit <verified-sha> --wait`，失败证据不推进状态。已授权的博客状态仍需部署证据。
+
+博客写入前由发布脚本持 Git common-dir 本地锁，迁移明确已忽略且未跟踪的旧备份，检查暂存/工作区与 origin/main，必要时安全快进，重新检查同源文章；只提交当前目标路径。验证失败保留精确目标哈希供同一任务恢复，不重建文章。完整 verify 日志位于 post/blog-verify.log，返回短诊断。远端竞争仅在单个本次 commit、远端为已知基线快进、无目标/管线重叠时允许一次 rebase，之后重新完整验证；网络错误先核对远端是否已包含 commit。锁遗留时核实进程已退出再移除。任何未知或冲突状态均停止，不 force push。
+
+升级提示：workflow revision 变更前完成旧版尚未确认的任务；旧游标存在待执行外部副作用时，先按旧版本核实并恢复，不删除 token 或重发。rebase 后若完整 verify 未通过，修复并重新验证该 commit 后才允许恢复推送。已确认的部署不允许被不同 commit 的 reconciliation 覆写。

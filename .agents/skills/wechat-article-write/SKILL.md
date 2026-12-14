@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "5.0.0"
+  version: "5.1.0"
 ---
 
 # 微信公众号文章写作
@@ -37,7 +37,7 @@ only for user-authorized publication; keep that scope on every call. Omit channe
 READY_FOR_PUBLICATION. Use `--through research|draft|humanization|visuals|build` for a partial task.
 The controller runs registered deterministic commands itself; it returns one semantic task at a time.
 
-- ACTION_REQUIRED: read only the emitted references and relevant inputs. Invoke the installed native Skills
+- ACTION_REQUIRED: read only the emitted action-level references and relevant inputs; reuse already-loaded rules and inspect only needed sections on recovery. Never re-read unchanged source, tool logs or implementation to answer a narrow diagnostic. After text freeze, a Harness may use native context handoff if available and beneficial; preserve authorization and pending tokens, do not fork full history by default. Invoke the installed native Skills
   with the emitted contract (or load their current SKILL.md and execute the native workflow in Main
   if the Harness has no Skill tool). Inspect actual output; do not just load the Skill. Reuse valid
   artifacts on resume. An acknowledgement is control progress, never proof of invocation.

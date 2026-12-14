@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { markStepDone, markStepFailed, loadState } from "./state-lib.mjs";
 import { postsRoot } from "./path-resolver.mjs";
 import { ASCII_SLUG_RE, VALID_CATEGORIES, countWords } from "./validation-lib.mjs";
-import { parseFrontmatter, extractBody } from "./frontmatter-lib.mjs";
+import { parseFrontmatter, extractBody, withActualCover } from "./frontmatter-lib.mjs";
 import { sha256File } from "./artifact-integrity-lib.mjs";
 
 import { assertTextOnlyDraft } from "./visual-draft-lib.mjs";
@@ -39,6 +39,7 @@ if (!fm.title) fail(2, "frontmatter.title 缺失");
 if (!/^\d{4}-\d{2}-\d{2}$/.test(fm.date ?? "")) fail(2, `frontmatter.date 不合法: ${fm.date ?? ""}`);
 if (!fm.summary) fail(2, "frontmatter.summary 缺失");
 if (!fm.coverImage) fail(2, "frontmatter.coverImage 缺失");
+try { withActualCover(content,"cover.png"); } catch(error) { fail(2,error.message); }
 if (!VALID_CATEGORIES.includes(fm.category)) fail(2, `frontmatter.category 不合法: ${fm.category ?? ""}`);
 if (!ASCII_SLUG_RE.test(fm.blogSlug ?? "")) fail(2, `frontmatter.blogSlug 不符合 ASCII kebab-case: ${fm.blogSlug ?? ""}`);
 if (!fm.sourceUrl) fail(2, "frontmatter.sourceUrl 缺失");
@@ -60,8 +61,11 @@ if(draftCheck.status!==0) fail(4,"final draft violates Step 2 invariant: "+(draf
 // Freeze only the exact bytes whose claims and structural invariants were checked.
 const briefPath = resolve(postsRoot(), slug, "understanding-brief.md");
 if (!existsSync(briefPath)) fail(2, "understanding-brief.md missing; cannot freeze draft");
-const coverage = checkClaimCoverage(content, readFileSync(briefPath,"utf8"));
-if (!coverage.ok) fail(4, coverage.errors[0] + (coverage.uncovered?.length ? "; samples: "+coverage.uncovered.join("; ") : ""));
+const coverage = checkClaimCoverage(content, readFileSync(briefPath,"utf8"),{all:true});
+if (!coverage.ok) {
+  process.stdout.write(JSON.stringify({code:"CLAIM_EVIDENCE_MISSING",...coverage})+"\n");
+  fail(4,coverage.errors[0]);
+}
 const hash = createHash("sha256").update(draftBytes).digest("hex");
 if (hash !== sha256File(draftPath)) fail(4, "draft.md changed during validation; retry Step 3");
 const wordCount = countWords(body);

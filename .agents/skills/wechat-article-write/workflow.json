@@ -15,12 +15,17 @@
       "strategy": true,
       "actions": [
         {
-          "task": "Main reads primary source directly; collect strategy-appropriate evidence in materials.md. Reuse fresh existing artifacts.",
+          "task": "Main reads primary source directly; collect strategy-appropriate evidence in materials.md. Reuse fresh existing artifacts. Keep full raw evidence on disk; use targeted retrieval, not whole sitemaps for URL discovery.",
           "id": "research.collect",
           "inputs": [],
           "outputs": [
             "materials.md"
-          ]
+          ],
+          "references": [
+            "references/author-identity.md",
+            "references/research.md"
+          ],
+          "strategy": true
         },
         {
           "command": "step1-collect.mjs",
@@ -37,7 +42,7 @@
           "id": "research.select-memory"
         },
         {
-          "task": "Review blog-memory.md; resolve duplicate-source or evidence gaps; produce understanding-brief.md with fact ledger.",
+          "task": "Review blog-memory.md; resolve duplicate-source or evidence gaps; produce understanding-brief.md with fact ledger. Ledger claim side should use contextual wording intended for draft; Main retains source truth.",
           "id": "research.understand",
           "inputs": [
             "materials.md",
@@ -45,7 +50,13 @@
           ],
           "outputs": [
             "understanding-brief.md"
-          ]
+          ],
+          "references": [
+            "references/author-identity.md",
+            "references/material-understanding.md",
+            "references/originality-policy.md"
+          ],
+          "strategy": true
         },
         {
           "command": "validate-understanding.mjs",
@@ -79,7 +90,14 @@
           ],
           "outputs": [
             "draft.md"
-          ]
+          ],
+          "references": [
+            "references/author-identity.md",
+            "references/authoring.md",
+            "references/content-invariants.md",
+            "references/originality-policy.md"
+          ],
+          "strategy": true
         },
         {
           "command": "step2-write.mjs",
@@ -116,12 +134,18 @@
           ],
           "outputs": [
             "draft.md"
-          ]
+          ],
+          "references": [
+            "references/author-identity.md",
+            "references/authoring.md",
+            "references/content-invariants.md"
+          ],
+          "strategy": true
         },
         {
           "skill": "humanizer-zh",
           "mode": "required",
-          "task": "Apply native workflow to draft.md; zero edits are legal. Review semantic drift and ledger coverage. Zero edits are allowed. Freeze itself rechecks fact-ledger coverage.",
+          "task": "Apply native workflow to draft.md; zero edits legal. Inspect only changed spans against pre-humanization draft (expand for broad edits); preserve facts and qualifiers. Freeze checks final claims.",
           "id": "humanization.humanize",
           "inputs": [
             "draft.md",
@@ -129,7 +153,11 @@
           ],
           "outputs": [
             "draft.md"
-          ]
+          ],
+          "references": [
+            "references/content-invariants.md"
+          ],
+          "strategy": false
         },
         {
           "command": "step3-polish.mjs",
@@ -161,19 +189,23 @@
         {
           "skill": "baoyu-cover-image",
           "mode": "required",
-          "task": "Generate and inspect root cover.",
+          "task": "Generate and inspect root cover; final unique file may be PNG or JPG. Keep draft frozen.",
           "id": "visuals.cover",
           "inputs": [
             "draft.md"
           ],
           "outputs": [
             "cover.png|cover.jpg"
-          ]
+          ],
+          "references": [
+            "references/image-policy.md"
+          ],
+          "strategy": false
         },
         {
           "skill": "baoyu-infographic",
           "mode": "required",
-          "task": "Generate and integrate lead infographic; inspect final raster.",
+          "task": "Generate and integrate lead infographic; inspect final raster. Read only relevant visual evidence from the brief.",
           "id": "visuals.infographic",
           "inputs": [
             "draft.md",
@@ -183,12 +215,16 @@
           "outputs": [
             "imgs/00-infographic-core-summary.*",
             "visual-draft.md"
-          ]
+          ],
+          "references": [
+            "references/image-policy.md"
+          ],
+          "strategy": false
         },
         {
           "skill": "baoyu-article-illustrator",
           "mode": "required",
-          "task": "Native analysis, outline, generation and insertion into visual-draft.md; inspect.",
+          "task": "Native analysis, outline, generation and insertion into visual-draft.md; inspect. Prefer original evidence and avoid duplicating the lead explanation.",
           "id": "visuals.illustrate",
           "inputs": [
             "visual-draft.md",
@@ -197,7 +233,11 @@
           "outputs": [
             "imgs/outline.md",
             "visual-draft.md"
-          ]
+          ],
+          "references": [
+            "references/image-policy.md"
+          ],
+          "strategy": false
         },
         {
           "skill": "baoyu-image-gen",
@@ -208,7 +248,7 @@
         {
           "skill": "baoyu-compress-image",
           "mode": "conditional",
-          "task": "Compress and reopen exact final raster; update references if needed. If not needed, explicitly skip this conditional task; never skip a mandatory owner.",
+          "task": "Use native compression only when needed. Save actual native JSON results in compression-results.json (single result, array, or files array), keeping output in root cover or imgs/; inspect exact final raster. Controller reconciles filenames and original backups; do not edit frozen draft.",
           "when": "Compression is needed",
           "id": "visuals.compress",
           "inputs": [
@@ -217,7 +257,11 @@
           "outputs": [
             "visual-draft.md"
           ],
-          "skippable": true
+          "skippable": true,
+          "references": [
+            "references/image-policy.md"
+          ],
+          "strategy": false
         },
         {
           "command": "step4-images.mjs",
@@ -250,7 +294,11 @@
           ],
           "outputs": [
             "image-map.json"
-          ]
+          ],
+          "references": [
+            "references/publishing.md"
+          ],
+          "strategy": false
         },
         {
           "command": "step5-build.mjs",
@@ -274,7 +322,11 @@
           "outputs": [
             "article-wechat-source_排版_*.html",
             "article-wechat-source_排版_*_预览.html"
-          ]
+          ],
+          "references": [
+            "references/adapter-gzh-design.md"
+          ],
+          "strategy": false
         },
         {
           "command": "step5-build.mjs",
@@ -300,7 +352,8 @@
         {
           "command": "publish-blog.mjs",
           "args": [
-            "$slug"
+            "$slug",
+            "--auto-rebase"
           ],
           "condition": "blog-publish",
           "id": "publish.blog"
@@ -312,7 +365,12 @@
           "inputs": [
             "article.md"
           ],
-          "outputs": []
+          "outputs": [],
+          "references": [
+            "references/publishing.md",
+            "references/troubleshooting.md"
+          ],
+          "strategy": false
         },
         {
           "command": "reconcile-blog-deploy.mjs",
@@ -344,7 +402,11 @@
           "inputs": [
             "article-wechat.html"
           ],
-          "outputs": []
+          "outputs": [],
+          "references": [
+            "references/publishing.md"
+          ],
+          "strategy": false
         },
         {
           "command": "publish-wechat.mjs",

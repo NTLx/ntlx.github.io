@@ -86,7 +86,7 @@ export function extractLedgerRows(briefText) {
     if (!item) continue;
     const raw = item[1];
     const arrow = /←|<-/u.exec(raw);
-    if (!arrow) {
+    if (!arrow || !raw.slice(0,arrow.index).trim() || !raw.slice(arrow.index+arrow[0].length).trim() || /^(?:derived|rhetoric)\s*:?\s*$/iu.test(raw.slice(arrow.index+arrow[0].length).trim())) {
       malformed.push(raw);
       continue;
     }
@@ -99,45 +99,64 @@ export function extractLedgerRows(briefText) {
   return { found: true, rows, malformed };
 }
 
-/** 抽取 draft 中的全部可证伪 claim，带类标签。 */
-export function extractClaims(text) {
-  const scanned = stripDraftNoise(text);
-  const claims = [];
-  for (const { cls, source } of CLAIM_PATTERNS) {
-    for (const match of scanned.matchAll(new RegExp(source, "gu"))) {
-      claims.push({ cls, text: match[0] });
-    }
-  }
-  return claims;
+/** Keep offsets/line numbers while masking non-content and approved rhetoric. */
+function maskNoise(text) {
+  const mask = s => s.replace(/[^\r\n]/g," ");
+  return text.replace(/\x60\x60\x60[\s\S]*?\x60\x60\x60/gu,mask)
+    .replace(/\x60[^\x60\n]*\x60/gu,mask)
+    .replace(/!\[[^\]]*\]\([^)]*\)/gu,mask)
+    .replace(/\[([^\]]*)\]\([^)]*\)/gu,(s,label)=>" "+label+mask(s.slice(label.length+1)));
 }
 
-/**
- * 覆盖判定。两类账本行语义不同，不能共用一套规则：
- *
- * - `source` / `derived` 行通过**子串包含**覆盖——账本写「协调耗时数天」，正文只出现
- *   「数天」是正常的。
- * - `rhetoric` 行不参与覆盖。它的字面意思是「这段文字不承载事实」，因此正确语义是在
- *   抽取前把该短语从正文中**移除**。若让它按子串去匹配，一条 `几周的悬案 ← rhetoric`
- *   会连带吞掉正文别处真实的 `几周`，把缺陷掩盖成通过。
- *
- * 只用精确子串，不做模糊或词重叠——判定必须能在一句话内解释清楚。
- */
-export function uncoveredClaims(draftText, rows) {
-  let scanned = stripDraftNoise(draftText);
-  const factRows = [];
-  for (const row of rows) {
-    if (/^rhetoric\b/iu.test(row.source)) {
-      if (row.claim) scanned = scanned.split(row.claim).join("");
-    } else {
-      factRows.push(row);
+function occurrences(scanned) {
+  const claims=[];
+  for (const {cls,source} of CLAIM_PATTERNS) {
+    for (const m of scanned.matchAll(new RegExp(source,"gu"))) {
+      let left=m.index,right=m.index+m[0].length;
+      while(left>0&&!/[。！？；\r\n]/u.test(scanned[left-1]))left--;
+      while(right<scanned.length&&!/[。！？；\r\n]/u.test(scanned[right]))right++;
+      const sentence=scanned.slice(left,right);
+      claims.push({cls,text:m[0],line:scanned.slice(0,m.index).split("\n").length,
+        column:m.index-scanned.lastIndexOf("\n",m.index-1),
+        sentence:sentence.trim(),context:normalizeClaim(sentence),
+        offset:normalizeClaim(scanned.slice(left,m.index)).length});
     }
   }
-  const claimSides = factRows.map((row) => normalizeClaim(row.claim));
-  const seen = new Map();
-  for (const claim of extractClaims(scanned)) {
-    const needle = normalizeClaim(claim.text);
-    if (claimSides.some((side) => side.includes(needle))) continue;
-    if (!seen.has(needle)) seen.set(needle, claim);
+  return claims.sort((a,b)=>a.line-b.line||a.column-b.column);
+}
+
+export function extractClaims(text) {
+  return occurrences(maskNoise(text));
+}
+
+function coversOccurrence(claim,side) {
+  const needle=normalizeClaim(claim.text);
+  // Require contextual wording at this occurrence, never a global marker allowlist.
+  if(side.length<=needle.length)return false;
+  let at=claim.context.indexOf(side);
+  while(at>=0){
+    if(at<=claim.offset&&at+side.length>=claim.offset+needle.length)return true;
+    at=claim.context.indexOf(side,at+1);
+  }
+  return false;
+}
+
+export function uncoveredClaims(draftText, rows) {
+  let scanned=maskNoise(draftText);
+  const sides=[];
+  for(const row of rows){
+    if(/^rhetoric\b/iu.test(row.source)){
+      if(row.claim)scanned=scanned.split(row.claim).join(row.claim.replace(/[^\r\n]/g," "));
+    }else{
+      sides.push(normalizeClaim(row.claim.replace(/[。！？；]+$/u,"")));
+    }
+  }
+  const seen=new Map();
+  for(const claim of occurrences(scanned)){
+    if(sides.some(side=>coversOccurrence(claim,side)))continue;
+    const {context,offset,...issue}=claim;
+    const key=JSON.stringify([claim.cls,claim.text,context]);
+    if(!seen.has(key))seen.set(key,issue);
   }
   return [...seen.values()];
 }
@@ -156,6 +175,7 @@ export function checkClaimCoverage(draft, brief, {all=false}={}) {
     const summary=Object.entries(byClass).map(([cls,count])=>cls+" "+count).join(", ");
     return fail(uncovered.length+" claim(s) not covered by the ledger ("+summary+")", {
       uncovered:(all?uncovered:uncovered.slice(0,5)).map(c=>c.cls+": "+c.text),
+      issues:all?uncovered:uncovered.slice(0,5),
       uncovered_count:uncovered.length,by_class:byClass,ledger_rows:ledger.rows.length
     });
   }

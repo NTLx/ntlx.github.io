@@ -10,7 +10,7 @@ import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } fr
 import { resolve } from "node:path";
 import { loadState, markStepDone, markStepFailed } from "./state-lib.mjs";
 import { postsRoot } from "./path-resolver.mjs";
-import { readFmValue } from "./frontmatter-lib.mjs";
+import { readFmValue, withActualCover } from "./frontmatter-lib.mjs";
 import { buildWechatSourceMarkdown, finalizeStep5Artifacts, validateBlogArtifact } from "./step5-lib.mjs";
 import { assertMarkdownParity } from "./content-parity-lib.mjs";
 import { assertStep4Freshness, hostingStatusFor, assertMappedArtifactsUnchanged, publicationIdentityMatches, assertFinalizeInputsFresh, readArtifactManifest, sha256File, upstreamIdentityMatches, writeFinalizedArtifactManifest, writePreparedArtifactManifest } from "./artifact-integrity-lib.mjs";
@@ -19,6 +19,8 @@ import { imageMime } from "./image-asset-lib.mjs";
 import { applyImageMapToMarkdown } from "./step5-lib.mjs";
 import { assertNoAuthorPlaceholders, replaceKnownAuthorPlaceholders } from "./author-profile-lib.mjs";
 import { validateGzhDesignFidelity } from "./gzh-fidelity-lib.mjs";
+import { getWechatAuthorProfile } from "./config-lib.mjs";
+import { assertPublishableHtml } from "./wechat-preflight-lib.mjs";
 
 const args = process.argv.slice(2);
 let slug = null;
@@ -205,6 +207,7 @@ function finalize() {
       wechatSourcePath,
       wechatHtmlPath: native.cleanPath,
       markDone: () => {
+        assertPublishableHtml(readFileSync(native.cleanPath,"utf8"),getWechatAuthorProfile());
         copyFileSync(native.cleanPath, wechatHtmlPath);
         copyFileSync(native.previewPath, wechatPreviewPath);
         writeFinalizedArtifactManifest(base);
@@ -292,10 +295,13 @@ assertPrepareNotFrozen();
 const imageMap = loadImageMap();
 const coverage = validateImageMapCoverage(images, imageMap);
 
+// Keep the original frozen draft and visual draft byte-for-byte intact.
+let publicationDraft;
+try { publicationDraft = withActualCover(draft, rootCovers[0]); } catch(error) { fail(2,error.message); }
 // Local Markdown images → CDN URLs → article.md
 let articleMarkdown;
 try {
-  articleMarkdown = applyImageMapToMarkdown(draft, imgsDir, imageMap);
+  articleMarkdown = applyImageMapToMarkdown(publicationDraft, imgsDir, imageMap);
   writeFileSync(articlePath, replaceKnownAuthorPlaceholders(articleMarkdown));
 } catch (error) {
   fail(4, `image-map application failed: ${error.message}`);
@@ -303,7 +309,7 @@ try {
 if (!existsSync(articlePath)) fail(4, "article.md not created");
 
 // Generate article-wechat-source.md from visual-draft.md (local image paths).
-writeFileSync(wechatSourcePath, buildWechatSourceMarkdown(draft, imgs));
+writeFileSync(wechatSourcePath, buildWechatSourceMarkdown(publicationDraft, imgs));
 
 try {
   validateBlogArtifact(readFileSync(articlePath, "utf8"));

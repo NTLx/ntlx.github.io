@@ -36,3 +36,18 @@ export function extractBody(text) {
   const m = text.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/);
   return m ? text.slice(m[0].length) : text;
 }
+
+/** Change only a single declared scalar asset field; never rewrite frozen source or body.
+ * The caller applies this to a derived publication artifact. Reject ambiguous YAML.
+ */
+export function withActualCover(text, name) {
+  if (!["cover.png", "cover.jpg"].includes(name)) throw Error("invalid root cover filename");
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---(?=\r?\n|$)/u.exec(text);
+  if (!fm) throw Error("frontmatter missing");
+  const matches = [...fm[1].matchAll(/^coverImage:[ \t]*([^\r\n]*)$/gmu)];
+  if (matches.length !== 1 || !/^(?:cover\.(?:png|jpg)|"cover\.(?:png|jpg)"|'cover\.(?:png|jpg)')$/u.test(matches[0][1].trim())) {
+    throw Error("coverImage must be a single scalar cover.png or cover.jpg");
+  }
+  const start = fm.index + fm[0].indexOf(fm[1]) + matches[0].index;
+  return text.slice(0,start) + "coverImage: " + name + text.slice(start+matches[0][0].length);
+}

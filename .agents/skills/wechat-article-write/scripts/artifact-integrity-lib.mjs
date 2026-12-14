@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { resolve, basename } from "node:path";
+import { readFmValue } from "./frontmatter-lib.mjs";
 
 const MANIFEST_NAME = ".step5-artifacts.json";
 const IMAGE_EXTENSIONS = /\.(?:png|jpe?g|webp|gif)$/iu;
@@ -14,7 +15,12 @@ const INPUT_FILES = Object.freeze([
   ["article_sha256", "article.md"],
   ["wechat_source_sha256", "article-wechat-source.md"],
 ]);
-const HOSTING_FIELDS = Object.freeze(["visual_draft_sha256", "imgs_sha256"]);
+// Old manifests conservatively retain the old identity. New manifests bind the actual
+// file names/bytes plus the naming namespace, not unrelated prose or alt text.
+function hostingScope(postDir) {
+  const slug = readFmValue(readFileSync(resolve(postDir,"visual-draft.md"),"utf8"),"blogSlug");
+  return JSON.stringify(["wechat-articles",basename(postDir).slice(0,10),slug]);
+}
 
 export function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -79,7 +85,9 @@ export function assertStep4Freshness(postDir, state) {
 export function upstreamIdentityMatches(postDir, manifest) {
   if (!manifest || ![3, 4].includes(manifest.version)) return false;
   const current = upstreamIdentity(postDir);
-  return HOSTING_FIELDS.every((field) => manifest[field] === current[field]);
+  return manifest.imgs_sha256 === current.imgs_sha256 && (manifest.hosting_scope !== undefined
+    ? manifest.hosting_scope === hostingScope(postDir)
+    : manifest.visual_draft_sha256 === current.visual_draft_sha256);
 }
 
 /** Shared read-only hosting status: preserve the existing Step 5 preflight semantics. */
@@ -94,7 +102,8 @@ export function hostingStatusFor(postDir) {
 export function publicationIdentityMatches(postDir, manifest) {
   if (manifest?.version !== 4 || !upstreamIdentityMatches(postDir, manifest)) return false;
   const cover = coverIdentity(postDir);
-  return manifest.draft_sha256 === sha256File(resolve(postDir, "draft.md"))
+  return manifest.visual_draft_sha256 === sha256File(resolve(postDir,"visual-draft.md"))
+    && manifest.draft_sha256 === sha256File(resolve(postDir, "draft.md"))
     && manifest.cover_file === cover.cover_file && manifest.cover_sha256 === cover.cover_sha256;
 }
 
@@ -145,6 +154,7 @@ function compareManifest(postDir, manifest, { finalized = false } = {}) {
   if (manifest?.version !== 4) return ["Step 5 manifest version must be 4; rerun Step 5 prepare"];
   const errors = [];
   const current = currentHashes(postDir, finalized);
+  if (manifest.hosting_scope !== undefined && manifest.hosting_scope !== hostingScope(postDir)) errors.push("hosting namespace does not match manifest");
   if (finalized && manifest.phase !== "finalized") errors.push("manifest.phase must be finalized");
   if (!finalized && !["prepared", "finalized"].includes(manifest.phase)) errors.push("manifest.phase must be prepared or finalized");
   for (const field of ["cover_file", "cover_sha256"]) {
@@ -170,6 +180,7 @@ export function writePreparedArtifactManifest(postDir) {
   const manifest = {
     version: 4,
     phase: "prepared",
+    hosting_scope: hostingScope(postDir),
     ...currentHashes(postDir),
     imgs_sha256: imgsSha256(postDir),
     image_map_sha256: imageMapSha256(postDir),

@@ -1,17 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const SCRIPT = resolve(import.meta.dir, "../scripts/reconcile-blog-deploy.mjs");
 const roots = [];
+const FULL_SHA="abc1230000000000000000000000000000000000";
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function fixture({ status = "completed", conclusion = "success", headSha = "abc123", sourceUrl = null } = {}) {
+function fixture({ status = "completed", conclusion = "success", headSha = FULL_SHA, sourceUrl = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "reconcile-blog-deploy-"));
   roots.push(root);
   const postsRoot = join(root, "posts");
@@ -44,6 +45,9 @@ function fixture({ status = "completed", conclusion = "success", headSha = "abc1
   };
   writeFileSync(join(postDir, ".pipeline-state.json"), JSON.stringify(state, null, 2) + "\n");
 
+  const git=join(binDir,"git");
+  writeFileSync(git,`#!/usr/bin/env node\nconst args=process.argv.slice(2);if(args[0]==="rev-parse" && args[1]==="--verify" && ["abc123^{commit}","${FULL_SHA}^{commit}"].includes(args[2]))console.log("${FULL_SHA}");else process.exit(1);\n`);
+  chmodSync(git,0o755);
   const gh = join(binDir, "gh");
   writeFileSync(gh, `#!/usr/bin/env node\nconsole.log(JSON.stringify([{databaseId:123,status:${JSON.stringify(status)},conclusion:${JSON.stringify(conclusion)},headSha:${JSON.stringify(headSha)},url:"https://github.com/example/repo/actions/runs/123"}]))\n`);
   chmodSync(gh, 0o755);
@@ -75,7 +79,7 @@ test("marks blog done only after successful workflow and reachable canonical URL
   const state = JSON.parse(readFileSync(fx.statePath, "utf8"));
   expect(state.publish.blog).toBe("done");
   expect(state.publish_result.blog.site_deployed).toBe(true);
-  expect(state.publish_result.blog.deployed_commit).toBe("abc123");
+  expect(state.publish_result.blog.deployed_commit).toBe(FULL_SHA);
   expect(state.publish_result.blog.workflow_run_id).toBe(123);
   expect(state.publish_result.blog.site_http_status).toBe(200);
 });
@@ -121,4 +125,12 @@ test("interrupted publication can reconcile explicit commit from Step 5; failed 
       expect(recovered.publish_result.blog.remote_pushed).toBe(true);
     }
   }
+});
+
+test("verified deployment is idempotent and archives interrupted recovery notes",()=>{
+ const fx=fixture();expect(run(fx).status).toBe(0);
+ const before=readFileSync(fx.statePath,"utf8");const resume=resolve(fx.statePath,"../RESUME.md");writeFileSync(resume,"old recovery");
+ expect(run(fx).status).toBe(0);expect(existsSync(resume)).toBe(false);
+ expect(readFileSync(resume+".resolved-"+FULL_SHA.slice(0,12),"utf8")).toBe("old recovery");
+ expect(readFileSync(fx.statePath,"utf8")).toBe(before);
 });

@@ -4,7 +4,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { markStepDone, markStepFailed, loadState } from "./state-lib.mjs";
 import { postsRoot, assertProjectCwd } from "./path-resolver.mjs";
-import { readFmValue } from "./frontmatter-lib.mjs";
 import { assertCoverPixelAspect } from "./image-asset-lib.mjs";
 import { sha256File, step4Identity } from "./artifact-integrity-lib.mjs";
 import { initializeVisualDraft, validateVisualDraft, validateIllustratorCompletion, assertUsableRaster } from "./visual-draft-lib.mjs";
@@ -40,7 +39,8 @@ try {
     const visual = readFileSync(resolve(base, "visual-draft.md"), "utf8");
     const covers = ["cover.png", "cover.jpg"].filter(name => existsSync(resolve(base, name)));
     if (covers.length !== 1) throw new Error("expected exactly one root cover");
-    if (readFmValue(draft, "coverImage") !== covers[0]) throw new Error(`frontmatter.coverImage must be ${covers[0]}`);
+    // coverImage in the frozen source is a requested filename, not the final asset identity.
+    // The unique inspected root cover is authoritative; Step 5 derives publication metadata.
     await assertUsableRaster(resolve(base, covers[0]));
     assertCoverPixelAspect(resolve(base, covers[0]));
     const images = await validateVisualDraft(draft, visual, base);

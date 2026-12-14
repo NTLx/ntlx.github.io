@@ -21,15 +21,16 @@
  *   7 管线实现（.agents/skills/wechat-article-write）存在 tracked modification
  */
 
-import { existsSync, readFileSync, writeFileSync, copyFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, copyFileSync, mkdirSync, lstatSync } from "node:fs";
 import { resolve, dirname, relative, basename } from "node:path";
 import { spawnSync } from "node:child_process";
-import { assertStepPrerequisite, markBlogPushed, markBlogBlocked, markStepFailed } from "./state-lib.mjs";
+import { assertStepPrerequisite, markBlogPushed, markBlogBlocked, markStepFailed, readState, saveState, markBlogCommitted } from "./state-lib.mjs";
 import { postsRoot, repoRoot } from "./path-resolver.mjs";
 import { VALID_CATEGORIES, ASCII_SLUG_RE } from "./validation-lib.mjs";
 import { parseFrontmatter, extractBody } from "./frontmatter-lib.mjs";
 import { parsePrimarySourceUrlsFrontmatter } from "./source-provenance-lib.mjs";
 import { assertFinalizedArtifactFreshness } from "./artifact-integrity-lib.mjs";
+import { digest,git,gitText,gitAncestor,fetchMain,requireClean,lockRepo,migrateBackups,assertNoDuplicateSource,verifyRepo } from "./blog-git-lib.mjs";
 
 
 function run(cmd, args, opts = {}) {
@@ -92,7 +93,7 @@ function printHelp() {
   --target-path <path>      目标路径，相对于 src/content/docs/（不含 .md）。优先级：CLI > frontmatter.targetPath > articles/{blogSlug}
   --overwrite               强制覆盖已存在的文章文件（覆盖前自动备份）
   --allow-non-main          跳过 main 分支检查
-  --auto-rebase             push 失败时自动尝试 git pull --rebase 再 push（最多 1 次）
+  --auto-rebase             仅远端快进且本次单 commit、无重叠时 rebase；重新校验再 push
   --no-push                 不执行 git commit/push，状态标记为 blocked
   --no-verify               跳过仓库级 npm run verify（仅限恢复/诊断）
   --no-build                --no-verify 的兼容旧名
@@ -269,6 +270,9 @@ const slug = resolveBlogSlug(dateSlug, opts.blogSlug, fm.blogSlug);
 const customTargetPath = opts.targetPath || fm.targetPath || null;
 const relativePath = customTargetPath || `articles/${slug}`;
 const targetPath = resolve(repoRoot(), "src/content/docs", `${relativePath}.md`);
+if(!/^[a-z0-9-]+(?:\/[a-z0-9-]+)*$/u.test(relativePath)){process.stderr.write("publish-blog: unsafe target path\n");process.exit(2);}
+const targetRel=relative(repoRoot(),targetPath);
+const sourceUrls=parsePrimarySourceUrlsFrontmatter(fm.primarySourceUrls);
 
 // sourceUrl 一致性检查：仅在默认路径（articles/{blogSlug}）下执行。
 // 自定义 targetPath 时（如教程策略），sourceUrl 指向博文实际地址，不与 blogSlug 绑定。
@@ -278,6 +282,7 @@ if (!customTargetPath) {
 
 const blogFm = buildBlogFm(fm);
 const blogContent = blogFm + body;
+const contentHash=digest(blogContent), post=resolve(postsRoot(),dateSlug);
 
 if (opts.dryRun) {
   process.stdout.write(`[dry-run] would write ${targetPath} (${blogContent.length} bytes)\n`);
@@ -288,7 +293,44 @@ if (opts.dryRun) {
 assertMainBranchIfNeeded(opts);
 assertPipelineImplementationClean(opts);
 
-if (existsSync(targetPath) && !opts.overwrite) {
+const current=readState(dateSlug);
+let baseCommit=null;
+function preflightError(error){process.stderr.write("publish-blog: preflight: "+error.message+"\n");process.exit(7);}
+function assertSafeTarget(){
+  let path=targetPath;
+  while(path!==repoRoot()){
+    if(existsSync(path)&&lstatSync(path).isSymbolicLink())throw Error("symlink in publication path: "+path);
+    path=dirname(path);
+  }
+}
+let resumedPrepare=false;
+try{
+  assertSafeTarget();
+  if(!opts.noPush){
+    lockRepo(repoRoot());
+    assertTargetNotIgnored(targetPath);
+    if(current.commit||current.last_complete_step>=6)throw Error("existing publication checkpoint; recover its commit instead of creating another");
+    resumedPrepare=existsSync(targetPath)&&current.blog_target===targetRel&&current.blog_content_sha256===contentHash&&digest(readFileSync(targetPath))===contentHash;
+    if(existsSync(targetPath)&&!resumedPrepare&&!opts.overwrite)throw Error("target already exists; resolve existing publication instead of overwriting");
+    if(resumedPrepare&&git(repoRoot(),["ls-files","--error-unmatch","--",targetRel]).ok&&!opts.overwrite)throw Error("target already tracked; verify the existing commit instead of recreating");
+    for(const moved of migrateBackups(repoRoot()))process.stdout.write("moved private backup: "+moved+"\n");
+    requireClean(repoRoot(),resumedPrepare?targetRel:null);
+    const head=gitText(repoRoot(),["rev-parse","HEAD"]), remote=fetchMain(repoRoot());
+    if(head!==remote){
+      if(!gitAncestor(repoRoot(),head,remote))throw Error("local HEAD has unpublished/divergent commits; do not mix them with this article");
+      const changed=gitText(repoRoot(),["diff","--name-only",head,remote]).split("\n");
+      if(changed.some(f=>f.startsWith(".agents/skills/wechat-article-write/")))throw Error("pipeline changed upstream; update and resume on the new version");
+      gitText(repoRoot(),["merge","--ff-only",remote]);
+      requireClean(repoRoot(),resumedPrepare?targetRel:null);
+    }
+    baseCommit=gitText(repoRoot(),["rev-parse","HEAD"]);
+    if(existsSync(targetPath)&&!opts.overwrite&&(!resumedPrepare||git(repoRoot(),["ls-files","--error-unmatch","--",targetRel]).ok))throw Error("target appeared upstream; reconcile existing publication");
+    assertNoDuplicateSource(repoRoot(),targetPath,sourceUrls);
+    saveState(dateSlug,{...readState(dateSlug),blog_target:targetRel,blog_content_sha256:contentHash,blog_base_commit:baseCommit});
+  }
+}catch(error){preflightError(error);}
+
+if (existsSync(targetPath) && !opts.overwrite && !resumedPrepare) {
   process.stderr.write(`publish-blog: ${targetPath} 已存在（使用 --overwrite 强制覆盖）\n`);
   process.exit(5);
 }
@@ -297,7 +339,7 @@ if (existsSync(targetPath) && !opts.overwrite) {
 // 备份放在 posts/.backups/（gitignore 的管线中间产物区），
 // 避免落在 src/content/docs/ 里被 Starlight 当作页面渲染。
 let backupPath = null;
-if (existsSync(targetPath) && opts.overwrite) {
+if (existsSync(targetPath) && opts.overwrite && !resumedPrepare) {
   const ts = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "").replace("T", "T");
   const backupsRoot = resolve(repoRoot(), "posts/.backups");
   mkdirSync(backupsRoot, { recursive: true });
@@ -315,7 +357,9 @@ process.stdout.write(`written: ${targetPath}\n`);
 
 // 发布前仓库级验证：复用 package.json 的唯一 verify 契约，避免本地 Gate 与 Pages CI 漂移。
 if (!opts.noVerify) {
-  run("npm", ["run", "verify"], { cwd: repoRoot(), failExit: 3 });
+  const verification=verifyRepo(repoRoot(),post);
+  if(!verification.ok){process.stderr.write("publish-blog: VERIFY_FAILED "+JSON.stringify({log:verification.log,summary:verification.summary,error:verification.error})+"\n");process.exit(3);}
+  process.stdout.write("verify: passed (log: "+verification.log+")\n");
 }
 
 // git: commit 与 push 必须分离 —— push 失败时 commit 仍然有效，状态写 blocked 而非 failed
@@ -323,40 +367,61 @@ let pushed = false;
 let pushBlocked = false;
 let pushError = null;
 
+let sha=null;
+let verificationPassed = opts.noVerify ? null : true;
 if (!opts.noPush) {
-  // Step 5: git add + commit（失败 => exit 4，因为 commit 失败说明本地仓库异常，必须中止）
-  const gitTargetPath = assertTargetNotIgnored(targetPath);
-  run("git", ["add", gitTargetPath], { cwd: repoRoot() });
-  const tmpl = opts.commitTemplate ?? `post: ${fm.title} (${slug})`;
-  run("git", ["commit", "-m", tmpl], { cwd: repoRoot() });
-
-  // Step 6: git push（软执行，失败 => 写 RESUME.md，进程仍正常退出）
-  let pushStatus = trySpawn("git", ["push", "origin", "HEAD:main"], { cwd: repoRoot() });
-
-  // --auto-rebase: push reject 时自动 pull --rebase 再 push（最多 1 次）
-  if (pushStatus !== 0 && opts.autoRebase) {
-    process.stdout.write("publish-blog: push rejected, attempting auto-rebase...\n");
-    const rebaseStatus = trySpawn("git", ["pull", "--rebase", "origin", "main"], { cwd: repoRoot() });
-    if (rebaseStatus === 0) {
-      pushStatus = trySpawn("git", ["push", "origin", "HEAD:main"], { cwd: repoRoot() });
-      if (pushStatus === 0) {
-        process.stdout.write("publish-blog: auto-rebase succeeded, push completed\n");
-      }
-    } else {
-      process.stderr.write(`publish-blog: auto-rebase failed (pull --rebase exited ${rebaseStatus}), falling back to blocked state\n`);
+  try{
+    if(gitText(repoRoot(),["rev-parse","HEAD"])!==baseCommit)throw Error("HEAD changed after verification");
+    if(digest(readFileSync(targetPath))!==contentHash)throw Error("target changed after verification");
+    requireClean(repoRoot(),targetRel);
+    const gitTargetPath=assertTargetNotIgnored(targetPath);
+    run("git",["add","--",gitTargetPath],{cwd:repoRoot()});
+    if(gitText(repoRoot(),["diff","--cached","--name-only","-z"])!==gitTargetPath+"\0")throw Error("index contains unrelated changes");
+    const tmpl=opts.commitTemplate??`post: ${fm.title} (${slug})`;
+    run("git",["commit","--only","-m",tmpl,"--",gitTargetPath],{cwd:repoRoot()});
+    sha=gitText(repoRoot(),["rev-parse","HEAD"]);
+    // Record local commit immediately, before network I/O.
+    const record=()=>markBlogCommitted(dateSlug,{commit:sha,blog_slug:slug,pushed:false,blog_target:targetRel,blog_content_sha256:contentHash,blog_base_commit:baseCommit,
+      publish_result:{blog:{verify_passed:verificationPassed,build_passed:verificationPassed,commit_created:true,remote_pushed:false,site_deployed:null}}});
+    record();
+    function assertOwnedCommit(){
+      if(gitText(repoRoot(),["rev-parse","HEAD"])!==sha||
+         gitText(repoRoot(),["rev-parse",sha+"^"])!==baseCommit||
+         gitText(repoRoot(),["diff","--name-only",baseCommit,sha])!==targetRel||
+         digest(git(repoRoot(),["show",sha+":"+targetRel]).stdout)!==contentHash)throw Error("commit is not the verified single-article change");
+      requireClean(repoRoot());
     }
+    assertOwnedCommit();
+    const push=()=>git(repoRoot(),["push","origin",sha+":refs/heads/main"],{timeout:60000});
+    let result=push();pushed=result.ok;
+    if(!pushed){
+      let remote=fetchMain(repoRoot());
+      if(gitAncestor(repoRoot(),sha,remote))pushed=true; // lost ACK, not a new push
+      else if(remote===baseCommit){
+        result=push();pushed=result.ok; // one retry, exact commit, no rebase
+      }else if(opts.autoRebase&&gitAncestor(repoRoot(),baseCommit,remote)){
+        assertOwnedCommit();
+        const changed=gitText(repoRoot(),["diff","--name-only",baseCommit,remote]).split("\n");
+        if(changed.includes(targetRel)||changed.some(x=>x.startsWith(".agents/skills/wechat-article-write/")))throw Error("remote changes overlap article or pipeline; manual recovery required");
+        const rebase=git(repoRoot(),["rebase",remote],{timeout:60000});
+        if(!rebase.ok){git(repoRoot(),["rebase","--abort"]);throw Error("safe one-commit rebase failed; original commit preserved");}
+        sha=gitText(repoRoot(),["rev-parse","HEAD"]);baseCommit=remote;
+        verificationPassed=null;record();assertOwnedCommit();
+        assertNoDuplicateSource(repoRoot(),targetPath,sourceUrls);
+        if(!opts.noVerify){const check=verifyRepo(repoRoot(),post);if(!check.ok)throw Error("VERIFY_AFTER_REBASE_FAILED "+JSON.stringify({log:check.log,summary:check.summary}));verificationPassed=true;record();}
+        assertOwnedCommit();
+        result=push();pushed=result.ok;
+      }
+      if(!pushed){remote=fetchMain(repoRoot());pushed=gitAncestor(repoRoot(),sha,remote);}
+      if(!pushed)pushError=(result.error??result.stderr.trim()).slice(-1200)||"git push not confirmed";
+    }
+  }catch(error){
+    if(!sha){process.stderr.write("publish-blog: commit not confirmed: "+error.message+"\n");process.exit(4);}
+    pushError=error.message;
   }
-
-  if (pushStatus === 0) {
-    pushed = true;
-  } else {
-    pushBlocked = true;
-    pushError = `git push exited with ${pushStatus}`;
-    process.stderr.write(`publish-blog: ${pushError} — commit 已完成，写入 RESUME.md 并标记 blocked\n`);
-  }
+  pushBlocked=!pushed;
+  if(pushBlocked)process.stderr.write("publish-blog: "+pushError+" — local commit preserved\n");
 }
-
-const sha = opts.noPush ? null : captureStdout("git", ["rev-parse", "HEAD"], { cwd: repoRoot() });
 
 // 写 RESUME.md（push 失败时必须；push 成功时不写）
 let resumeFile = null;
@@ -369,18 +434,18 @@ if (pushBlocked) {
 
 ## 当前状态
 
-- **Step 6.1 (博客发布)**：commit 已创建（${sha}），但 **push 未完成**，状态 = \`blocked\`
+- **Step 6.1 (博客发布)**：commit 已创建（${sha}），但 **push 尚未确认**，状态 = \`blocked\`
 - **Step 6.2 (微信发布)**：未执行；默认可跳过 sourceUrl 探活并预填微信"阅读原文"链接
 
 ## 恢复原则
 
-保留已创建的 commit。检查本地 commit、目标文件及 origin/main；只有确认远端尚未包含该 commit 时，才推送既有 commit。不要重新运行 publish-blog.mjs、重新创建文章 commit、强制推送或用 repo sync 替代核验。遇到分支冲突时先人工检查并处理，不自动覆盖。
+保留已创建的 commit。检查本地 commit、目标文件及 origin/main；只有确认远端尚未包含该 commit、仓库完整 verify 通过、且该 commit 仍是本次单文章变更时，才推送既有 commit。rebase 后校验失败或同源冲突不能以重试 push 绕过。不要重新运行初始发布、重新创建文章 commit、强制推送或用 repo sync 替代核验。遇到分支冲突时先人工检查并处理，不自动覆盖。
 
 远端确认后，执行 reconcile-blog-deploy.mjs，传入已验证的实际远端 commit（--commit），再用 advance.mjs 恢复原先获授权的发布渠道。只有 Pages workflow 和 URL 核验成功才算博客完成。微信仍须由 native Skill 创建草稿并向控制器确认实际结果，不得直接标记完成。
 
 ## 排查 push 失败常见原因
 
-- SSH 端口被阻断 → 切换到 HTTPS：\`git remote set-url origin https://github.com/<owner>/<repo>.git\`
+- SSH 端口被阻断 → 核对本机网络与代理配置；不要擅自改变远端身份
 - 网络代理未生效 → 确认 \`git config --get http.proxy\`
 - GitHub 临时不可用 → 稍后重试
 `;
@@ -390,7 +455,6 @@ if (pushBlocked) {
 }
 
 // 写 state：push 成功仍为 pending，只有 deployment reconciliation 才能变 done；失败/本地-only 为 blocked
-const verificationPassed = opts.noVerify ? null : true;
 if (opts.noPush) {
   markBlogBlocked(dateSlug, {
     commit: null,
@@ -417,6 +481,8 @@ if (opts.noPush) {
     commit: sha,
     blog_slug: slug,
     pushed,
+    push_error: null,
+    resume_file: null,
     publish_result: { blog: { verify_passed: verificationPassed, build_passed: verificationPassed, commit_created: true, remote_pushed: pushed, site_deployed: null } },
   };
   markBlogPushed(dateSlug, stateExtra);

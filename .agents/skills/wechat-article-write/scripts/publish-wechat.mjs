@@ -13,7 +13,7 @@ import { postsRoot } from "./path-resolver.mjs";
 import { getWechatAuthorProfile } from "./config-lib.mjs";
 import { readFmValue } from "./frontmatter-lib.mjs";
 import { assertFinalizedArtifactFreshness } from "./artifact-integrity-lib.mjs";
-import { assertCanonicalSignature, assertNoAuthorPlaceholders } from "./author-profile-lib.mjs";
+import { assertPublishableHtml } from "./wechat-preflight-lib.mjs";
 
 function failArgs(message) {
   process.stderr.write(`publish-wechat: ${message}\n`);
@@ -78,26 +78,6 @@ function failPublish(slug, message, code = 5) {
   process.exit(code);
 }
 
-function assertHtmlIntegrity(html, authorProfile) {
-  const authorErrors = assertNoAuthorPlaceholders(html);
-  if (authorErrors.length > 0) throw new Error(authorErrors.join("; "));
-  const signatureErrors = assertCanonicalSignature(html, authorProfile);
-  if (signatureErrors.length > 0) throw new Error(signatureErrors.join("; "));
-
-  for (const match of html.matchAll(/<[^>]*>/gu)) {
-    if (/[“”‘’]/u.test(match[0])) {
-      throw new Error("HTML attributes contain Unicode curly quotes; regenerate HTML with ASCII attribute quotes");
-    }
-  }
-
-  const imageTags = [...html.matchAll(/<img\b[^>]*>/giu)];
-  const images = [...html.matchAll(/<img\b[^>]*\bsrc=["']([^"']+)["']/giu)];
-  if (images.length !== imageTags.length) throw new Error("every <img> tag must have a parseable ASCII src attribute");
-  for (const [, src] of images) {
-    if (!src.trim() || !/^[\x00-\x7F]+$/u.test(src)) throw new Error("every <img> src must be a non-empty ASCII URL or path");
-  }
-}
-
 function loadContext(slug) {
   const base = resolve(postsRoot(), slug);
   const articlePath = resolve(base, "article.md");
@@ -125,7 +105,7 @@ function loadContext(slug) {
   if (!title || !sourceUrl) throw new Error("frontmatter.title 或 sourceUrl 缺失");
   if (!summary) throw new Error("frontmatter.summary 缺失（微信草稿需要摘要）");
   const wechatSourceUrl = buildWechatSourceUrl(sourceUrl);
-  assertHtmlIntegrity(html, authorProfile);
+  assertPublishableHtml(html, authorProfile);
 
   const state=readState(slug);
   const blog=getPublishState(slug).blog;
