@@ -153,6 +153,12 @@ describe("publish-wechat", () => {
     expect(result.stderr).toContain("multiple root cover images");
   });
 
+  test("accepts curly quotes and > in quoted alt text", () => {
+    const fx=makeFixture();cleanup.push(fx.root);
+    const slug="2026-09-03-wechat-valid-alt";
+    writePost(fx.postsRoot,slug,{html:'<p>我是 NTLx，热衷于分享 AI 观察与干货。</p><img src="imgs/a.png" alt="解释“奖励黑客” > 机制">' });
+    expect(runPublish([slug,"--prepare-only"],fx).status).toBe(0);
+  });
   test("rejects curly quote attributes and img tags without ASCII src", () => {
     for (const html of [
       '<p>我是 NTLx，热衷于分享 AI 观察与干货。</p><img src=“https://cdn.example.test/a.png”>',

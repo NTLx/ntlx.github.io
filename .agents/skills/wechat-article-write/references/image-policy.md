@@ -42,7 +42,7 @@ Compression is downstream processing and does not weaken this generation seriali
 
 1. Cover — `baoyu-cover-image`: pass final draft, quick mode and canonical tone. Honor its project
    configuration (aspect 2.35:1, text none, language and visual defaults); Skill chooses type and rendering.
-   Normalize selected output to exactly one root `cover.png` / `cover.jpg`. Inspect and finish
+   Normalize selected output to exactly one root `cover.png` / `cover.jpg`. Do not change frozen draft.coverImage; actual root cover is authoritative in Step 5. Inspect and finish
    owner-local retry before moving to the next raster owner.
 2. Lead — `baoyu-infographic`: lead infographic only, using `draft.md` and relevant semantic
    context from `understanding-brief.md`; pass `--no-confirm` and canonical tone. Native Skill owns

@@ -307,13 +307,13 @@ describe("step5-build", () => {
     expect(existsSync(join(fixture.postDir, "article.md"))).toBe(false);
   });
 
-  test("visual edits reopen hosting and invalidate prepared artifacts", () => {
+  test("alt edits reuse hosting but invalidate prepared artifacts", () => {
     const fixture = makeFixture({ "00-infographic-core-summary.png": "https://cdn.example.test/summary.png" });
     cleanup.push(fixture.root);
     expect(run(fixture, "--prepare-only").status).toBe(0);
     const path = join(fixture.postDir, "visual-draft.md");
     writeFileSync(path, readFileSync(path, "utf8").replace("![]", "![新的说明]"));
-    expect(run(fixture, "--hosting-status").stdout.trim()).toBe("NEEDED");
+    expect(run(fixture, "--hosting-status").stdout.trim()).toBe("FROZEN");
     writeNativeGzh(fixture, "<section></section>");
     const result = run(fixture, "--finalize-only");
     expect(result.status).toBe(4);

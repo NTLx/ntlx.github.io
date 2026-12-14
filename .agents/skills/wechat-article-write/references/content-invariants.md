@@ -4,7 +4,7 @@
 
 `draft.md` 与博客发布前的 `article.md` 保留 `title`、`date`、`summary`、`category`、
 `blogSlug`、`coverImage`、`sourceUrl`；存在外部原始来源时保留 inline array 字段
-`primarySourceUrls`。`summary` 是微信 digest 唯一来源，控制在 120 字内；
+`primarySourceUrls`。`coverImage` 默认 `cover.png`，是冻结稿的初始资产名；Step 5 以实际唯一根封面派生发布元数据，不修改冻结稿。`summary` 是微信 digest 唯一来源，控制在 120 字内；
 `blogSlug` 为 ASCII kebab-case；默认 `sourceUrl` 是
 `https://ntlx.github.io/articles/{blogSlug}`。教程可有 `targetPath`，但 sourceUrl 仍须是合法公网 URL。
 
