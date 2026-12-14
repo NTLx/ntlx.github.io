@@ -324,7 +324,7 @@ try{
       requireClean(repoRoot(),resumedPrepare?targetRel:null);
     }
     baseCommit=gitText(repoRoot(),["rev-parse","HEAD"]);
-    if(existsSync(targetPath)&&!resumedPrepare&&!opts.overwrite)throw Error("target appeared upstream");
+    if(existsSync(targetPath)&&!opts.overwrite&&(!resumedPrepare||git(repoRoot(),["ls-files","--error-unmatch","--",targetRel]).ok))throw Error("target appeared upstream; reconcile existing publication");
     assertNoDuplicateSource(repoRoot(),targetPath,sourceUrls);
     saveState(dateSlug,{...readState(dateSlug),blog_target:targetRel,blog_content_sha256:contentHash,blog_base_commit:baseCommit});
   }
@@ -439,7 +439,7 @@ if (pushBlocked) {
 
 ## 恢复原则
 
-保留已创建的 commit。检查本地 commit、目标文件及 origin/main；只有确认远端尚未包含该 commit 时，才推送既有 commit。不要重新运行初始发布、重新创建文章 commit、强制推送或用 repo sync 替代核验。遇到分支冲突时先人工检查并处理，不自动覆盖。
+保留已创建的 commit。检查本地 commit、目标文件及 origin/main；只有确认远端尚未包含该 commit、仓库完整 verify 通过、且该 commit 仍是本次单文章变更时，才推送既有 commit。rebase 后校验失败或同源冲突不能以重试 push 绕过。不要重新运行初始发布、重新创建文章 commit、强制推送或用 repo sync 替代核验。遇到分支冲突时先人工检查并处理，不自动覆盖。
 
 远端确认后，执行 reconcile-blog-deploy.mjs，传入已验证的实际远端 commit（--commit），再用 advance.mjs 恢复原先获授权的发布渠道。只有 Pages workflow 和 URL 核验成功才算博客完成。微信仍须由 native Skill 创建草稿并向控制器确认实际结果，不得直接标记完成。
 

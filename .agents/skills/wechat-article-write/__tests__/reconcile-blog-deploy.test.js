@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -125,4 +125,12 @@ test("interrupted publication can reconcile explicit commit from Step 5; failed 
       expect(recovered.publish_result.blog.remote_pushed).toBe(true);
     }
   }
+});
+
+test("verified deployment is idempotent and archives interrupted recovery notes",()=>{
+ const fx=fixture();expect(run(fx).status).toBe(0);
+ const before=readFileSync(fx.statePath,"utf8");const resume=resolve(fx.statePath,"../RESUME.md");writeFileSync(resume,"old recovery");
+ expect(run(fx).status).toBe(0);expect(existsSync(resume)).toBe(false);
+ expect(readFileSync(resume+".resolved-"+FULL_SHA.slice(0,12),"utf8")).toBe("old recovery");
+ expect(readFileSync(fx.statePath,"utf8")).toBe(before);
 });

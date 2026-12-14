@@ -162,8 +162,19 @@ if (!opts.commit && state.publish_result?.blog?.remote_pushed !== true && state.
   process.exit(1);
 }
 
-if (state.publish.blog === "done" && state.publish_result?.blog?.site_deployed === true
-    && state.publish_result?.blog?.deployed_commit === commit) {
+function archiveResume(){
+  const resume=resolve(postsRoot(),opts.slug,"RESUME.md");
+  if(!existsSync(resume))return;
+  const archived=resume+".resolved-"+commit.slice(0,12);
+  if(!existsSync(archived))renameSync(resume,archived);
+}
+
+if (state.publish.blog === "done" && state.publish_result?.blog?.site_deployed === true) {
+  if(state.publish_result.blog.deployed_commit!==commit){
+    process.stderr.write("reconcile-blog-deploy: existing verified deployment has a different commit; preserve it\n");
+    process.exit(1);
+  }
+  archiveResume();
   process.stdout.write(JSON.stringify({ slug: opts.slug, commit, site_deployed: true, already_reconciled: true, source_url: sourceUrl }) + "\n");
   process.exit(0);
 }
@@ -272,11 +283,7 @@ while (true) {
       publish_result: { blog: result },
     },
   });
-  const resume=resolve(postsRoot(),opts.slug,"RESUME.md");
-  if(existsSync(resume)){
-    const archived=resume+".resolved-"+commit.slice(0,12);
-    if(!existsSync(archived))renameSync(resume,archived);
-  }
+  archiveResume();
   process.stdout.write(JSON.stringify({
     slug: opts.slug,
     commit,

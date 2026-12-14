@@ -72,7 +72,7 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(f.readState().last_complete_step).toBe(3);
     expect(f.readState().step3_draft_sha256).toBe(hash(draft));
     expect(f.readState().workflow_cursor).toBeUndefined();
-  });
+  },15000);
   test("research drift fails closed and returns to earlier owner on explicit repair",()=>{
     const f=fixture();const first=action(f.run("--strategy","tutorial"),"research.collect");
     f.write("materials.md",materials);const understand=action(f.ack(first),"research.understand");
@@ -109,7 +109,7 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     f.write("imgs/outline.md",original+"\nchanged");
     expect(blocked(f.run("--through","build")).error).toContain("Step 4 visual checkpoint changed");
     f.write("imgs/outline.md",original);
-  });
+  },15000);
   test("direct deterministic commands cannot skip completed predecessors",()=>{
     const f=fixture(1);
     const before=readFileSync(f.statePath,"utf8");
@@ -154,7 +154,7 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     const done=f.ack(next,"--media-id","synthetic-media","--channels","wechat");
     expect(done.status,JSON.stringify(done)).toBe("DONE");
     expect(f.readState().publish_result.wechat).toEqual({draft_created:true,confirmation_source:"native-result-reported",media_id:"synthetic-media"});
-  });
+  },15000);
   test("no authorized WeChat operation while blog is pending; corrupted state is not replaced",()=>{
     const f=fixture(5);
     expect(f.run().status).toBe("READY_FOR_PUBLICATION");

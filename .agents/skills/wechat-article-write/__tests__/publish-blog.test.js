@@ -6,7 +6,7 @@
  */
 
 import { describe, test, expect, afterEach } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -345,3 +345,30 @@ test("verify failure keeps exact prepared file and resumes without overwriting d
   expect(readFileSync(target,"utf8")).toBe(prepared);
  }finally{rmSync(fx.root,{recursive:true,force:true});}
 },{timeout:15000});
+
+// Actual Git race: the pre-push hook advances the bare remote after local verify and commit.
+test("remote advances during first push: rebase only owned article and rerun full verify",()=>{
+ const fx=makeFixture();
+ try{
+  const slug="2026-05-17-push-race";writeArticle(fx.postsRoot,slug);
+  initPipelineGitRepo(fx.repoRoot);seedTrackedPipelineFile(fx.repoRoot,"export const version=1;\n");
+  const g=(cwd,args)=>{const r=spawnSync("git",args,{cwd,encoding:"utf8"});expect(r.status,r.stderr).toBe(0);return r.stdout.trim();};
+  writeFileSync(join(fx.repoRoot,"package.json"),JSON.stringify({scripts:{verify:"node verify-fixture.cjs"}}));
+  writeFileSync(join(fx.repoRoot,"verify-fixture.cjs"),'require("node:fs").appendFileSync(require("node:path").join(process.env.PIPELINE_POSTS_ROOT,"verify-count"),"verify\\n");\n');
+  g(fx.repoRoot,["add","package.json","verify-fixture.cjs"]);g(fx.repoRoot,["commit","-m","verify fixture"]);
+  const remote=addLocalOrigin(fx),other=join(fx.root,"other");
+  g(fx.root,["clone","--branch","main",remote,other]);g(other,["config","user.email","test@example.com"]);g(other,["config","user.name","Test User"]);
+  writeFileSync(join(other,"upstream.txt"),"upstream");g(other,["add","upstream.txt"]);g(other,["commit","-m","concurrent article"]);
+  const upstream=g(other,["rev-parse","HEAD"]);
+  const hook=join(fx.repoRoot,".git/hooks/pre-push");
+  writeFileSync(hook,'#!/bin/sh\nset -e\nrm "$0"\ngit -C '+JSON.stringify(other)+' push origin main\n');chmodSync(hook,0o755);
+  const result=runPublish([slug,"--auto-rebase"],fx);expect(result.status,result.stderr).toBe(0);
+  const state=JSON.parse(readFileSync(join(fx.postsRoot,slug,".pipeline-state.json"),"utf8"));
+  expect(state.pushed,result.stderr).toBe(true);expect(state.blog_base_commit).toBe(upstream);
+  expect(g(fx.repoRoot,["rev-parse","HEAD^"])).toBe(upstream);
+  expect(g(fx.repoRoot,["rev-parse","HEAD"])).toBe(state.commit);
+  expect(g(fx.repoRoot,["diff","--name-only",upstream,state.commit])).toBe("src/content/docs/articles/frontmatter-blog-slug.md");
+  expect(g(fx.repoRoot,["ls-remote","origin","refs/heads/main"]).split("\t")[0]).toBe(state.commit);
+  expect(readFileSync(join(fx.postsRoot,"verify-count"),"utf8")).toBe("verify\nverify\n");
+ }finally{rmSync(fx.root,{recursive:true,force:true});}
+},15000);

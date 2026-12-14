@@ -64,3 +64,5 @@ Controller 持有待执行任务 token，不在调用之间持锁。同一文章
 博客 commit/push 中断时核对仓库路径、提交与远端，不覆盖已有文章，不重跑原发布脚本来重新 commit。若确实未写入且不存在冲突文件，`--retry <token>` 可恢复；若已存在 commit，则手动恢复该 commit 的推送，使用已验证的 commit 运行 reconciliation 恢复业务状态；若 push 后在 Step 6 检查点写入前中断，Step 5 状态下允许 `reconcile-blog-deploy.mjs <slug> --commit <verified-sha> --wait`，失败证据不推进状态。已授权的博客状态仍需部署证据。
 
 博客写入前由发布脚本持 Git common-dir 本地锁，迁移明确已忽略且未跟踪的旧备份，检查暂存/工作区与 origin/main，必要时安全快进，重新检查同源文章；只提交当前目标路径。验证失败保留精确目标哈希供同一任务恢复，不重建文章。完整 verify 日志位于 post/blog-verify.log，返回短诊断。远端竞争仅在单个本次 commit、远端为已知基线快进、无目标/管线重叠时允许一次 rebase，之后重新完整验证；网络错误先核对远端是否已包含 commit。锁遗留时核实进程已退出再移除。任何未知或冲突状态均停止，不 force push。
+
+升级提示：workflow revision 变更前完成旧版尚未确认的任务；旧游标存在待执行外部副作用时，先按旧版本核实并恢复，不删除 token 或重发。rebase 后若完整 verify 未通过，修复并重新验证该 commit 后才允许恢复推送。已确认的部署不允许被不同 commit 的 reconciliation 覆写。

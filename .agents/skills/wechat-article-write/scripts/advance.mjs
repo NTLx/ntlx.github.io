@@ -254,6 +254,9 @@ function main(o){
         if(action.id==="humanization.freeze"){
           try{const data=JSON.parse(result.stdout.trim().split("\n").at(-1));if(data.code==="CLAIM_EVIDENCE_MISSING")detail=claimDiagnostic(base,data);}catch{}
         }
+        if(action.id==="publish.blog"&&result.code===3){
+          try{const line=result.stderr.split("\n").find(l=>l.startsWith("publish-blog: VERIFY_FAILED "));const data=JSON.parse(line.slice("publish-blog: VERIFY_FAILED ".length));detail={code:"BLOG_VERIFY_FAILED",error:"Repository verification failed before commit; repair the reported check and resume.",log:data.log,summary:data.summary};}catch{}
+        }
         return blocked(stage.id,detail?.error??diagnostic(result),{failed_action:action.id,...(detail?{diagnostic:detail}:{}),...(c.pending?{token:c.pending.token,external_effect_uncertain:true}:{})});
       }
       delete c.pending;delete c.failed;
