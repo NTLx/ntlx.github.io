@@ -140,3 +140,5 @@ Skill 缺失而阻断整个工作流；只有当前 brief 满足合同，才进�
 在 Step 3 为未覆盖的 claim 补登记账本后，**恢复 controller 的冻结 Gate**，不要重跑本节的
 understanding Gate：`markStepDone` 会把 `last_complete_step` 置为 1，而 `Math.max` 只在已有
 发布活动时生效，重跑会把一篇进行中的文章从 Step 3 打回 Step 2。只有真正退回 Step 1.8 时才重跑。
+
+核对原图时先复用 research.md 中的 `review-image.mjs` 有界预览与原尺寸裁切。关键数据、文字及证据边界必须实际读清；若预览不足，回到原始像素或原始来源，不能以缩略图替代证据。
