@@ -1,7 +1,10 @@
 // Verify the rendered files, not just the source filenames.
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { listContentBackups } from './content-hygiene.mjs';
 const root = resolve(import.meta.dirname, '..');
+const backups=listContentBackups(root);
+if(backups.length)throw Error('Private backups in public content tree; move to posts/.backups: '+backups.join(', '));
 const baseline = JSON.parse(await readFile(resolve(root,'scripts/public-article-urls.json'),'utf8'));
 const categories = new Set(['ai-coding','ai-agents','ai-industry','ai-models','security','engineering']);
 const current = (await readdir(resolve(root,'src/content/docs/articles'),{withFileTypes:true}))

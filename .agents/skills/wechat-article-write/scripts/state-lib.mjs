@@ -175,6 +175,16 @@ export function markStepFailed(slug, step, error) {
   return true;
 }
 
+/** Local commit is durable evidence, not a pushed or deployed article. */
+export function markBlogCommitted(slug,extra={}) {
+  assertStepPrerequisite(slug,6);
+  const state=initState(slug);
+  if(state.publish.blog==="done")throw Error("cannot replace confirmed publication");
+  state.last_complete_step=6;state.failed_step=null;
+  state.publish={...state.publish,blog:"pending"};
+  applyExtra(state,extra);saveState(slug,state);return true;
+}
+
 /** 记录博客 commit 已推送，但 Pages 尚未确认部署。 */
 export function markBlogPushed(slug, extra = {}) {
   assertStepPrerequisite(slug, 6);
@@ -207,6 +217,7 @@ export function markBlogDone(slug, { extra = {} } = {}) {
   state.failed_step = null;
   state.publish = { ...state.publish, blog: "done" };
   applyExtra(state, extra);
+  delete state.push_error;delete state.resume_file;delete state.local_only;delete state.no_push;
   saveState(slug, state);
   return true;
 }
