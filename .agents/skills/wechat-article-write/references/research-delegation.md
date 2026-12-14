@@ -11,7 +11,7 @@ source in place of Main and does not make the article's final judgement.
 
 ## Research capsule
 
-Keep the request small and runtime-neutral:
+Keep the request small and runtime-neutral. Prefer Main for known URLs and narrow checks; group questions by source. A child receives only questions, known links, relevant evidence/conflicts and output contract. Disable full history/context inheritance where the Harness supports it; otherwise prefer Main unless the extra retrieval clearly warrants the cost. Never forward private .me or the whole primary transcript by default:
 
 ```text
 Goal:

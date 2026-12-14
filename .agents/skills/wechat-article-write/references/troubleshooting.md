@@ -4,7 +4,7 @@
 解析；跨步骤失败时回到产生该输入的 Step。Main 读取 bounded diagnostic，也可按 Step 5 repair contract
 读取当前 HTML 以完成 content-preserving 修复。
 
-所有 diagnostic 都必须收敛为 summary：counts + 最多 3 个 samples，每个 sample 不超过 160 chars。
+一般 diagnostic 收敛为 summary：counts + bounded samples。Claim diagnostic 提供具体句子及行号；大结果保留在当前私有 post 的 .claim-diagnostic.json，按需读取而非反复重跑。
 Step 5 structural parity 的完整错误集只在 validator 内存中计算，不持久化 debug JSON、trace 或完整 log。
 
 统一恢复原则是 `Retry locally before changing context`。普通失败由 Main 修复并重跑；Step 5 的首次

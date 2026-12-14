@@ -10,6 +10,7 @@ import { initState, readState, saveState, nextStep } from "./state-lib.mjs";
 import { postDir, repoRoot, assertProjectCwd } from "./path-resolver.mjs";
 import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STRATEGIES, skillDir } from "./workflow-lib.mjs";
 import { assertFinalizedArtifactFreshness, sha256File } from "./artifact-integrity-lib.mjs";
+import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
 
 const commands = new Set(["step1-collect.mjs","select-related-articles.mjs","validate-understanding.mjs","step2-write.mjs","step3-polish.mjs","step4-images.mjs","step5-build.mjs","publish-blog.mjs","reconcile-blog-deploy.mjs","publish-wechat.mjs"]);
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
@@ -57,6 +58,17 @@ function runCommand(action,args=action.args) {
   return {ok:r.status===0,stdout:r.stdout??"",stderr:r.stderr??"",error:r.error?.message??null,code:r.status};
 }
 function diagnostic(r){return [r.error,r.stderr,r.stdout].filter(Boolean).join("\n").trim().slice(-2400)||"command failed: "+r.code;}
+// Small errors are complete; large ones are preserved locally, with a bounded first page.
+function claimDiagnostic(base,coverage) {
+  const result={code:"CLAIM_EVIDENCE_MISSING",owner:"draft",error:coverage.errors[0],issues:coverage.issues??[],uncovered_count:coverage.uncovered_count??0,by_class:coverage.by_class??{}};
+  if(JSON.stringify(result).length>10000){
+    const path=resolve(base,".claim-diagnostic.json");
+    writeFileSync(path,JSON.stringify(result,null,2)+"\n",{mode:0o600});
+    result.issues=result.issues.slice(0,12).map(i=>({...i,sentence:i.sentence.slice(0,280)}));
+    result.details_file=path;
+  }
+  return result;
+}
 function validateCursor(c,stage) {
   if(!c||c.stage!==stage.id||c.revision!==revision||!Number.isInteger(c.index)||c.index<0||c.index>stage.actions.length)throw Error("invalid or outdated workflow cursor; preserve state and resolve the recorded task before migration");
   if(c.pending&&(!stage.actions[c.index]||stage.actions[c.index].id!==c.pending.id||typeof c.pending.token!=="string"||!["semantic","external-command"].includes(c.pending.kind)))throw Error("invalid pending task; preserve state");
@@ -80,7 +92,7 @@ function taskPayload(stage,action,base,cursor,resumed,state){
   return {status:"ACTION_REQUIRED",stage:stage.id,action:{
     id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
     task:action.task,inputs:(action.inputs??[]).map(p=>resolve(base,p)),outputs:action.outputs??[],
-    references:[...stage.references,...(stage.strategy?["references/strategy-"+state.strategy+".md"]:[])].map(p=>resolve(skillDir,p)),
+    references:[...(action.references??stage.references),...((action.strategy??stage.strategy)?["references/strategy-"+state.strategy+".md"]:[])].map(p=>resolve(skillDir,p)),
     ...(action.capsule?{capsule:action.capsule}:{}),...(action.when?{when:action.when}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
     ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft if the native mode has no id."}:{}),
@@ -179,6 +191,10 @@ function main(o){
           if(a.skill&&missingSkills(repoRoot(),[a.skill]).length)throw Error("required native Skill unavailable: "+a.skill);
           const missing=(a.outputs??[]).filter(p=>!outputExists(base,p));
           if(missing.length)return blocked(stage.id,"missing expected output: "+missing.join(", "),{action:a.id});
+          if(a.id==="draft.write"){
+            const coverage=checkClaimCoverage(readFileSync(resolve(base,"draft.md"),"utf8"),readFileSync(resolve(base,"understanding-brief.md"),"utf8"),{all:true});
+            if(!coverage.ok){const d=claimDiagnostic(base,coverage);return blocked(stage.id,d.error,{action:a.id,token:c.pending.token,diagnostic:d});}
+          }
           if(a.id==="publish.wechat"){
             if(!o.mediaId&&!o.confirmed)throw Error("actual native draft success must be confirmed; do not infer it from HTML");
             assertFinalizedArtifactFreshness(base);
@@ -232,7 +248,11 @@ function main(o){
         c.failed=action.id;
         if(action.id==="publish.reconcile"&&after.publish.blog==="blocked"&&o.channels.includes("wechat"))c.index++;
         saveCursor(o.slug,c);
-        return blocked(stage.id,diagnostic(result),{failed_action:action.id,...(c.pending?{token:c.pending.token,external_effect_uncertain:true}:{})});
+        let detail;
+        if(action.id==="humanization.freeze"){
+          try{const data=JSON.parse(result.stdout.trim().split("\n").at(-1));if(data.code==="CLAIM_EVIDENCE_MISSING")detail=claimDiagnostic(base,data);}catch{}
+        }
+        return blocked(stage.id,detail?.error??diagnostic(result),{failed_action:action.id,...(detail?{diagnostic:detail}:{}),...(c.pending?{token:c.pending.token,external_effect_uncertain:true}:{})});
       }
       delete c.pending;delete c.failed;
       if(action.id==="publish.prepare-wechat"){

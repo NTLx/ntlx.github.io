@@ -60,8 +60,11 @@ if(draftCheck.status!==0) fail(4,"final draft violates Step 2 invariant: "+(draf
 // Freeze only the exact bytes whose claims and structural invariants were checked.
 const briefPath = resolve(postsRoot(), slug, "understanding-brief.md");
 if (!existsSync(briefPath)) fail(2, "understanding-brief.md missing; cannot freeze draft");
-const coverage = checkClaimCoverage(content, readFileSync(briefPath,"utf8"));
-if (!coverage.ok) fail(4, coverage.errors[0] + (coverage.uncovered?.length ? "; samples: "+coverage.uncovered.join("; ") : ""));
+const coverage = checkClaimCoverage(content, readFileSync(briefPath,"utf8"),{all:true});
+if (!coverage.ok) {
+  process.stdout.write(JSON.stringify({code:"CLAIM_EVIDENCE_MISSING",...coverage})+"\n");
+  fail(4,coverage.errors[0]);
+}
 const hash = createHash("sha256").update(draftBytes).digest("hex");
 if (hash !== sha256File(draftPath)) fail(4, "draft.md changed during validation; retry Step 3");
 const wordCount = countWords(body);

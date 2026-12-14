@@ -6,7 +6,7 @@ Main reads and understands the primary source directly: its claims, evidence, fa
 opinions, boundaries, and obvious problems. A research child may retrieve only supporting background
 evidence and must not replace Main's primary-source understanding.
 
-Main merges the evidence into `materials.md`, preserving Primary Source provenance and uniqueness.
+Main merges evidence into `materials.md` as a compact source index, exact evidence spans and verification results; keep complete raw material in `material/` and read the primary source directly. Use exact URL or targeted search for discovery, locally filter large indexes before reading hits, and select platform-specific extraction only when needed. Avoid repeated full fetches; switch method after equivalent failures. Do not transcribe full media again when supplied complete text suffices; spot-check disputed passages against the recording. Preserve provenance and uniqueness.
 For `reader-response` and `news-digest`, `## 原始来源` records the direct writing object and
 `## 背景调研` records supporting evidence. `tutorial` records provenance when a clear external
 primary source exists. Research follows evidence needs: reader-response normally supplements the

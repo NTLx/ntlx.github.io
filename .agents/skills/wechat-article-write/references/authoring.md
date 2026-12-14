@@ -44,3 +44,5 @@ source span in the ledger. The check proves coverage, not truth, and Main still 
 reconciliation. After a ledger edit resume the controller at the failed Step 3 Gate. Freeze itself validates claim coverage and final Step 2 invariants. Do not rerun the Step 1.8 validator, which would move `last_complete_step` back to 1.
 
 After the freeze Gate succeeds, use content-invariants.md for downstream text immutability. On Step 3 recovery, reuse the current draft; regenerate only if the diagnostic requires returning to the draft owner.
+
+For Humanizer review, retain a private pre-edit copy; compare actual diff first. Zero changes need no second full read. Inspect changed spans and their factual qualifiers; expand review for broad rewriting. Do not alter frozen draft merely to synchronize cover filenames.

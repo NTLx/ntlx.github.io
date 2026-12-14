@@ -74,8 +74,7 @@
 - 若无法在冻结判断前完成复核，把该断言降级为「未确认」，不要写成已确认事实。
 
 **事实账本**（`## 允许援引的事实`）是这份 brief 的必需内容领域，也是正文、标题和
-frontmatter `summary` 唯一允许援引的有量纲事实清单。每条一行，claim 侧写文章将使用的
-说法，来源侧三选一：
+frontmatter `summary` 唯一允许援引的有量纲事实清单。每条一行，claim 侧写文章将使用的有上下文的原句或完整事实短语（包含主体与限定词，不只写 `26倍`、`唯一`），来源侧三选一：
 
 - `<说法> ← "<来源原文片段>"（<来源>）`——片段必须可直接检索，不得转述，也不得把回译
   后的中文当成原文；
@@ -88,7 +87,7 @@ frontmatter `summary` 唯一允许援引的有量纲事实清单。每条一行�
 不管。没有外部一手来源、或本策略确实不产生可证伪断言的，写一句说明判断依据即可，不以
 空标题伪装完成。
 
-覆盖由 `validate-claims.mjs` 在 Step 3 冻结前检查。它证明**覆盖**，不证明**真假**：
+覆盖在草稿交接时预检，并由 Step 3 对最终文本重新检查；诊断给出具体句子与行号。它证明**覆盖**，不证明**真假**：
 伪造的来源片段同样会通过，claim 与来源的对账仍是 Main 的责任。
 
 ## 输出契约
@@ -132,16 +131,12 @@ Main 检查是否真正理解、证据能否支撑判断、正文是否兑现承
 
 ## Gate 与改道
 
-完成后运行：
-
-```bash
-bun run .agents/skills/wechat-article-write/scripts/validate-understanding.mjs <date-slug>
-```
+完成后向 `advance.mjs` 确认当前任务 token，由 controller 执行 understanding Gate。
 
 Gate 失败时先看具体缺哪一项：修材料、补证据、缩小中心判断、改变输出
 结构，或重新选择能力。不要无条件重复上一条调用，也不要因某个可选
 Skill 缺失而阻断整个工作流；只有当前 brief 满足合同，才进入写作。
 
-在 Step 3 为未覆盖的 claim 补登记账本后，**只重跑 `validate-claims.mjs`**，不要重跑本节的
+在 Step 3 为未覆盖的 claim 补登记账本后，**恢复 controller 的冻结 Gate**，不要重跑本节的
 understanding Gate：`markStepDone` 会把 `last_complete_step` 置为 1，而 `Math.max` 只在已有
 发布活动时生效，重跑会把一篇进行中的文章从 Step 3 打回 Step 2。只有真正退回 Step 1.8 时才重跑。

@@ -171,3 +171,9 @@ describe("claim coverage Gate", () => {
     expect(result.stderr).toMatch(/usage: validate-claims/);
   });
 });
+import { checkClaimCoverage } from "../scripts/claim-ledger-lib.mjs";
+test("contextual evidence cannot authorize another subject or a numeric suffix",()=>{
+  const result=checkClaimCoverage("产品 A 提升了 26 倍。产品 B 提升了 26 倍。产品 A 提升了 6 倍。",ledger('- 产品 A 提升了 26 倍 ← "source"'),{all:true});
+  expect(result.ok).toBe(false);expect(result.issues.map(x=>x.sentence)).toEqual(["产品 B 提升了 26 倍","产品 A 提升了 6 倍"]);
+  expect(checkClaimCoverage("恢复耗时数天。",ledger("- 恢复耗时数天 ←")).ok).toBe(false);
+});

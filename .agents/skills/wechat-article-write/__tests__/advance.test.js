@@ -53,12 +53,15 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     f.write("understanding-brief.md",brief);
     const write=action(f.ack(understand),"draft.write");
     expect(f.readState().last_complete_step).toBe(1);
+    f.write("draft.md",draft.replace("95%","96%"));
+    const missing=blocked(f.ack(write));expect(missing.diagnostic.issues[0].text).toBe("96%");
     f.write("draft.md",draft);
     const editor=action(f.ack(write),"humanization.editorial-review");
     expect(f.readState().last_complete_step).toBe(2);
     expect(f.readState().allow_no_references).toBe(true);
     const humanizer=action(f.ack(editor),"humanization.humanize");
     expect(humanizer.action.skill).toBe("humanizer-zh");
+    expect(humanizer.action.references).toHaveLength(1);
     // Zero changes are allowed. Coverage is checked by the freeze command itself.
     f.write("understanding-brief.md",brief.replace("服务处理 95% 的请求","无关事实"));
     const fail=blocked(f.ack(humanizer,"--through","humanization"));
