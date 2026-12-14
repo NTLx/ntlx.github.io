@@ -11,6 +11,7 @@ import { postDir, repoRoot, assertProjectCwd } from "./path-resolver.mjs";
 import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STRATEGIES, skillDir } from "./workflow-lib.mjs";
 import { assertFinalizedArtifactFreshness, sha256File } from "./artifact-integrity-lib.mjs";
 import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
+import { syncCompressionResults } from "./visual-asset-sync.mjs";
 
 const commands = new Set(["step1-collect.mjs","select-related-articles.mjs","validate-understanding.mjs","step2-write.mjs","step3-polish.mjs","step4-images.mjs","step5-build.mjs","publish-blog.mjs","reconcile-blog-deploy.mjs","publish-wechat.mjs"]);
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
@@ -195,6 +196,7 @@ function main(o){
             const coverage=checkClaimCoverage(readFileSync(resolve(base,"draft.md"),"utf8"),readFileSync(resolve(base,"understanding-brief.md"),"utf8"),{all:true});
             if(!coverage.ok){const d=claimDiagnostic(base,coverage);return blocked(stage.id,d.error,{action:a.id,token:c.pending.token,diagnostic:d});}
           }
+          if(a.id==="visuals.compress") syncCompressionResults(base);
           if(a.id==="publish.wechat"){
             if(!o.mediaId&&!o.confirmed)throw Error("actual native draft success must be confirmed; do not infer it from HTML");
             assertFinalizedArtifactFreshness(base);

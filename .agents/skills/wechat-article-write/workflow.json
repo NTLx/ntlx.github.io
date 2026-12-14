@@ -248,7 +248,7 @@
         {
           "skill": "baoyu-compress-image",
           "mode": "conditional",
-          "task": "Compress and reopen exact final raster; update references if needed. If not needed, explicitly skip this conditional task; never skip a mandatory owner.",
+          "task": "Use native compression only when needed. Save actual native JSON results in compression-results.json (single result, array, or files array), keeping output in root cover or imgs/; inspect exact final raster. Controller reconciles filenames and original backups; do not edit frozen draft.",
           "when": "Compression is needed",
           "id": "visuals.compress",
           "inputs": [

@@ -94,6 +94,7 @@ function run(fixture, ...args) {
 function writeNativeGzh(fixture, html, { themeName = "石墨极简风", themeId = "graphite-minimal", preview = "<html>preview</html>\n" } = {}) {
   const cleanName = `article-wechat-source_排版_${themeName}(${themeId}).html`;
   const previewName = `article-wechat-source_排版_${themeName}(${themeId})_预览.html`;
+  if(!html.includes("我是 NTLx，热衷于分享 AI 观察与干货。")) html=html+"<p>我是 NTLx，热衷于分享 AI 观察与干货。</p>";
   writeFileSync(join(fixture.postDir, cleanName), html);
   writeFileSync(join(fixture.postDir, previewName), preview);
   return { cleanName, previewName, cleanPath: join(fixture.postDir, cleanName), previewPath: join(fixture.postDir, previewName) };
@@ -214,7 +215,7 @@ describe("step5-build", () => {
     const fixture = makeFixture({ "00-infographic-core-summary.png": "https://cdn.example.test/summary.png" });
     cleanup.push(fixture.root);
     expect(run(fixture, "--prepare-only").status).toBe(0);
-    const failedHtml = "<section><img src=\"imgs/00-infographic-core-summary.png\"><h2>机制</h2><p></p></section>\n";
+    const failedHtml = "<section><img src=\"imgs/00-infographic-core-summary.png\"><h2>机制</h2><p></p></section>\n<p>我是 NTLx，热衷于分享 AI 观察与干货。</p>";
     const native = writeNativeGzh(fixture, failedHtml);
 
     const failed = run(fixture, "--finalize-only");
@@ -392,6 +393,14 @@ describe("step5-build", () => {
     }
   });
 
+  test("cover extension is derived without reopening the frozen draft",async()=>{
+    const fixture=makeFixture({"00-infographic-core-summary.png":"https://cdn.example.test/summary.png"});cleanup.push(fixture.root);
+    const before=readFileSync(join(fixture.postDir,"draft.md"),"utf8");
+    rmSync(join(fixture.postDir,"cover.png"));await sharp({create:{width:235,height:100,channels:3,background:"white"}}).jpeg().toFile(join(fixture.postDir,"cover.jpg"));
+    const result=run(fixture,"--prepare-only");expect(result.status,result.stderr).toBe(0);
+    expect(readFileSync(join(fixture.postDir,"article.md"),"utf8")).toContain("coverImage: cover.jpg");
+    expect(readFileSync(join(fixture.postDir,"draft.md"),"utf8")).toBe(before);
+  });
   test("cover replacement invalidates publication but reuses frozen hosting after Step 4", async () => {
     const fixture = makeFixture({ "00-infographic-core-summary.png": "https://cdn.example.test/summary.png" });
     cleanup.push(fixture.root);

@@ -78,7 +78,7 @@ project-wide tone coherence 和实际解释价值。证据原图以真实性为�
 paint-over 或绕过 owner 调用 backend。
 
 仅在过大、平台格式/大小拒绝、用户要求优化或发布性能需要压缩时，调用唯一 owner
-`baoyu-compress-image`。不要自行调用压缩工具；优先同格式，扩展名变化时更新 `visual-draft.md`。
+`baoyu-compress-image`。不要自行调用压缩工具；优先同格式，扩展名变化时保存原生 JSON 输出至当前 post 的 `compression-results.json`（单 result、result 数组或 files 数组），由 controller 按实际 input/output 同步引用与 outline、迁移对应原图备份到 `imgs/candidates/`。不可修改冻结 draft。只处理明确映射的文件，不移动无关候选。
 重新打开最终压缩 raster 审核后再通过 Step 4；否则跳过压缩。
 
 ## Final artifact hygiene and machine Gate
