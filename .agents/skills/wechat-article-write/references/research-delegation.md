@@ -9,6 +9,15 @@ Primary sources supplied by the user or selected as the article's writing object
 directly by Main. A research child supplements that understanding; it does not summarize the primary
 source in place of Main and does not make the article's final judgement.
 
+## Retrieval ownership
+
+Before parallel research, assign a single retrieval owner for each canonical source; Main obtains the
+primary text once and reads it directly. If a helper must retrieve difficult media/text, transfer the exact
+saved source path to Main; do not launch a second retrieval of the same source. Distinguish media recovery
+from external fact verification; assign disjoint questions/URLs where feasible and share known local paths.
+A repeated fetch is justified only by a missing span, freshness requirement or independent verification need.
+Keep original evidence in material/ and return concise source spans/links, differences and gaps.
+
 ## Research capsule
 
 Keep the request small and runtime-neutral. Prefer Main for known URLs and narrow checks; group questions by source. A child receives only questions, known links, relevant evidence/conflicts and output contract. Do not pass full session history when the Harness supports a narrower input; otherwise prefer Main unless the extra retrieval clearly warrants the cost. Never forward private .me or the whole primary transcript by default:

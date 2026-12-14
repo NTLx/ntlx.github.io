@@ -44,7 +44,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-function queryWorkflow(commit) {
+function queryWorkflow(commit, timeoutMs=20_000) {
   const result = spawnSync("gh", [
     "run", "list",
     "--workflow", "deploy.yml",
@@ -55,7 +55,7 @@ function queryWorkflow(commit) {
   ], {
     cwd: repoRoot(),
     encoding: "utf8",
-    timeout: 20_000,
+    timeout: timeoutMs,
   });
   if (result.error) return { error: result.error.message };
   if (result.status !== 0) {
@@ -80,12 +80,12 @@ function canonicalSourceUrl(slug, state) {
   return fm?.sourceUrl?.trim?.() || null;
 }
 
-async function probeUrl(url) {
+async function probeUrl(url,timeoutMs=15_000) {
   try {
     const response = await fetch(url, {
       method: "GET",
       redirect: "follow",
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: { "user-agent": "wechat-article-write-deploy-reconciler/1" },
     });
     const expected=new URL(url), actual=new URL(response.url);
@@ -181,9 +181,16 @@ if (state.publish.blog === "done" && state.publish_result?.blog?.site_deployed =
 
 const deadline = Date.now() + opts.timeoutSeconds * 1000;
 let lastRun = null;
+let workflowVerified=false;
+const remaining=()=>Math.max(1,deadline-Date.now());
+const canWait=()=>opts.wait&&Date.now()<deadline;
+const pause=()=>Bun.sleep(Math.min(opts.pollSeconds*1000,remaining()));
+const transient=message=>/timed?\s*out|timeout|ETIMEDOUT|ECONNRESET|EAI_AGAIN|connection reset|temporary|TLS handshake|HTTP (?:429|502|503|504)/iu.test(message);
 while (true) {
-  const queried = queryWorkflow(commit);
+  if(!workflowVerified){
+  const queried = queryWorkflow(commit,opts.wait?Math.min(20_000,remaining()):20_000);
   if (queried.error) {
+    if(transient(queried.error)&&canWait()){await pause();continue;}
     block(opts.slug, state, {
       site_deployed: null,
       deployed_commit: commit,
@@ -195,8 +202,8 @@ while (true) {
   lastRun = queried.run;
   const pending = !lastRun || lastRun.status !== "completed";
   if (pending) {
-    if (opts.wait && Date.now() < deadline) {
-      await Bun.sleep(opts.pollSeconds * 1000);
+    if (canWait()) {
+      await pause();
       continue;
     }
     const patch = {
@@ -239,10 +246,13 @@ while (true) {
     }, `Pages workflow concluded ${lastRun.conclusion || "unknown"}`, 3);
   }
 
-  const probe = await probeUrl(sourceUrl);
+  workflowVerified=true;
+  }
+  // Once the exact workflow succeeded, retry only the canonical URL probe in this invocation.
+  const probe = await probeUrl(sourceUrl,opts.wait?Math.min(15_000,remaining()):15_000);
   if (!probe.ok) {
-    if (opts.wait && Date.now() < deadline) {
-      await Bun.sleep(opts.pollSeconds * 1000);
+    if (canWait()) {
+      await pause();
       continue;
     }
     block(opts.slug, state, {

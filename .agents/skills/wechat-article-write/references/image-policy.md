@@ -70,8 +70,13 @@ actual output and native completion rather than regenerate a valid asset merely 
 
 ## Final raster review and compression
 
-Main MUST open/render the exact final root cover and every referenced local image, including reused
-source images. Prompt、thumbnail、MIME、文件名和工具成功均不能替代实际检查；无法查看则 BLOCKED。
+Main MUST visually review the exact final root cover and every referenced local image, including reused
+source images. Start with a bounded preview derived from those exact final bytes, not a generated prompt,
+placeholder thumbnail, MIME or filename. Use `bun run .agents/skills/wechat-article-write/scripts/review-image.mjs <date-slug> <post-relative-image>`
+(default bounds 768×1200, no enlargement); open the returned preview. If evidence or lettering is unresolved,
+use `--crop left,top,width,height` for original pixel detail, or the native original viewer. Preview generation
+is not semantic review; if necessary detail cannot be inspected, BLOCKED. Identical source SHA-256 may reuse
+a prior inspection for the same purpose; changed bytes need fresh review. Private `.review-previews/` never enters hosting or output.
 检查 semantic match、中文文字、可读性（尤其典型微信正文宽度）、构图、裁切、虚构元素、明显生成瑕疵、
 project-wide tone coherence 和实际解释价值。证据原图以真实性为先；核心证据不清楚则更换或放弃。
 文字错误和 tone deviations 交回同一 owner 定点重生，附具体问题与 canonical tone；禁止程序化
@@ -79,7 +84,7 @@ paint-over 或绕过 owner 调用 backend。
 
 仅在过大、平台格式/大小拒绝、用户要求优化或发布性能需要压缩时，调用唯一 owner
 `baoyu-compress-image`。不要自行调用压缩工具；优先同格式，扩展名变化时保存原生 JSON 输出至当前 post 的 `compression-results.json`（单 result、result 数组或 files 数组），由 controller 按实际 input/output 同步引用与 outline、迁移对应原图备份到 `imgs/candidates/`。不可修改冻结 draft。只处理明确映射的文件，不移动无关候选。
-重新打开最终压缩 raster 审核后再通过 Step 4；否则跳过压缩。
+重新检查实际最终压缩 raster（可用上述逐字节派生预览和必要原尺寸裁切）后再通过 Step 4；否则跳过压缩。优先让 native owner 输出适合发布的最终格式，避免无收益的重复转码。
 
 ## Final artifact hygiene and machine Gate
 
