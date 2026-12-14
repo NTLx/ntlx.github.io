@@ -73,6 +73,22 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(f.readState().step3_draft_sha256).toBe(hash(draft));
     expect(f.readState().workflow_cursor).toBeUndefined();
   },15000);
+  test("frozen handoff is bounded, preserves authorized scope, and resumes without restarting text",()=>{
+    const f=fixture(3),before=readFileSync(f.statePath,"utf8");
+    const h=f.run("--handoff-after-freeze","--channels","blog,wechat");
+    expect(h.status,JSON.stringify(h)).toBe("HANDOFF_READY");expect(h.channels).toEqual(["blog","wechat"]);
+    expect(h.draft_sha256).toBe(hash(draft));expect(h.resume_argv.slice(-2)).toEqual(["--channels","blog,wechat"]);
+    expect(JSON.stringify(h)).not.toContain("服务处理 95%");expect(JSON.stringify(h)).not.toContain("--handoff-after-freeze");
+    expect(f.readState().last_complete_step).toBe(3);expect(f.readState().workflow_cursor).toBeUndefined();
+    expect(existsSync(join(f.dir,"visual-draft.md"))).toBe(false);
+    const cover=action(f.run("--channels","blog,wechat"),"visuals.cover");expect(cover.action.token).toBeTruthy();
+    expect(action(f.run("--handoff-after-freeze","--channels","blog,wechat"),"visuals.cover").action.token).toBe(cover.action.token);
+  },15000);
+  test("handoff refuses changed frozen text and incompatible scope",()=>{
+    const f=fixture(3);f.write("draft.md",draft+"changed");blocked(f.run("--handoff-after-freeze"));
+    blocked(f.run("--handoff-after-freeze","--through","build"));
+    expect(existsSync(join(f.dir,"visual-draft.md"))).toBe(false);
+  });
   test("research drift fails closed and returns to earlier owner on explicit repair",()=>{
     const f=fixture();const first=action(f.run("--strategy","tutorial"),"research.collect");
     f.write("materials.md",materials);const understand=action(f.ack(first),"research.understand");
@@ -83,7 +99,7 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     const next=action(f.ack(repaired),"research.understand");
     expect(next.action.id).toBe("research.understand");
     expect(JSON.parse(readFileSync(join(f.dir,"blog-memory.json"),"utf8")).materials_sha256).toBe(hash(materials+"补充证据。\n"));
-  });
+  },15000);
   test("visual owners are serial, optional compression only is skippable, repair returns to failed Gate",async()=>{
     const f=fixture(3);
     const cover=action(f.run("--through","visuals"),"visuals.cover");

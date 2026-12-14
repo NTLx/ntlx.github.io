@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "5.1.0"
+  version: "5.2.0"
 ---
 
 # 微信公众号文章写作
@@ -36,6 +36,10 @@ On resume omit `--strategy`. Add `--channels blog,wechat`, `--channels blog`, or
 only for user-authorized publication; keep that scope on every call. Omit channels to stop at
 READY_FOR_PUBLICATION. Use `--through research|draft|humanization|visuals|build` for a partial task.
 The controller runs registered deterministic commands itself; it returns one semantic task at a time.
+For a Harness with beneficial native fresh-context handoff, add `--handoff-after-freeze` to calls through
+text freeze. HANDOFF_READY returns a verified frozen-draft path/hash and exact resume argv. Transfer
+only this capsule, actual user authorization and outstanding visual/platform requirements to the receiving
+context. Resume without the flag; same-context resume remains valid. No forced new Agent or telemetry.
 
 - ACTION_REQUIRED: read only the emitted action-level references and relevant inputs; reuse already-loaded rules and inspect only needed sections on recovery. Never re-read unchanged source, tool logs or implementation to answer a narrow diagnostic. After text freeze, a Harness may use native context handoff if available and beneficial; preserve authorization and pending tokens, do not fork full history by default. Invoke the installed native Skills
   with the emitted contract (or load their current SKILL.md and execute the native workflow in Main
