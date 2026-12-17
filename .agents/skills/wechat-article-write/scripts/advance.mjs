@@ -213,9 +213,9 @@ function main(o){
         c={...freshCursor(stage,o.channels),index,...(returnTo!==undefined?{returnTo}:{}),...(recovery?{recovery}:{})};
         saveCursor(o.slug,c);request=null;continue;
       }
-      if(!c.pending&&c.failed==="build.layout"&&c.recovery){
+      if(!c.pending&&["build.layout","build.finalize"].includes(c.failed)&&c.recovery){
         const r=c.recovery;
-        return blocked(stage.id,"layout failed; use --repair build.layout only if repair_allowed, otherwise stop.",{failed_action:c.failed,failure_class:r.failure_class,repair_attempts:r.attempts,repair_allowed:r.attempts===0});
+        return blocked(stage.id,"layout failed; use --repair build.layout only if repair_allowed, otherwise stop.",{failed_action:c.failed,failure_class:r.failure_class,repair_attempts:r.attempts,repair_allowed:r.attempts===0,diagnostic:{owner:"build.layout",summary:r.history.find(x=>x.failure_class===r.failure_class)?.diagnostic}});
       }
       if(c.pending?.kind==="external-command"){
         // A durable push/block checkpoint proves that the existing operation reached its business boundary.

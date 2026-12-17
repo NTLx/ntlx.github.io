@@ -158,16 +158,16 @@ function discoverNativeGzhArtifacts({ required = true } = {}) {
   const cleanNames = readdirSync(base).filter(name => cleanPattern.test(name) && !name.endsWith("_预览.html")).sort();
   if (cleanNames.length === 0) {
     if (!required) return null;
-    fail(4, "native gzh-design clean HTML missing; complete the installed gzh-design workflow instead of writing article-wechat.html directly");
+    fail(4, "native gzh-design clean HTML missing; complete the installed gzh-design workflow instead of writing article-wechat.html directly", { recoveryHint: "owner-local-repair" });
   }
   if (cleanNames.length > 1) {
-    fail(4, `multiple native gzh-design clean HTML artifacts found: ${cleanNames.join(", ")}; repair the existing selected theme instead of switching themes`);
+    fail(4, `multiple native gzh-design clean HTML artifacts found: ${cleanNames.join(", ")}; repair the existing selected theme instead of switching themes`, { recoveryHint: "owner-local-repair" });
   }
   const cleanName = cleanNames[0];
   const match = cleanName.match(cleanPattern);
   const previewName = cleanName.replace(/\.html$/u, "_预览.html");
   const previewPath = resolve(base, previewName);
-  if (!existsSync(previewPath)) fail(4, `native gzh-design preview missing: ${previewName}`);
+  if (!existsSync(previewPath)) fail(4, `native gzh-design preview missing: ${previewName}`, { recoveryHint: "owner-local-repair" });
   return {
     cleanName,
     cleanPath: resolve(base, cleanName),

@@ -107,6 +107,41 @@ describe("step5-build", () => {
     while (cleanup.length > 0) rmSync(cleanup.pop(), { recursive: true, force: true });
   });
 
+  test("controller persists parent parity recovery, reuses prepared inputs, and blocks recurrence", () => {
+    const fx=makeFixture({"00-infographic-core-summary.png":"https://cdn.example.test/00-infographic-core-summary.png"});
+    cleanup.push(fx.root);
+    writeFileSync(join(fx.repoRoot,".agents/skills/gzh-design/SKILL.md"),"# Fixture Skill\n");
+    const prepared=run(fx,"--prepare-only");
+    expect(prepared.status,prepared.stderr).toBe(0);
+    const native=writeNativeGzh(fx,'<section><img src="imgs/00-infographic-core-summary.png"><h2>机制</h2><p>内容缺失。</p></section>');
+    const ctrl=(...args)=>{
+      const r=spawnSync("bun",["run",resolve(import.meta.dir,"../scripts/advance.mjs"),fx.slug,...args],{
+        cwd:fx.repoRoot,env:{...process.env,PIPELINE_POSTS_ROOT:fx.postsRoot,PIPELINE_REPO_ROOT:fx.repoRoot},encoding:"utf8"
+      });
+      return JSON.parse(r.stdout);
+    };
+    const frozen=readFileSync(join(fx.postDir,"article-wechat-source.md"),"utf8");
+    const first=ctrl("--through","build");
+    expect(first.status,JSON.stringify(first)).toBe("ACTION_REQUIRED");
+    expect(first.action.id).toBe("build.layout");
+    const failure=ctrl("--through","build","--complete",first.action.token,"--validator-passed");
+    expect(failure.status,JSON.stringify(failure)).toBe("BLOCKED");
+    expect(failure.failure_class).toBe("structural-parity/missing");
+    expect(failure.repair_allowed).toBe(true);
+    expect(ctrl("--through","build").repair_allowed).toBe(true);
+    const repair=ctrl("--through","build","--repair","build.layout");
+    expect(repair.status,JSON.stringify(repair)).toBe("ACTION_REQUIRED");
+    expect(repair.action.id).toBe("build.layout");
+    expect(repair.action.recovery.repair_attempts).toBe(1);
+    const repeated=ctrl("--through","build","--complete",repair.action.token,"--validator-passed");
+    expect(repeated.status).toBe("BLOCKED");
+    expect(repeated.failure_class).toBe("structural-parity/missing");
+    expect(repeated.repair_allowed).toBe(false);
+    expect(ctrl("--through","build","--repair","build.layout").repair_allowed).toBe(false);
+    expect(readFileSync(join(fx.postDir,"article-wechat-source.md"),"utf8")).toBe(frozen);
+    expect(readFileSync(native.cleanPath,"utf8")).toContain("内容缺失。");
+    expect(existsSync(join(fx.postDir,"article-wechat.html"))).toBe(false);
+  },15000);
   test("fails closed when native image hosting has not produced image-map.json", () => {
     const fixture = makeFixture();
     cleanup.push(fixture.root);

@@ -51,7 +51,7 @@ samples:
 ```
 
 
-Controller 失败后默认重跑当前确定性 Gate。已报告的 native layout failure 必须显式 repair，不自动重新派发。Unicode diagnostic 若找到相近文本，会给出 Unicode code point、block/section 内偏移和短上下文；这是定位提示，不是自动修复，也不是原始 HTML 字节偏移。若需要前面的语义 owner，使用 `--repair <action-id>`；visuals / gzh layout 局部修复后回到失败 Gate，不重新执行其它已完成的视觉 owner。未发生发布活动时，若故意修改上游冻结内容，先保留产物，再以 `state.mjs fail <slug> <owning-step> <reason>` 清除旧控制游标并请求回到真实 owner（禁止手工 done），调用 controller 恢复。已有发布活动时不得用通用 fail 回滚发布检查点，按明确的更新或恢复任务处理。若当前有未解决的外部写入，先核对发布证据，不回退或重复发送。陈旧 `.workflow.lock` 只在核实记录的进程已退出且没有并发调用后移除。
+Controller 失败后默认重跑当前确定性 Gate。已报告的 native layout failure 或明确归属 layout owner 的 parent Gate failure 必须显式 repair，不自动重新派发或重跑未修复的 Gate。Unicode diagnostic 若找到相近文本，会给出 Unicode code point、block/section 内偏移和短上下文；这是定位提示，不是自动修复，也不是原始 HTML 字节偏移。若需要前面的语义 owner，使用 `--repair <action-id>`；visuals / gzh layout 局部修复后回到失败 Gate，不重新执行其它已完成的视觉 owner。未发生发布活动时，若故意修改上游冻结内容，先保留产物，再以 `state.mjs fail <slug> <owning-step> <reason>` 清除旧控制游标并请求回到真实 owner（禁止手工 done），调用 controller 恢复。已有发布活动时不得用通用 fail 回滚发布检查点，按明确的更新或恢复任务处理。若当前有未解决的外部写入，先核对发布证据，不回退或重复发送。陈旧 `.workflow.lock` 只在核实记录的进程已退出且没有并发调用后移除。
 
 博客 VERIFY_FAILED 直接查看返回的失败摘要；需要更多证据时读取当前 post/blog-verify.log 的命中段，不重复执行完整验证。已创建 commit 时优先核验完整 SHA、目标内容和 origin/main；短 SHA 由 reconciliation 解析。不得从模糊的 push 错误推断没有外部副作用。
 
