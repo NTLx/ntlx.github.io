@@ -14,13 +14,15 @@ import { syncCompressionResults } from "./visual-asset-sync.mjs";
 import { acquireProcessLock,lockedSpawnSync as spawnSync } from "./process-lock-lib.mjs";
 
 const commands = new Set(["step1-collect.mjs","select-related-articles.mjs","validate-understanding.mjs","step2-write.mjs","step3-polish.mjs","step4-images.mjs","step5-build.mjs","publish-blog.mjs","reconcile-blog-deploy.mjs","publish-wechat.mjs"]);
+const FAILURE_CLASSES = new Set(["native-validator/content","native-validator/structure","native-validator/format","native-validator/platform","native-validator/other","structural-parity/missing","structural-parity/moved","structural-parity/heading","structural-parity/image","structural-parity/mixed","structural-parity/other","gzh-design/fidelity","gzh-design/html","gzh-design/other"]);
+const NATIVE_FAILURE_CLASSES = new Set([...FAILURE_CLASSES].filter(value => value.startsWith("native-validator/")));
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build | --handoff-after-freeze] [--complete <token> [--media-id <id> | --confirmed-draft] | --skip <token> | --repair <action-id> | --retry <token>]";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build | --handoff-after-freeze] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
-  const o={slug,channels:[],through:null};
+  const o={slug,channels:[],through:null,validatorPassed:false};
   const seen=new Set();
   while(rest.length){
     const k=rest.shift();
@@ -28,10 +30,13 @@ function parse(argv) {
     seen.add(k);
     if(k==="--confirmed-draft"){o.confirmed=true;continue;}
     if(k==="--handoff-after-freeze"){o.handoff=true;continue;}
-    if(!["--strategy","--channels","--through","--complete","--skip","--repair","--retry","--media-id"].includes(k)) throw Error("unknown option: "+k);
+    if(k==="--validator-passed"){o.validatorPassed=true;continue;}
+    if(!["--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id"].includes(k)) throw Error("unknown option: "+k);
     const v=rest.shift();if(!v||v.startsWith("--"))throw Error("missing value for "+k);
     if(k==="--channels")o.channels=v.split(",").sort();
     else if(k==="--media-id")o.mediaId=v;
+    else if(k==="--failure-class")o.failureClass=v;
+    else if(k==="--diagnostic")o.diagnostic=v.replace(/\s+/gu," ").trim().slice(0,1000);
     else o[k.slice(2)]=v;
   }
   if(o.channels.some(c=>!["blog","wechat"].includes(c))||new Set(o.channels).size!==o.channels.length)throw Error("invalid channels");
@@ -39,9 +44,12 @@ function parse(argv) {
   if(o.through&&!workflow.stages.some(s=>s.id===o.through&&s.id!=="publish"))throw Error("invalid through stage");
   if(o.through&&o.channels.length)throw Error("--through and --channels are mutually exclusive");
   if(o.through&&o.handoff)throw Error("--through and --handoff-after-freeze are mutually exclusive");
-  if([o.complete,o.skip,o.repair,o.retry].filter(Boolean).length>1)throw Error("choose exactly one acknowledgement or repair");
-  if((o.mediaId||o.confirmed)&&!o.complete)throw Error("draft confirmation requires --complete");
+  if([o.complete,o.fail,o.skip,o.repair,o.retry].filter(Boolean).length>1)throw Error("choose exactly one acknowledgement, failure report or repair");
+  if((o.mediaId||o.confirmed||o.validatorPassed)&&!o.complete)throw Error("completion confirmation requires --complete");
   if(o.mediaId&&(!/^[A-Za-z0-9_-]{1,256}$/u.test(o.mediaId)))throw Error("invalid media id");
+  if(o.failureClass&&!o.fail)throw Error("--failure-class requires --fail");
+  if(o.diagnostic&&!o.fail)throw Error("--diagnostic requires --fail");
+  if(o.fail&&!NATIVE_FAILURE_CLASSES.has(o.failureClass))throw Error("--fail requires a canonical native-validator failure class");
   return o;
 }
 const emit = (result, code=0) => {console.log(JSON.stringify(result,null,2));process.exitCode=code;return result;};
@@ -72,10 +80,46 @@ function claimDiagnostic(base,coverage) {
   }
   return result;
 }
+function recordLayoutFailure(cursor, failureClass, diagnostic = "") {
+  if (!FAILURE_CLASSES.has(failureClass)) throw Error("unknown layout failure class: " + failureClass);
+  const history = (cursor.recovery?.history ?? []).map(item => ({ ...item }));
+  let record = history.find(item => item.failure_class === failureClass);
+  if (!record) {
+    record = { failure_class: failureClass, attempts: 0, diagnostic: "" };
+    history.push(record);
+  }
+  record.diagnostic = String(diagnostic ?? "").replace(/\s+/gu, " ").trim().slice(0, 1000);
+  cursor.recovery = { owner: "build.layout", failure_class: failureClass, attempts: record.attempts, history: history.slice(-24) };
+  return { attempts: record.attempts, diagnostic: record.diagnostic, repairAllowed: record.attempts === 0 };
+}
+function consumeLayoutRepair(cursor) {
+  const recovery = cursor.recovery;
+  const record = recovery?.history?.find(item => item.failure_class === recovery.failure_class);
+  if (!record || record.attempts >= 1) return false;
+  record.attempts += 1;
+  recovery.attempts = record.attempts;
+  return true;
+}
+function layoutFailureFromCommand(result) {
+  const output = [result.error, result.stderr, result.stdout].filter(Boolean).join("\n");
+  if (!/recovery_hint:\s*owner-local-repair|WeChat structural parity validator failed|gzh-design fidelity Gate failed/iu.test(output)) return null;
+  const declared = /failure_class:\s*([a-z0-9/-]+)/iu.exec(output)?.[1];
+  const failureClass = FAILURE_CLASSES.has(declared) ? declared
+    : /gzh-design fidelity Gate failed/iu.test(output) ? "gzh-design/fidelity"
+    : /WeChat structural parity validator failed/iu.test(output) ? "structural-parity/other"
+    : "gzh-design/html";
+  return { failureClass, diagnostic: output.slice(-1600).replace(/\s+/gu, " ").trim().slice(-1000) };
+}
 function validateCursor(c,stage) {
   if(!c||c.stage!==stage.id||c.revision!==revision||!Number.isInteger(c.index)||c.index<0||c.index>stage.actions.length)throw Error("invalid or outdated workflow cursor; preserve state and resolve the recorded task before migration");
   if(c.pending&&(!stage.actions[c.index]||stage.actions[c.index].id!==c.pending.id||typeof c.pending.token!=="string"||!["semantic","external-command"].includes(c.pending.kind)))throw Error("invalid pending task; preserve state");
-  if(c.returnTo!==undefined&&(!Number.isInteger(c.returnTo)||c.returnTo<=c.index||c.returnTo>=stage.actions.length))throw Error("invalid repair cursor");
+  if(c.returnTo!==undefined&&(!Number.isInteger(c.returnTo)||c.returnTo<c.index||c.returnTo>=stage.actions.length||(c.returnTo===c.index&&!(stage.id==="build"&&c.pending?.id==="build.layout"))))throw Error("invalid repair cursor");
+  if(c.recovery!==undefined){
+    const r=c.recovery;
+    if(!r||r.owner!=="build.layout"||!FAILURE_CLASSES.has(r.failure_class)||!Number.isInteger(r.attempts)||![0,1].includes(r.attempts)||!Array.isArray(r.history)||r.history.length>24||r.history.some(item=>!item||!FAILURE_CLASSES.has(item.failure_class)||!Number.isInteger(item.attempts)||![0,1].includes(item.attempts)||typeof item.diagnostic!=="string"||item.diagnostic.length>1000))throw Error("invalid layout recovery checkpoint; preserve state");
+    const current=r.history.find(item=>item.failure_class===r.failure_class);
+    if(!current||current.attempts!==r.attempts)throw Error("inconsistent layout recovery checkpoint; preserve state");
+  }
   if(stage.id==="publish"&&(!Array.isArray(c.channels)||c.channels.some(v=>!["blog","wechat"].includes(v))))throw Error("invalid publication scope");
 }
 function freshCursor(stage,channels){return {revision,stage:stage.id,index:0,...(stage.id==="publish"?{channels}:{} )};}
@@ -95,8 +139,10 @@ function taskPayload(stage,action,base,cursor,resumed,state){
   return {status:"ACTION_REQUIRED",stage:stage.id,action:{
     id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
     task:action.task,inputs:(action.inputs??[]).map(p=>resolve(base,p)),outputs:action.outputs??[],
-    references:[...(action.references??stage.references),...((action.strategy??stage.strategy)?["references/strategy-"+state.strategy+".md"]:[])].map(p=>resolve(skillDir,p)),
+    references:[...(action.references??[]),...((action.strategy??stage.strategy)?["references/strategy-"+state.strategy+".md"]:[])].map(p=>resolve(skillDir,p)),
     ...(action.capsule?{capsule:action.capsule}:{}),...(action.when?{when:action.when}:{}),
+    ...(action.id==="build.layout"?{completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>."}:{}),
+    ...(cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
     ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft if the native mode has no id."}:{}),
     ...(resumed?{resume:"Existing task was already dispatched. Inspect existing output; reuse it if valid. Do not repeat an uncertain external effect. For WeChat, reconcile the existing draft before acknowledgement; if creation cannot be ruled out, stop."}:{}),
@@ -114,7 +160,7 @@ function main(o){
     if(!state&&!o.strategy)throw Error("initialize with --strategy reader-response|tutorial|news-digest");
     if(o.strategy&&state?.strategy&&state.strategy!==o.strategy)throw Error("existing strategy cannot be silently changed");
     state=initState(o.slug,o.strategy);
-    let request=o.complete?"complete":o.skip?"skip":o.repair?"repair":o.retry?"retry":null;
+    let request=o.complete?"complete":o.fail?"fail":o.skip?"skip":o.repair?"repair":o.retry?"retry":null;
     for(let loop=0;loop<80;loop++){
       state=readState(o.slug);
       let step=nextStep(o.slug);
@@ -153,11 +199,18 @@ function main(o){
       if(route.blocked.length)return blocked(stage.id,route.blocked.join("; "));
       const eligible=new Map(route.actions.map(a=>[a.id,a]));
       if(request==="repair"){
-        if(!c.failed||c.pending)throw Error("repair requires a failed deterministic Gate and no pending task");
+        if(!c.failed||c.pending)throw Error("repair requires a failed Gate or reported Specialist failure and no pending task");
         const index=stage.actions.findIndex(a=>a.id===o.repair),target=eligible.get(o.repair);
-        if(index<0||index>=c.index||!target||target.command||target.mode==="backend"||stage.id==="publish")throw Error("repair must name an earlier semantic owner of the current stage");
+        const sameActionRetry=stage.id==="build"&&target?.id==="build.layout"&&c.failed==="build.layout";
+        if(index<0||(!sameActionRetry&&index>=c.index)||!target||target.command||target.mode==="backend"||stage.id==="publish")throw Error("repair must name an earlier semantic owner, or the currently failed build.layout owner");
+        let recovery;
+        if(stage.id==="build"&&target.id==="build.layout"){
+          if(c.recovery?.owner!=="build.layout")return blocked(stage.id,"build.layout repair is allowed only after a classified gzh-design failure report or owner-local Gate diagnostic.",{failed_action:c.failed,repair_allowed:false});
+          if(!consumeLayoutRepair(c))return blocked(stage.id,"this failure class has already consumed its one owner-local repair; stop and report BLOCKED.",{failed_action:c.failed,failure_class:c.recovery.failure_class,repair_attempts:c.recovery.attempts,repair_allowed:false});
+          recovery=JSON.parse(JSON.stringify(c.recovery));
+        }
         const returnTo=(stage.id==="visuals"||stage.id==="build"&&target.id==="build.layout")?c.index:undefined;
-        c={...freshCursor(stage,o.channels),index,...(returnTo!==undefined?{returnTo}:{})};
+        c={...freshCursor(stage,o.channels),index,...(returnTo!==undefined?{returnTo}:{}),...(recovery?{recovery}:{})};
         saveCursor(o.slug,c);request=null;continue;
       }
       if(c.pending?.kind==="external-command"){
@@ -182,6 +235,17 @@ function main(o){
           }
           return blocked(stage.id,"pending task no longer matches current artifact or publication conditions; reconcile its existing output before resuming");
         }
+        if(request==="fail"){
+          if(c.pending.kind!=="semantic"||a?.id!=="build.layout")throw Error("--fail is supported only for a pending build.layout Specialist action");
+          if(o.fail!==c.pending.token)throw Error("stale or mismatched failure-report token");
+          const recovery=recordLayoutFailure(c,o.failureClass,o.diagnostic??"");
+          delete c.pending;delete c.returnTo;c.failed=a.id;saveCursor(o.slug,c);
+          return blocked(stage.id,recovery.repairAllowed
+            ?"native gzh-design validator failed; one owner-local repair is available for this failure class."
+            :"the same failure class has already consumed its one local repair; stop and report BLOCKED.",
+            {failed_action:a.id,failure_class:o.failureClass,repair_attempts:recovery.attempts,repair_allowed:recovery.repairAllowed,
+              diagnostic:{code:"NATIVE_VALIDATOR_FAILED",owner:"build.layout",failure_class:o.failureClass,summary:recovery.diagnostic}});
+        }
         if(a.id==="publish.wechat"&&request==="retry"){
           if(o.retry!==c.pending.token)throw Error("stale retry token");
           assertFinalizedArtifactFreshness(base);
@@ -190,10 +254,12 @@ function main(o){
         }
         if(a.id==="publish.wechat"&&!request)return blocked(stage.id,"WeChat draft creation outcome is unknown. Inspect the native draft box; acknowledge actual existing success with --complete TOKEN and media id/confirmed draft, or --retry TOKEN only after independently establishing no draft was created.",{action:a.id,token:c.pending.token});
         if(!request){const result=taskPayload(stage,a,base,c,true,state);return emit(result,result.status==="BLOCKED"?2:0);}
-        if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion or permitted skip");
+        if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion, permitted skip, or a supported failure report");
         if((o.complete??o.skip)!==c.pending.token)throw Error("stale or mismatched task token");
         if(request==="skip"&&!a.skippable)throw Error("mandatory task cannot be skipped");
         if((o.mediaId||o.confirmed)&&a.id!=="publish.wechat")throw Error("draft confirmation is only valid for WeChat");
+        if(o.validatorPassed&&a.id!=="build.layout")throw Error("--validator-passed is only valid when completing build.layout");
+        if(request==="complete"&&a.id==="build.layout"&&!o.validatorPassed)throw Error("native gzh-design validator success must be explicitly reported with --validator-passed before completing build.layout");
         if(request==="complete"){
           const absent=(a.inputs??[]).filter(p=>!existsSync(resolve(base,p)));
           if(absent.length)return blocked(stage.id,"missing task input: "+absent.join(", "),{action:a.id});
@@ -265,7 +331,15 @@ function main(o){
         if(action.id==="publish.blog"&&result.code===3){
           try{const line=result.stderr.split("\n").find(l=>l.startsWith("publish-blog: VERIFY_FAILED "));const data=JSON.parse(line.slice("publish-blog: VERIFY_FAILED ".length));detail={code:"BLOG_VERIFY_FAILED",error:"Repository verification failed before commit; repair the reported check and resume.",log:data.log,summary:data.summary};}catch{}
         }
-        return blocked(stage.id,detail?.error??diagnostic(result),{failed_action:action.id,...(detail?{diagnostic:detail}:{}),...(c.pending?{token:c.pending.token,external_effect_uncertain:true}:{})});
+        if(action.id==="build.finalize"){
+          const layoutFailure=layoutFailureFromCommand(result);
+          if(layoutFailure){
+            const recovery=recordLayoutFailure(c,layoutFailure.failureClass,layoutFailure.diagnostic);
+            detail={code:"GZH_LAYOUT_FAILURE",owner:"build.layout",failure_class:layoutFailure.failureClass,repair_attempts:recovery.attempts,repair_allowed:recovery.repairAllowed,
+              error:recovery.repairAllowed?"gzh-design output failed a parent Gate; one owner-local repair is available for this failure class.":"the same gzh-design failure class recurred after its one local repair; stop and report BLOCKED.",summary:recovery.diagnostic};
+          }
+        }
+        return blocked(stage.id,detail?.error??diagnostic(result),{failed_action:action.id,...(detail?{diagnostic:detail}:{}),...(detail?.owner?{failure_class:detail.failure_class,repair_attempts:detail.repair_attempts,repair_allowed:detail.repair_allowed}:{}),...(c.pending?{token:c.pending.token,external_effect_uncertain:true}:{})});
       }
       delete c.pending;delete c.failed;
       if(action.id==="publish.prepare-wechat"){

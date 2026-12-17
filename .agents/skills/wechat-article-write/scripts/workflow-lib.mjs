@@ -32,6 +32,7 @@ export function validateWorkflow(def = workflow, base = skillDir) {
       if (typeof action.id !== "string" || !action.id.startsWith(stage.id+".") || !/^[a-z-]+\.[a-z-]+$/u.test(action.id) || actionIds.has(action.id)) errors.push("invalid or duplicate action id: " + action.id);
       actionIds.add(action.id);
       if (!action.command && action.mode !== "backend" && (!Array.isArray(action.inputs) || !Array.isArray(action.outputs))) errors.push("missing semantic artifact contract: "+action.id);
+      if (!action.command && action.mode !== "backend" && (!Array.isArray(action.references) || action.references.length === 0)) errors.push("semantic action must declare action-scoped references: "+action.id);
       if (action.references!==undefined && (!Array.isArray(action.references)||action.references.some(ref=>typeof ref!=="string"||!/^references\/[a-z-]+\.md$/u.test(ref)||!existsSync(resolve(base,ref))))) errors.push("invalid action reference: "+action.id);
       if (action.strategy!==undefined && (typeof action.strategy!=="boolean"||action.strategy&&!stage.strategy)) errors.push("invalid action strategy: "+action.id);
       if (action.skippable && (action.mode !== "conditional" || !action.when || action.condition)) errors.push("invalid skippable action: "+action.id);
