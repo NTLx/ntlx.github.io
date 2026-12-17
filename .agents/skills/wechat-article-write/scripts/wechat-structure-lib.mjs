@@ -248,11 +248,97 @@ function truncateDiagnostic(value) {
   return `${compact.slice(0, DIAGNOSTIC_SAMPLE_LENGTH - 3)}...`;
 }
 
+const UNICODE_CONTEXT_RADIUS = 12;
+const UNICODE_DIFF_MAX_CELLS = 2_000_000;
+
+/** Find a close visible-text substring using Unicode code points, not UTF-16 units. */
+function nearestUnicodeCandidate(expectedText, actualScope) {
+  const expected = Array.from(String(expectedText ?? ""));
+  const actual = Array.from(String(actualScope ?? ""));
+  if (expected.length < 8 || actual.length === 0 || expected.length * actual.length > UNICODE_DIFF_MAX_CELLS) return null;
+  let previous = new Array(actual.length + 1).fill(0);
+  let previousStarts = Array.from({ length: actual.length + 1 }, (_value, index) => index);
+  for (let i = 1; i <= expected.length; i += 1) {
+    const current = new Array(actual.length + 1);
+    const currentStarts = new Array(actual.length + 1);
+    current[0] = i;
+    currentStarts[0] = 0;
+    for (let j = 1; j <= actual.length; j += 1) {
+      let cost = previous[j - 1] + (expected[i - 1] === actual[j - 1] ? 0 : 1);
+      let start = previousStarts[j - 1];
+      const deletion = previous[j] + 1;
+      if (deletion < cost) { cost = deletion; start = previousStarts[j]; }
+      const insertion = current[j - 1] + 1;
+      if (insertion < cost) { cost = insertion; start = currentStarts[j - 1]; }
+      current[j] = cost;
+      currentStarts[j] = start;
+    }
+    previous = current;
+    previousStarts = currentStarts;
+  }
+  let best = null;
+  for (let end = 1; end <= actual.length; end += 1) {
+    const start = previousStarts[end];
+    const candidate = { distance: previous[end], start, end, length_delta: Math.abs((end - start) - expected.length) };
+    if (!best || candidate.distance < best.distance
+      || candidate.distance === best.distance && candidate.length_delta < best.length_delta
+      || candidate.distance === best.distance && candidate.length_delta === best.length_delta && candidate.start < best.start) best = candidate;
+  }
+  const tolerance = Math.min(6, Math.max(1, Math.ceil(expected.length * 0.06)));
+  if (!best || best.distance > tolerance) return null;
+  return { ...best, text: actual.slice(best.start, best.end).join("") };
+}
+
+function unicodeLabel(character) {
+  if (character === null) return "(missing)";
+  const codePoint = character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+  return JSON.stringify(character) + " U+" + codePoint;
+}
+
+function unicodeContext(characters, offset) {
+  const start = Math.max(0, offset - UNICODE_CONTEXT_RADIUS);
+  const end = Math.min(characters.length, offset + UNICODE_CONTEXT_RADIUS + 1);
+  return (start > 0 ? "…" : "") + characters.slice(start, end).join("") + (end < characters.length ? "…" : "");
+}
+
+/** Offsets count Unicode code points in normalized visible text, not UTF-16 code units. */
+function firstUnicodeMismatch(expectedText, actualText, { sectionIndex = 0, blockIndex = 0, htmlOffset = 0 } = {}) {
+  const expected = Array.from(String(expectedText ?? ""));
+  const actual = Array.from(String(actualText ?? ""));
+  let offset = 0;
+  while (offset < expected.length && offset < actual.length && expected[offset] === actual[offset]) offset += 1;
+  if (offset === expected.length && offset === actual.length) return null;
+  let expectedCharacter = expected[offset] ?? null;
+  let actualCharacter = actual[offset] ?? null;
+  let operation = "replace";
+  if (expectedCharacter !== null && actualCharacter !== null
+    && expected.slice(offset + 1).join("") === actual.slice(offset).join("")) {
+    operation = "delete-from-html"; actualCharacter = null;
+  } else if (expectedCharacter !== null && actualCharacter !== null
+    && expected.slice(offset).join("") === actual.slice(offset + 1).join("")) {
+    operation = "insert-in-html"; expectedCharacter = null;
+  } else if (expectedCharacter === null) operation = "insert-in-html";
+  else if (actualCharacter === null) operation = "delete-from-html";
+  return {
+    section: formatSection(sectionIndex), block: blockIndex, operation,
+    offset_unit: "Unicode code points; source block / HTML comparison scope (not raw file offsets)",
+    source_offset: offset, html_offset: htmlOffset + offset,
+    expected: unicodeLabel(expectedCharacter), actual: unicodeLabel(actualCharacter),
+    source_context: unicodeContext(expected, offset), html_context: unicodeContext(actual, offset),
+  };
+}
+
+function findNearestUnicodeMismatch(expectedText, actualScope, metadata) {
+  const candidate = nearestUnicodeCandidate(expectedText, actualScope);
+  if (!candidate) return null;
+  return firstUnicodeMismatch(expectedText, candidate.text, { ...metadata, htmlOffset: candidate.start });
+}
+
 /**
  * Keep parity diagnostics useful to the parent without returning the full error set.
  * The validator still computes every error before this presentation boundary.
  */
-export function summarizeStructuralErrors(errors, sampleLimit = DIAGNOSTIC_SAMPLE_LIMIT) {
+export function summarizeStructuralErrors(errors, sampleLimit = DIAGNOSTIC_SAMPLE_LIMIT, unicodeMismatch = null) {
   const all = Array.from(errors ?? [], error => String(error));
   const counts = {
     missing_blocks: all.filter(error => /^substantive block \d+(?: \([^)]*\))? missing/iu.test(error)).length,
@@ -305,7 +391,21 @@ export function summarizeStructuralErrors(errors, sampleLimit = DIAGNOSTIC_SAMPL
     "samples:",
     ...samples.map(sample => `- ${sample}`),
   ];
-  return { failure_class: failureClass, counts, samples, message: lines.join("\n") };
+  if (unicodeMismatch) {
+    lines.push(
+      "first_unicode_mismatch:",
+      `  section: ${unicodeMismatch.section}`,
+      `  block: ${unicodeMismatch.block}`,
+      `  offset_unit: ${unicodeMismatch.offset_unit}`,
+      `  source_offset: ${unicodeMismatch.source_offset}`,
+      `  html_offset: ${unicodeMismatch.html_offset}`,
+      `  expected: ${unicodeMismatch.expected}`,
+      `  actual: ${unicodeMismatch.actual}`,
+      `  source_context: ${JSON.stringify(unicodeMismatch.source_context)}`,
+      `  html_context: ${JSON.stringify(unicodeMismatch.html_context)}`,
+    );
+  }
+  return { failure_class: failureClass, counts, samples, message: lines.join("\n"), ...(unicodeMismatch ? { unicode_mismatch: unicodeMismatch } : {}) };
 }
 
 /** Turn HTML heading positions into per-section text windows; index 0 is the lead area. */
@@ -325,6 +425,9 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
   const htmlHeadingTags = headingTagSequence(html);
   const htmlSubstantiveHeadings = substantiveHtmlHeadings(htmlHeadingTags, source.headings);
   const errors = [];
+  let unicodeMismatch = null;
+  let unicodeSearches = 0;
+  const tryUnicode = (expected, actual, metadata) => unicodeSearches++ < 4 ? findNearestUnicodeMismatch(expected, actual, metadata) : null;
 
   // Heading positions are needed both to window body text and to place images, so
   // resolve them once up front.
@@ -365,6 +468,7 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
       const actual = htmlCodeBlocks[codeIndex++];
       if (actual && actual.text === entry.text &&
           (actual.section_index === null || actual.section_index === entry.section_index)) continue;
+      if (actual && !unicodeMismatch) unicodeMismatch = firstUnicodeMismatch(entry.text, actual.text, { sectionIndex: entry.section_index, blockIndex: index + 1 });
       errors.push(`substantive block ${index + 1} (code) missing or reordered in ${formatSection(entry.section_index)}`);
       continue;
     }
@@ -380,6 +484,7 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
     if (tableCells) {
       const missingCells = tableCells.filter((cell) => !scopeText.includes(normalizeVisibleText(cell)));
       if (missingCells.length === 0) continue;
+      unicodeMismatch ??= tryUnicode(normalizeVisibleText(missingCells[0]), scopeText, { sectionIndex: entry.section_index, blockIndex: index + 1 });
       errors.push(`substantive block ${index + 1} missing from HTML: "table cell ${truncateFragment(missingCells[0])}"`);
       continue;
     }
@@ -393,6 +498,7 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
       ...urls.filter((url) => !flattened.normalized.includes(url)),
     ];
     if (missing.length === 0) continue;
+    unicodeMismatch ??= tryUnicode(needle, scopeText, { sectionIndex: entry.section_index, blockIndex: index + 1 });
     const label = `substantive block ${index + 1}`;
     // Separate "lost" from "moved into another section" so the failure is actionable.
     const moved = scope ? missing.filter((fragment) => flattened.normalized.includes(fragment)) : [];
@@ -497,7 +603,7 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
     errors.push(`${LEAD_INFOGRAPHIC} expected in lead section but found after section ${htmlHeadInfo[0].section_index}`);
   }
 
-  const diagnostic = errors.length > 0 ? summarizeStructuralErrors(errors) : null;
+  const diagnostic = errors.length > 0 ? summarizeStructuralErrors(errors, DIAGNOSTIC_SAMPLE_LIMIT, unicodeMismatch) : null;
   return {
     ok: errors.length === 0,
     // Keep the public error surface bounded. The complete `errors` array is
