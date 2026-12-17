@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { validateWorkflow } from "../scripts/workflow-lib.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -55,6 +56,15 @@ describe("orchestration contract", () => {
     expect(readFileSync(resolve(skillDir,"scripts","step3-polish.mjs"),"utf8")).toContain("checkClaimCoverage");
   });
 
+  test("requires action-scoped references and explicit conflict arbitration", () => {
+    const invalid=structuredClone(workflow);
+    delete invalid.stages[0].actions[0].references;
+    expect(validateWorkflow(invalid)).toContain("semantic action must declare action-scoped references: research.collect");
+    expect(skill).toContain("same-priority rules conflict");
+    expect(skill).toContain("stop the affected action");
+    expect(gzhAdapter).toContain("--validator-passed");
+    expect(gzhAdapter).toContain("--fail <token>");
+  });
   test("keeps mandatory Specialist workflows without requiring isolated Executors", () => {
     const routes = allActions.filter(a => a.skill).map(a => [a.skill,a.mode]);
     expect(routes).toEqual([["humanizer-zh","required"],["baoyu-cover-image","required"],["baoyu-infographic","required"],["baoyu-article-illustrator","required"],["baoyu-image-gen","backend"],["baoyu-compress-image","conditional"],["github-image-hosting","conditional"],["gzh-design","required"],["baoyu-post-to-wechat","conditional"]]);

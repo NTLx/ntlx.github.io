@@ -28,7 +28,8 @@ owner，不能让 gzh-design 或其它 Skill 代修。
 | mandatory Skill unavailable | 当前 unit `BLOCKED`，不使用 fallback |
 | Step 5 prepared | Main → `gzh-design` → HTML validator/preview → build-finalize Gate |
 | gzh 或 Step 5 Skill-owned structural/integrity 失败 | Main → same `gzh-design` Skill → owner-local repair → native validator/preview → finalize |
-| owner-local repair 仍失败 | 按 gzh adapter 的停止条件处理，不自动整页重做 |
+| native validator 失败 | `--fail TOKEN --failure-class native-validator/<class> --diagnostic <summary>`；仅在 `repair_allowed: true` 时执行 `--repair build.layout`；成功后 `--complete TOKEN --validator-passed` |
+| owner-local repair 仍失败 | 同一 failure class 再次出现即 BLOCKED；不自动整页重做，不切换主题 |
 | 图床网络失败 | Main 重试 `github-image-hosting` → Step 5A Gate |
 | primary source already published | 按 originality-policy 更新已有文章或停止；多来源任务仅在实际移除已覆盖写作对象后重跑，不能改 provenance 绕过去重 |
 | specialist artifact 需要修改 | 回到原 Skill owner，以 frozen input 重做 → 原 Gate |
@@ -50,7 +51,7 @@ samples:
 ```
 
 
-Controller 失败后默认重跑当前确定性 Gate。若需要前面的语义 owner，使用 `--repair <action-id>`；visuals / gzh layout 局部修复后回到失败 Gate，不重新执行其它已完成的视觉 owner。未发生发布活动时，若故意修改上游冻结内容，先保留产物，再以 `state.mjs fail <slug> <owning-step> <reason>` 清除旧控制游标并请求回到真实 owner（禁止手工 done），调用 controller 恢复。已有发布活动时不得用通用 fail 回滚发布检查点，按明确的更新或恢复任务处理。若当前有未解决的外部写入，先核对发布证据，不回退或重复发送。陈旧 `.workflow.lock` 只在核实记录的进程已退出且没有并发调用后移除。
+Controller 失败后默认重跑当前确定性 Gate。已报告的 native layout failure 必须显式 repair，不自动重新派发。Unicode diagnostic 若找到相近文本，会给出 Unicode code point、block/section 内偏移和短上下文；这是定位提示，不是自动修复，也不是原始 HTML 字节偏移。若需要前面的语义 owner，使用 `--repair <action-id>`；visuals / gzh layout 局部修复后回到失败 Gate，不重新执行其它已完成的视觉 owner。未发生发布活动时，若故意修改上游冻结内容，先保留产物，再以 `state.mjs fail <slug> <owning-step> <reason>` 清除旧控制游标并请求回到真实 owner（禁止手工 done），调用 controller 恢复。已有发布活动时不得用通用 fail 回滚发布检查点，按明确的更新或恢复任务处理。若当前有未解决的外部写入，先核对发布证据，不回退或重复发送。陈旧 `.workflow.lock` 只在核实记录的进程已退出且没有并发调用后移除。
 
 博客 VERIFY_FAILED 直接查看返回的失败摘要；需要更多证据时读取当前 post/blog-verify.log 的命中段，不重复执行完整验证。已创建 commit 时优先核验完整 SHA、目标内容和 origin/main；短 SHA 由 reconciliation 解析。不得从模糊的 push 错误推断没有外部副作用。
 

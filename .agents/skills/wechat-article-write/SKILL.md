@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "5.2.0"
+  version: "5.3.0"
 ---
 
 # 微信公众号文章写作
@@ -36,6 +36,7 @@ On resume omit `--strategy`. Add `--channels blog,wechat`, `--channels blog`, or
 only for user-authorized publication; keep that scope on every call. Omit channels to stop at
 READY_FOR_PUBLICATION. Use `--through research|draft|humanization|visuals|build` for a partial task.
 The controller runs registered deterministic commands itself; it returns one semantic task at a time.
+Semantic actions declare action-scoped references; no fallback to stage-wide context.
 For a Harness with beneficial native fresh-context handoff, add `--handoff-after-freeze` to calls through
 text freeze. HANDOFF_READY returns a verified frozen-draft path/hash and exact resume argv. Transfer
 only this capsule, actual user authorization and outstanding visual/platform requirements to the receiving
@@ -46,12 +47,13 @@ context. Resume without the flag; same-context resume remains valid. No forced n
   if the Harness has no Skill tool). Inspect actual output; do not just load the Skill. Reuse valid
   artifacts on resume. An acknowledgement is control progress, never proof of invocation.
 - Complete the task by calling the same controller with `--complete <token>` and the original scope.
+  For `build.layout`, add `--validator-passed` only after the native validator reports zero ERRORs and the matching preview exists. Report native failures with `--fail <token> --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <summary>`; do not acknowledge a failed task. Follow the returned `repair_allowed` flag.
   For a conditional task explicitly marked skippable, use `--skip <token>` only when unnecessary.
   For actual WeChat draft success, pass the returned media id with `--media-id <id>`, or
   `--confirmed-draft` when the native mode has no id. Never infer remote success from local files.
 - BLOCKED: inspect the actual diagnostic and references/troubleshooting.md, repair the owning input
-  and rerun the controller. Use `--repair <action-id>` only for a failed Gate that needs its earlier
-  semantic owner. Do not resubmit uncertain remote writes. Use `--retry <token>` only after
+  and rerun the controller. Use `--repair <action-id>` for a failed Gate that needs its earlier
+  semantic owner, or a reported `build.layout` failure when repair is allowed. Do not resubmit uncertain remote writes. Use `--retry <token>` only after
   verifying no external side effect occurred. Stop on unresolved ambiguity.
 - DONE / STOPPED / READY_FOR_PUBLICATION: report confirmed results and stop at the requested boundary.
 
@@ -72,7 +74,8 @@ WeChat retains the blog-first Gate. Never publish an unauthorized channel or fab
 
 User authorization, source truth, privacy, and deterministic project invariants are non-negotiable.
 A Specialist owns its native professional workflow within the supplied input/output contract.
-Project adapters narrow conflicting defaults explicitly; aesthetic guidance is advisory.
+Project adapters narrow conflicting defaults explicitly within their stated scope; unoverridden native defaults remain authoritative. Aesthetic guidance is advisory.
+If same-priority rules conflict, their owner is unclear, or no explicit override resolves the conflict, stop the affected action. Report the conflicting rules and their sources; preserve artifacts. Ask only when a genuine user decision or authorization is required. Do not continue on a best-effort basis or silently change the frozen source.
 Do not satisfy stylistic instructions by changing frozen source. In particular, pass the gzh-design
 adapter's content-preserving invocation capsule (emitted by the router) verbatim before layout or local repair.
 Native platform errors remain blocking. Do not bypass or weaken Gates.

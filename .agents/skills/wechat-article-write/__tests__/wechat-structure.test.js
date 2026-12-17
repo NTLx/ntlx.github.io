@@ -108,6 +108,21 @@ title: 表格测试
     expect(result.diagnostic.samples.every((sample) => sample.length <= 160)).toBe(true);
   });
 
+  test("reports a Unicode code-point mismatch without weakening parity", () => {
+    const original = "前置 emoji 😀，字段 A：必须保留。";
+    const mutated = "前置 emoji 😀，字段 A】必须保留。";
+    const sourceMarkdown = "---\ntitle: Unicode 差异\n---\n\n## A\n\n" + original + "\n";
+    const html = "<section><h2>A</h2><p>" + mutated + "</p></section>";
+    const result = validateWechatStructuralParity(sourceMarkdown, html);
+    expect(result.ok).toBe(false);
+    const mismatch=result.diagnostic.unicode_mismatch;
+    expect(mismatch).toMatchObject({section:"section 1",block:1,operation:"replace",expected:'"：" U+FF1A',actual:'"】" U+3011'});
+    expect(mismatch.source_offset).toBe(Array.from(original.replace(/\s+/gu,"")).indexOf("："));
+    expect(Array.from(mismatch.source_context).length).toBeLessThanOrEqual(27);
+    expect(Array.from(mismatch.html_context).length).toBeLessThanOrEqual(27);
+    expect(result.diagnostic.message).toContain("first_unicode_mismatch:");
+    expect(validateWechatStructuralParity(sourceMarkdown, html.replace("】","：")).ok).toBe(true);
+  });
   test("preserves source-visible apostrophes exactly", () => {
     const sourceMarkdown = `---\ntitle: 撇号\n---\n\n## A\n\nLenny's newsletter\n`;
     const preserved = '<section><p><span leaf="">A</span></p><p>Lenny\'s newsletter</p></section>';

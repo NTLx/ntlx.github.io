@@ -140,6 +140,34 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(r.status).not.toBe(0);expect(r.stderr).toContain("completed Step 1");
     expect(existsSync(fresh.statePath)).toBe(false);
   });
+  test("native layout reports failure and permits exactly one explicit repair per class",()=>{
+    const f=fixture(4);
+    mkdirSync(join(f.dir,"imgs"),{recursive:true});
+    f.write("cover.png","synthetic cover");
+    f.write("visual-draft.md",draft);
+    f.write("article.md",draft);
+    f.write("article-wechat-source.md",draft);
+    f.write("image-map.json","{}");
+    writePreparedArtifactManifest(f.dir);
+    const first=action(f.run(),"build.layout");
+    expect(first.action.references).toHaveLength(1);
+    blocked(f.ack(first));
+    const before=readFileSync(f.statePath,"utf8");
+    blocked(f.run("--fail","wrong","--failure-class","native-validator/format"));
+    expect(readFileSync(f.statePath,"utf8")).toBe(before);
+    const failure=blocked(f.run("--fail",first.action.token,"--failure-class","native-validator/format","--diagnostic","quote delimiter"));
+    expect(failure.repair_allowed).toBe(true);
+    expect(blocked(f.run()).repair_allowed).toBe(true);
+    const repair=action(f.run("--repair","build.layout"),"build.layout");
+    expect(repair.action.recovery.repair_attempts).toBe(1);
+    expect(repair.action.recovery.diagnostic).toBe("quote delimiter");
+    expect(action(f.run(),"build.layout").action.token).toBe(repair.action.token);
+    const repeated=blocked(f.run("--fail",repair.action.token,"--failure-class","native-validator/format","--diagnostic","same defect"));
+    expect(repeated.repair_allowed).toBe(false);
+    expect(blocked(f.run()).repair_allowed).toBe(false);
+    expect(blocked(f.run("--repair","build.layout")).repair_allowed).toBe(false);
+    expect(f.readState().last_complete_step).toBe(4);
+  },15000);
   test("frozen text drift prevents dispatch before raster generation",()=>{
     const f=fixture(3);f.write("draft.md",draft+"changed");
     expect(blocked(f.run()).error).toContain("Step 3 checkpoint");

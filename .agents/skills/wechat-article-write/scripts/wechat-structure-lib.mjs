@@ -321,7 +321,7 @@ function firstUnicodeMismatch(expectedText, actualText, { sectionIndex = 0, bloc
   else if (actualCharacter === null) operation = "delete-from-html";
   return {
     section: formatSection(sectionIndex), block: blockIndex, operation,
-    offset_unit: "Unicode code points in normalized visible text",
+    offset_unit: "Unicode code points; source block / HTML comparison scope (not raw file offsets)",
     source_offset: offset, html_offset: htmlOffset + offset,
     expected: unicodeLabel(expectedCharacter), actual: unicodeLabel(actualCharacter),
     source_context: unicodeContext(expected, offset), html_context: unicodeContext(actual, offset),
@@ -426,6 +426,8 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
   const htmlSubstantiveHeadings = substantiveHtmlHeadings(htmlHeadingTags, source.headings);
   const errors = [];
   let unicodeMismatch = null;
+  let unicodeSearches = 0;
+  const tryUnicode = (expected, actual, metadata) => unicodeSearches++ < 4 ? findNearestUnicodeMismatch(expected, actual, metadata) : null;
 
   // Heading positions are needed both to window body text and to place images, so
   // resolve them once up front.
@@ -482,7 +484,7 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
     if (tableCells) {
       const missingCells = tableCells.filter((cell) => !scopeText.includes(normalizeVisibleText(cell)));
       if (missingCells.length === 0) continue;
-      unicodeMismatch ??= findNearestUnicodeMismatch(normalizeVisibleText(missingCells[0]), scopeText, { sectionIndex: entry.section_index, blockIndex: index + 1 });
+      unicodeMismatch ??= tryUnicode(normalizeVisibleText(missingCells[0]), scopeText, { sectionIndex: entry.section_index, blockIndex: index + 1 });
       errors.push(`substantive block ${index + 1} missing from HTML: "table cell ${truncateFragment(missingCells[0])}"`);
       continue;
     }
@@ -496,7 +498,7 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
       ...urls.filter((url) => !flattened.normalized.includes(url)),
     ];
     if (missing.length === 0) continue;
-    unicodeMismatch ??= findNearestUnicodeMismatch(needle, scopeText, { sectionIndex: entry.section_index, blockIndex: index + 1 });
+    unicodeMismatch ??= tryUnicode(needle, scopeText, { sectionIndex: entry.section_index, blockIndex: index + 1 });
     const label = `substantive block ${index + 1}`;
     // Separate "lost" from "moved into another section" so the failure is actionable.
     const moved = scope ? missing.filter((fragment) => flattened.normalized.includes(fragment)) : [];
