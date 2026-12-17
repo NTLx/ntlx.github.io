@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=https://skills.sh/schemas/config.json
+agents:
+  include: [codex, claude-code]
+  default: [codex, claude-code]
+mode: symlink
+lockfile: true
+gitignore: false

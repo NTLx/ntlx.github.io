@@ -1,92 +1,106 @@
 {
-  "version": 1,
   "skills": {
     "aihot": {
-      "source": "KKKKhazix/khazix-skills",
-      "sourceType": "github",
+      "commit": "d7d6b2b20e6372e9be012d57897b7113d49b4f96",
+      "computedHash": "cbe23b6d6b91412bdc42c13e22da2289c499d44955c51903853b2e42c29d0691",
       "skillPath": "aihot/SKILL.md",
-      "computedHash": "2bd80788aedc9bc21e757c2ba79a7d95312682a3b6408052385dc129c7ffbc7d"
+      "source": "KKKKhazix/khazix-skills",
+      "sourceType": "github"
     },
     "baoyu-article-illustrator": {
-      "source": "jimliu/baoyu-skills",
-      "sourceType": "github",
+      "commit": "bf1ff076e25f8da4a339eb1c8cf03361fea5ea4c",
+      "computedHash": "c4074f730816a79f0233e734e45ec8602f09551325f7f0272694d06c38241f2f",
       "skillPath": "skills/baoyu-article-illustrator/SKILL.md",
-      "computedHash": "eb75713fa4ba1d1f3cd7b5462dc869848ded250eb406b6618fd65aaeaaaf7b5e"
+      "source": "jimliu/baoyu-skills",
+      "sourceType": "github"
     },
     "baoyu-compress-image": {
-      "source": "jimliu/baoyu-skills",
-      "sourceType": "github",
+      "commit": "bf1ff076e25f8da4a339eb1c8cf03361fea5ea4c",
+      "computedHash": "4a479c1d7209c5b01717e90fb3d7961293b5fa408f2c7b6988d16ad1d66c2a2a",
       "skillPath": "skills/baoyu-compress-image/SKILL.md",
-      "computedHash": "30bc37968d803621e7833a469b722da6349665d7e80efb9a43d2f38b4928c570"
+      "source": "jimliu/baoyu-skills",
+      "sourceType": "github"
     },
     "baoyu-cover-image": {
-      "source": "jimliu/baoyu-skills",
-      "sourceType": "github",
+      "commit": "bf1ff076e25f8da4a339eb1c8cf03361fea5ea4c",
+      "computedHash": "e5808121a0484ad7c07ad5a61ed1bc3b5081ae0b55cee6f5a777840aa754e4d2",
       "skillPath": "skills/baoyu-cover-image/SKILL.md",
-      "computedHash": "578199513c1b92a3c27daa9df4b6f0030a3c1f8955c153ce93354ea8c99d2f6b"
+      "source": "jimliu/baoyu-skills",
+      "sourceType": "github"
     },
     "baoyu-image-gen": {
-      "source": "jimliu/baoyu-skills",
-      "sourceType": "github",
+      "commit": "bf1ff076e25f8da4a339eb1c8cf03361fea5ea4c",
+      "computedHash": "b80f9135cb85939d34599d0dfa28ee58c229cd3e7b61ccc6cc916856c9acb551",
       "skillPath": "skills/baoyu-image-gen/SKILL.md",
-      "computedHash": "90b3b4cd8ae115c3a8eedd69439485cb449b04879ac2c60ceaa7071ecddd44b2"
+      "source": "jimliu/baoyu-skills",
+      "sourceType": "github"
     },
     "baoyu-infographic": {
-      "source": "jimliu/baoyu-skills",
-      "sourceType": "github",
+      "commit": "bf1ff076e25f8da4a339eb1c8cf03361fea5ea4c",
+      "computedHash": "06e741635ae2f5db7133b69eeea0af1583436e2be364e6e6afc8b20dc9f74ce4",
       "skillPath": "skills/baoyu-infographic/SKILL.md",
-      "computedHash": "69a4a411476de945f9bc52c76799540aa6e84948ac981033706cacd0d53b62f5"
+      "source": "jimliu/baoyu-skills",
+      "sourceType": "github"
     },
     "baoyu-post-to-wechat": {
-      "source": "jimliu/baoyu-skills",
-      "sourceType": "github",
+      "commit": "bf1ff076e25f8da4a339eb1c8cf03361fea5ea4c",
+      "computedHash": "e5d8c2ec125e24fc0f1618271e5987cf465cd733dcefee6c7f2de31bdfdc5019",
       "skillPath": "skills/baoyu-post-to-wechat/SKILL.md",
-      "computedHash": "dd55c4674589436293e610f0bd3083cd6926cd05b6c9d30bb8bab446709fd02a"
+      "source": "jimliu/baoyu-skills",
+      "sourceType": "github"
     },
     "gzh-design": {
-      "source": "isjiamu/gzh-design-skill",
-      "sourceType": "github",
+      "commit": "750a50dffdc4abb5e853b98136dad13a57e64ce3",
+      "computedHash": "b9f522f72426c769ea3ef473ed2214b5b2f56edfc84a693b7a786525f750085f",
       "skillPath": "SKILL.md",
-      "computedHash": "cba0a35bcc639882029822c08d228a48b260b9ba761d8ceeeec1afc22b32b75d"
+      "source": "isjiamu/gzh-design-skill",
+      "sourceType": "github"
     },
     "human-writing": {
-      "source": "KKKKhazix/human-writing",
-      "sourceType": "github",
+      "commit": "288297b6c2d9b6df23e0ceb64888443f15cfbcc3",
+      "computedHash": "af839812275e3ae5ed3b2a18b440e99a1b561bdecc06213e7667ebcac1799cef",
       "skillPath": "human-writing/SKILL.md",
-      "computedHash": "1f5817f8943b77f4d8188e2f534b4f648f4c2fdcc7feb7d42c5f976c7ada8fc9"
+      "source": "KKKKhazix/human-writing",
+      "sourceType": "github"
     },
     "humanizer-zh": {
-      "source": "op7418/Humanizer-zh",
-      "sourceType": "github",
+      "commit": "f4518a8eab97b8bfebc66a89d34320a89bef6930",
+      "computedHash": "19fe06f48c6c540268b33c3f88b26439506fa4186d1c0b27fda57acb3876dd66",
       "skillPath": "SKILL.md",
-      "computedHash": "9813f49a01497e18c091593b44f98a26a5a6e278c1c3c73eaee76b5b701bc4d7"
+      "source": "op7418/Humanizer-zh",
+      "sourceType": "github"
     },
     "last30days": {
-      "source": "mvanhorn/last30days-skill",
-      "sourceType": "github",
+      "commit": "736e2ea715d52645f14542f448980166d49d5a05",
+      "computedHash": "8c2b679dd50e72e4980320387a3c3f0019d9ed80ba9750a2f156ae55c6bcdc8d",
       "skillPath": "skills/last30days/SKILL.md",
-      "computedHash": "77509d7cd1ae4d9c6c0285b384fb8bf47cd1c7a15650e121357f5db0b47655e7"
+      "source": "mvanhorn/last30days-skill",
+      "sourceType": "github"
     },
     "ljg-constraint": {
-      "source": "lijigang/ljg-skills",
+      "commit": "c84ca0d027db6442d408f1124d8553dcc6b2b29d",
+      "computedHash": "9e3d30be93b71ccd5064c4e46e8e05e47ae56e95fd2698519fed617b63d319da",
       "ref": "md",
-      "sourceType": "github",
       "skillPath": "skills/ljg-constraint/SKILL.md",
-      "computedHash": "5c9cfde7ac5469a13dacfdb045aa8205859f218bb70b463127691fa9f24286e3"
+      "source": "lijigang/ljg-skills",
+      "sourceType": "github"
     },
     "ljg-paper": {
-      "source": "lijigang/ljg-skills",
+      "commit": "c84ca0d027db6442d408f1124d8553dcc6b2b29d",
+      "computedHash": "f763b0c5e738dfbbf5ccf448642890828816ef976adf644272f7bf698452ba08",
       "ref": "md",
-      "sourceType": "github",
       "skillPath": "skills/ljg-paper/SKILL.md",
-      "computedHash": "aedb230ca212499165cb11c9ac263d8ba362786aaa2f0f3a126d8190c4043fbc"
+      "source": "lijigang/ljg-skills",
+      "sourceType": "github"
     },
     "ljg-structure": {
-      "source": "lijigang/ljg-skills",
+      "commit": "c84ca0d027db6442d408f1124d8553dcc6b2b29d",
+      "computedHash": "18492865b3f37f6039879a29853f3ed4caf36e32e3c9058ff1129af5df6fe9fd",
       "ref": "md",
-      "sourceType": "github",
       "skillPath": "skills/ljg-structure/SKILL.md",
-      "computedHash": "63ad3be47adae520d895fe64a1c3789230b4ccffa7955cbb97dddcc2398f5480"
+      "source": "lijigang/ljg-skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

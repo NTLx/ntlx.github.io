@@ -82,22 +82,22 @@ path-scoped 文件和 Skill reference；本文件只导航，不复制它们的�
 
 - 项目级 Skill 位于 `.agents/skills/<skill>/`，每个 Skill 以 `SKILL.md` 为入口，配套
   `scripts/` 和 `references/`；`.agents/skills/` 是 canonical source。
-- Skill 可通过 Skill 工具读取工作流，或按其文档用 `bun run` 执行脚本；用 `npx skills` 管理
-  安装版本，`skills-lock.json` 是安装锁，不是全技能 manifest。
-- `.claude/skills/<skill>` 等 runtime-specific discovery path 只能是指向 canonical source 的
-  thin alias / symlink，不得变成第二套 Skill 实现。
+- Codex 直接读取 `.agents/skills/`。Claude Code 通过位于 `.claude/skills/<skill>` 的相对软链接
+  读取同一份文件。项目只维护这两个客户端的入口，Skill 源码和相对软链接均纳入 Git。
+- 第三方 Skill 统一用 `npx skills` 安装、更新和恢复，来源和版本记录在 `skills-lock.json`。
+  `skills.config.yaml` 设置 Codex 和 Claude Code 为项目的允许及默认目标，并启用软链接。
+  从仓库根目录运行以下命令。
 
-一个 Skill 同时只能属于一种生命周期：
+  ```bash
+  npx skills add <owner/repo> --skill <name> --project --yes
+  npx skills update --project --yes
+  npx skills install --frozen-lockfile
+  npx skills list --agent codex claude-code
+  ```
 
-| 类别 | 判定 | 规则 |
-|---|---|---|
-| **custom** | frontmatter `metadata.author: NTLx` | 项目自建；遵循 Agent Skills spec；`metadata.author` / `metadata.version` 是自建标识；可直接修改 |
-| **managed** | 由 `npx skills` / `skills-lock.json` 安装 | 不本地修改；更新后运行 integration tests |
-| **vendored** | 需要访问上游内部资源而 pin | 记录 upstream / commit / 本地 patch（若有）；更新必须通过 compatibility test |
-
-仓库内置第三方 Skill 统一以 git subtree vendoring 到 `.agents/skills/<skill>/`，禁止提交带内层
-`.git/` 的 clone 或 gitlink。同步上游使用：
-`git subtree pull --prefix=.agents/skills/<skill> <upstream-url> <branch> --squash`。
+- 自建 Skill 和仓库内维护的其他本地 Skill 由 Git 管理。新增时将 Skill 放入 `.agents/skills/<skill>/`，
+  并在 `.claude/skills/` 创建指向 `../../.agents/skills/<skill>` 的相对软链接。
+  `skills-lock.json` 只记录第三方 Skill。禁止提交内层 `.git/` 或 gitlink。
 
 ### Skill authoring and dependency rules
 
@@ -137,8 +137,7 @@ Runtime-specific adapters may exist only for discovery or instruction loading, a
 aliases/imports rather than a second workflow implementation。
 
 允许的例子包括 `CLAUDE.md → @AGENTS.md`、`src/content/CLAUDE.md → @AGENTS.md` 以及
-`.claude/skills/* → .agents/skills/*`；不得添加 Claude-specific、Codex-specific 或 Pi-specific
-workflow。
+`.claude/skills/* → .agents/skills/*`。工作流实现保持跨运行时共享。
 
 ## 部署
 
