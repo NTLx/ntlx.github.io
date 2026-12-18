@@ -51,3 +51,14 @@ export function withActualCover(text, name) {
   const start = fm.index + fm[0].indexOf(fm[1]) + matches[0].index;
   return text.slice(0,start) + "coverImage: " + name + text.slice(start+matches[0][0].length);
 }
+
+/** Split losslessly at the closing frontmatter delimiter; retain its newline in prefix. */
+export function splitFrontmatterBytes(bytes) {
+  if(!Buffer.isBuffer(bytes))throw Error("expected draft bytes");
+  const text=bytes.toString("utf8");
+  if(!Buffer.from(text,"utf8").equals(bytes))throw Error("invalid UTF-8 draft");
+  const match=/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u.exec(text);
+  if(!match)throw Error("frontmatter missing");
+  const offset=Buffer.byteLength(match[0],"utf8");
+  return {prefix:bytes.subarray(0,offset),body:bytes.subarray(offset)};
+}

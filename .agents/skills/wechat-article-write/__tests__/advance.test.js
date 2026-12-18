@@ -5,7 +5,7 @@ import {join,resolve} from "node:path";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import sharp from "sharp";
-import {writePreparedArtifactManifest,writeFinalizedArtifactManifest} from "../scripts/artifact-integrity-lib.mjs";
+import {step4Identity,writePreparedArtifactManifest,writeFinalizedArtifactManifest} from "../scripts/artifact-integrity-lib.mjs";
 
 const PROJECT=resolve(import.meta.dir,"../../../..");
 const SCRIPT=resolve(import.meta.dir,"../scripts/advance.mjs");
@@ -62,6 +62,9 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     const humanizer=action(f.ack(editor),"humanization.humanize");
     expect(humanizer.action.skill).toBe("humanizer-zh");
     expect(humanizer.action.references).toHaveLength(1);
+    expect(humanizer.action.editable_body).toBeTruthy();
+    expect(readFileSync(humanizer.action.editable_body,"utf8")).not.toContain("title:");
+    expect(action(f.run(),"humanization.humanize").action.editable_body).toBe(humanizer.action.editable_body);
     // Zero changes are allowed. Coverage is checked by the freeze command itself.
     f.write("understanding-brief.md",brief.replace("服务处理 95% 的请求","无关事实"));
     const fail=blocked(f.ack(humanizer,"--through","humanization"));
@@ -73,6 +76,16 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(f.readState().last_complete_step).toBe(3);
     expect(f.readState().step3_draft_sha256).toBe(hash(draft));
     expect(f.readState().workflow_cursor).toBeUndefined();
+  },15000);
+  test("humanizer completion applies actual body edits while preserving original metadata",()=>{
+    const f=fixture(2);
+    const editor=action(f.run(),"humanization.editorial-review");const h=action(f.ack(editor),"humanization.humanize");
+    const original=readFileSync(join(f.dir,"draft.md"),"utf8");
+    const edited=readFileSync(h.action.editable_body,"utf8").replace("开头。","新开头。");writeFileSync(h.action.editable_body,edited);
+    expect(readFileSync(join(f.dir,"draft.md"),"utf8")).toBe(original);
+    f.write("draft.md",original.replace("title: 控制器测试","title: 不应变更"));blocked(f.ack(h,"--handoff-after-freeze"));expect(f.readState().last_complete_step).toBe(2);
+    f.write("draft.md",original);const freeze=f.ack(h,"--handoff-after-freeze");expect(freeze.status,JSON.stringify(freeze)).toBe("HANDOFF_READY");
+    expect(readFileSync(join(f.dir,"draft.md"),"utf8")).toBe(original.replace("开头。","新开头。"));expect(freeze.draft_sha256).toBe(hash(original.replace("开头。","新开头。")));
   },15000);
   test("frozen handoff is bounded, preserves authorized scope, and resumes without restarting text",()=>{
     const f=fixture(3);
@@ -90,6 +103,14 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     blocked(f.run("--handoff-after-freeze","--through","build"));
     expect(existsSync(join(f.dir,"visual-draft.md"))).toBe(false);
   });
+  test("verified visual handoff keeps scope and rejects changed bytes",async()=>{
+    const f=fixture(4);mkdirSync(join(f.dir,"imgs"));await raster(f.dir,"cover.png");await raster(f.dir,"imgs/lead.png");
+    f.write("visual-draft.md",draft);f.write("imgs/outline.md","outline");
+    const state=f.readState();state.step4_visual_identity=step4Identity(f.dir);f.write(".pipeline-state.json",JSON.stringify(state));
+    const h=f.run("--handoff-after-visuals","--channels","blog,wechat");expect(h.status,JSON.stringify(h)).toBe("HANDOFF_READY");expect(h.stage).toBe("build");expect(h.visual_identity).toEqual(state.step4_visual_identity);expect(h.resume_argv.slice(-2)).toEqual(["--channels","blog,wechat"]);expect(f.readState()).toEqual(state);
+    f.write("imgs/outline.md","changed");blocked(f.run("--handoff-after-visuals"));f.write("imgs/outline.md","outline");
+    expect(action(f.run(),"build.host").action.id).toBe("build.host");
+  },15000);
   test("research drift fails closed and returns to earlier owner on explicit repair",()=>{
     const f=fixture();const first=action(f.run("--strategy","tutorial"),"research.collect");
     f.write("materials.md",materials);const understand=action(f.ack(first),"research.understand");

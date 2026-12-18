@@ -8,7 +8,8 @@ import { randomUUID, createHash } from "node:crypto";
 import { initState, readState, saveState, nextStep } from "./state-lib.mjs";
 import { postDir, repoRoot, assertProjectCwd } from "./path-resolver.mjs";
 import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STRATEGIES, skillDir, frozenDraftProblem } from "./workflow-lib.mjs";
-import { assertFinalizedArtifactFreshness, sha256File } from "./artifact-integrity-lib.mjs";
+import { assertFinalizedArtifactFreshness, assertStep4Freshness, sha256File } from "./artifact-integrity-lib.mjs";
+import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "./humanizer-body-lib.mjs";
 import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
 import { syncCompressionResults } from "./visual-asset-sync.mjs";
 import { acquireProcessLock,lockedSpawnSync as spawnSync } from "./process-lock-lib.mjs";
@@ -18,7 +19,7 @@ const FAILURE_CLASSES = new Set(["native-validator/content","native-validator/st
 const NATIVE_FAILURE_CLASSES = new Set([...FAILURE_CLASSES].filter(value => value.startsWith("native-validator/")));
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build | --handoff-after-freeze] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
@@ -30,6 +31,7 @@ function parse(argv) {
     seen.add(k);
     if(k==="--confirmed-draft"){o.confirmed=true;continue;}
     if(k==="--handoff-after-freeze"){o.handoff=true;continue;}
+    if(k==="--handoff-after-visuals"){o.handoffVisuals=true;continue;}
     if(k==="--validator-passed"){o.validatorPassed=true;continue;}
     if(!["--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id"].includes(k)) throw Error("unknown option: "+k);
     const v=rest.shift();if(!v||v.startsWith("--"))throw Error("missing value for "+k);
@@ -43,7 +45,8 @@ function parse(argv) {
   if(o.strategy&&!STRATEGIES.includes(o.strategy))throw Error("invalid strategy");
   if(o.through&&!workflow.stages.some(s=>s.id===o.through&&s.id!=="publish"))throw Error("invalid through stage");
   if(o.through&&o.channels.length)throw Error("--through and --channels are mutually exclusive");
-  if(o.through&&o.handoff)throw Error("--through and --handoff-after-freeze are mutually exclusive");
+  if(o.through&&(o.handoff||o.handoffVisuals))throw Error("--through and handoff flags are mutually exclusive");
+  if(o.handoff&&o.handoffVisuals)throw Error("choose one handoff boundary per call");
   if([o.complete,o.fail,o.skip,o.repair,o.retry].filter(Boolean).length>1)throw Error("choose exactly one acknowledgement, failure report or repair");
   if((o.mediaId||o.confirmed||o.validatorPassed)&&!o.complete)throw Error("completion confirmation requires --complete");
   if(o.mediaId&&(!/^[A-Za-z0-9_-]{1,256}$/u.test(o.mediaId)))throw Error("invalid media id");
@@ -139,6 +142,7 @@ function taskPayload(stage,action,base,cursor,resumed,state){
   return {status:"ACTION_REQUIRED",stage:stage.id,action:{
     id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
     task:action.task,inputs:(action.inputs??[]).map(p=>resolve(base,p)),outputs:action.outputs??[],
+    ...(action.id==="humanization.humanize"?{editable_body:humanizerBodyPath(base,cursor.pending.token),inputs:[humanizerBodyPath(base,cursor.pending.token),resolve(base,"understanding-brief.md")],outputs:[basename(humanizerBodyPath(base,cursor.pending.token))]}:{}),
     references:[...(action.references??[]),...((action.strategy??stage.strategy)?["references/strategy-"+state.strategy+".md"]:[])].map(p=>resolve(skillDir,p)),
     ...(action.capsule?{capsule:action.capsule}:{}),...(action.when?{when:action.when}:{}),
     ...(action.id==="build.layout"?{completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>."}:{}),
@@ -171,6 +175,16 @@ function main(o){
           frozen_draft:resolve(base,"draft.md"),draft_sha256:state.step3_draft_sha256,
           channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
           instruction:"Optional native fresh-context handoff after freeze. Preserve the actual user authorization and explicit visual/platform requirements; transfer this capsule, not full history. The receiving context resumes the same controller; read relevant source evidence only as needed. No external effect has been authorized by this capsule itself."});
+      }
+      if(o.handoffVisuals&&step===5&&state.last_complete_step===4&&!state.failed_step&&!state.workflow_cursor){
+        if(request)throw Error("no pending task at the visual boundary");
+        const problem=frozenDraftProblem(base,state);if(problem)return blocked("build",problem);
+        if(!state.step4_visual_identity)return blocked("build","Step 4 identity missing; validate visuals before requesting a fresh-context handoff.");
+        assertStep4Freshness(base,state);
+        return emit({status:"HANDOFF_READY",stage:"build",slug:o.slug,project_root:repoRoot(),post_dir:base,
+          visual_draft:resolve(base,"visual-draft.md"),visual_identity:state.step4_visual_identity,
+          channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
+          instruction:"Optional native fresh-context handoff after verified visuals. Preserve actual user authorization and requirements. Resume without the handoff flag; do not regenerate verified visuals. No external effect is authorized by this capsule itself."});
       }
       if(step==="done"){if(request)throw Error("no pending action");if(state.workflow_cursor)saveCursor(o.slug,null);return emit({status:"DONE",publish:state.publish});}
       const stage=stageFor(step);if(!stage)throw Error("no stage for "+step);
@@ -274,6 +288,7 @@ function main(o){
             const coverage=checkClaimCoverage(readFileSync(resolve(base,"draft.md"),"utf8"),readFileSync(resolve(base,"understanding-brief.md"),"utf8"),{all:true});
             if(!coverage.ok){const d=claimDiagnostic(base,coverage);return blocked(stage.id,d.error,{action:a.id,token:c.pending.token,diagnostic:d});}
           }
+          if(a.id==="humanization.humanize") completeHumanizerBody(base,c.pending.token,c.pending.original_sha256);
           if(a.id==="visuals.compress") syncCompressionResults(base);
           if(a.id==="publish.wechat"){
             if(!o.mediaId&&!o.confirmed)throw Error("actual native draft success must be confirmed; do not infer it from HTML");
@@ -305,6 +320,7 @@ function main(o){
         c.pending={id:action.id,token:randomUUID(),kind:"semantic"};
         const result=taskPayload(stage,action,base,c,false,state);
         if(result.status==="BLOCKED")return emit(result,2);
+        if(action.id==="humanization.humanize")c.pending.original_sha256=prepareHumanizerBody(base,c.pending.token);
         saveCursor(o.slug,c);return emit(result);
       }
       // Checkpoint the cursor before commands. Only commit/push has an ambiguous non-idempotent effect.

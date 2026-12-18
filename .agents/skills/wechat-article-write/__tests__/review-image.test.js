@@ -25,3 +25,18 @@ test("preview is bounded and byte-derived; crop preserves source pixels; source 
   symlinkSync(source,join(base,"link.png"));expect(run("link.png").status).not.toBe(0);
  }finally{rmSync(root,{recursive:true,force:true});}
 },15000);
+
+test("batch previews only the referenced final images and unique cover",async()=>{
+ const root=mkdtempSync(join(tmpdir(),"review-batch-")),base=join(root,SLUG);
+ try{
+  mkdirSync(join(base,"imgs"),{recursive:true});
+  const bytes=await sharp({create:{width:235,height:100,channels:3,background:"white"}}).png().toBuffer();
+  const {writeFileSync}=await import("node:fs");
+  for(const name of ["cover.png","imgs/one.png","imgs/unused.png"])writeFileSync(join(base,name),bytes);
+  writeFileSync(join(base,"visual-draft.md"),"![one](imgs/one.png)\n![same](imgs/one.png)");
+  const r=spawnSync(process.execPath,[SCRIPT,SLUG,"--all-final"],{cwd:PROJECT,env:{...process.env,PIPELINE_POSTS_ROOT:root},encoding:"utf8"});
+  expect(r.status,r.stderr).toBe(0);expect(JSON.parse(r.stdout).previews.map(x=>x.source)).toEqual([join(base,"cover.png"),join(base,"imgs/one.png")]);
+  const explicit=spawnSync(process.execPath,[SCRIPT,SLUG,"--files","imgs/unused.png","cover.png"],{cwd:PROJECT,env:{...process.env,PIPELINE_POSTS_ROOT:root},encoding:"utf8"});
+  expect(explicit.status,explicit.stderr).toBe(0);expect(JSON.parse(explicit.stdout).previews.map(x=>x.source)).toEqual([join(base,"imgs/unused.png"),join(base,"cover.png")]);
+ }finally{rmSync(root,{recursive:true,force:true});}
+},15000);

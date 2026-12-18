@@ -81,6 +81,7 @@ export function extractLedgerRows(briefText) {
   if (!section) return { found: false, rows: [], malformed: [] };
   const rows = [];
   const malformed = [];
+  const facts = new Map();
   for (const line of section.body.split(/\r?\n/u)) {
     const item = /^\s*[-*]\s+(.*\S)\s*$/u.exec(line);
     if (!item) continue;
@@ -90,13 +91,24 @@ export function extractLedgerRows(briefText) {
       malformed.push(raw);
       continue;
     }
-    rows.push({
-      claim: raw.slice(0, arrow.index).trim(),
-      source: raw.slice(arrow.index + arrow[0].length).trim(),
-      raw,
-    });
+    const left=raw.slice(0,arrow.index).trim(), source=raw.slice(arrow.index+arrow[0].length).trim();
+    const identified=/^\[(F[0-9]+)\]\s+(.+)$/u.exec(left);
+    const alias=/^fact:(F[0-9]+)$/u.exec(source);
+    if ((left.startsWith("[F")&&!identified)||(source.startsWith("fact:")&&!alias)||(identified&&(alias||/^rhetoric\b/iu.test(source)||facts.has(identified[1])))){
+      malformed.push(raw);continue;
+    }
+    const row={claim:identified?identified[2]:left,source,raw,...(identified?{id:identified[1]}:{}),...(alias?{fact:alias[1]}:{})};
+    if(identified)facts.set(identified[1],row);
+    rows.push(row);
   }
-  return { found: true, rows, malformed };
+  const resolved=rows.filter(row=>{
+    if(!row.fact)return true;
+    const fact=facts.get(row.fact);
+    if(!fact){malformed.push(row.raw);return false;}
+    row.source=fact.source; // same evidence; never a rhetoric exemption
+    return true;
+  });
+  return { found: true, rows:resolved, malformed };
 }
 
 /** Keep offsets/line numbers while masking non-content and approved rhetoric. */

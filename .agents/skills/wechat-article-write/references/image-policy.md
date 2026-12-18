@@ -98,3 +98,12 @@ Specialist auxiliary，排除在 hosting 和业务状态外。
 头图唯一性和位置、所有图片路径/可用 raster，以及 installed illustrator native outline/density
 与实际非 lead 图片的完成性。不另设父级插图数量，不读取 prompt 或执行记录来假装证明调用。
 视觉语义由 Main 审核；封面改变时重审并通过 Step 4，再 prepare/finalize，正文未变则 hosting FROZEN.
+
+## Execution economy
+
+在原生 Skill 允许时，使用已保存的 prompt 文件和 native batch（单 worker，仍遵守 generation_batch_size: 1 及逐图检查要求）；不直接调用后端替代 owner，不为批处理修改原生策略。优先 native JSON 回执，长 prompt、完整日志写入私有工作区，默认只返回产物路径、成功/失败及相关诊断。
+使用 `bun run .agents/skills/wechat-article-write/scripts/review-image.mjs <date-slug> --all-final` 批量准备最终图像的精确字节预览索引；逐张打开并审核，必要时原始像素裁剪。不把预览索引当作审核证明。
+
+对于无需交互的原生 CLI 可使用 `bun run .agents/skills/wechat-article-write/scripts/native-command.mjs <date-slug> -- <native executable> [args...]` 捕获输出。保持原生执行参数和 CWD；只读取所需 JSON 字段或失败行，不能将成功退出当作实际图片或外部发布成功。
+
+扩展名转换尚未由 controller 同步时，不要用 --all-final 读取旧引用。压缩 owner 依据实际 native JSON 的 output 路径，在 ACK 前用 `review-image.mjs <date-slug> --files <post-relative-image>...` 批量准备变更后 raster 的预览并逐张检查；未改变字节且同一目的的已有检查可复用。ACK 后 controller 同步路径，最终 Gate 仍按实际引用验证。

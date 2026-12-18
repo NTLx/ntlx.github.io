@@ -15,7 +15,7 @@
       "strategy": true,
       "actions": [
         {
-          "task": "Main reads primary source directly; collect strategy-appropriate evidence in materials.md. Reuse fresh existing artifacts. Keep full raw evidence on disk; use targeted retrieval, not whole sitemaps for URL discovery.",
+          "task": "Main reads primary source directly; collect strategy-appropriate evidence in materials.md. Reuse fresh existing artifacts. Keep full raw evidence on disk; use targeted retrieval, not whole sitemaps for URL discovery. Reuse local source index and source evidence; preserve speaker attribution uncertainty.",
           "id": "research.collect",
           "inputs": [],
           "outputs": [
@@ -145,7 +145,7 @@
         {
           "skill": "humanizer-zh",
           "mode": "required",
-          "task": "Apply native workflow to draft.md; zero edits legal. Inspect only changed spans against pre-humanization draft (expand for broad edits); preserve facts and qualifiers. Freeze checks final claims.",
+          "task": "Apply native workflow to the controller-provided editable_body Markdown file only; zero edits legal. Never edit draft.md directly during this action. Main inspects changed spans and fact aliases, controller reassembles original frontmatter on completion; freeze checks final claims.",
           "id": "humanization.humanize",
           "inputs": [
             "draft.md",
@@ -224,7 +224,7 @@
         {
           "skill": "baoyu-article-illustrator",
           "mode": "required",
-          "task": "Native analysis, outline, generation and insertion into visual-draft.md; inspect. Prefer original evidence and avoid duplicating the lead explanation.",
+          "task": "Native analysis, outline, generation and insertion into visual-draft.md; inspect. Prefer original evidence and avoid duplicating the lead explanation. Use saved prompt files, native serial batch only when compatible with project settings and required inspection order; keep compact outputs. Batch mechanical previews of referenced images via review-image.mjs --all-final.",
           "id": "visuals.illustrate",
           "inputs": [
             "visual-draft.md",
@@ -248,7 +248,7 @@
         {
           "skill": "baoyu-compress-image",
           "mode": "conditional",
-          "task": "Use native compression only when needed. Save actual native JSON results in compression-results.json (single result, array, or files array), keeping output in root cover or imgs/; inspect exact final raster. Controller reconciles filenames and original backups; do not edit frozen draft.",
+          "task": "Use native compression only when needed. Save actual native JSON results in compression-results.json (single result, array, or files array), keeping output in root cover or imgs/; inspect exact final raster. Controller reconciles filenames and original backups; do not edit frozen draft. Before acknowledgement, batch changed outputs via review-image.mjs --files <actual post-relative paths> (not old references); Main opens and reviews each changed final raster. Controller syncs references on acknowledgement.",
           "when": "Compression is needed",
           "id": "visuals.compress",
           "inputs": [

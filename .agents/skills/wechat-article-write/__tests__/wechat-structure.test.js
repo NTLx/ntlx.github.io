@@ -558,3 +558,11 @@ test('chapter positions ignore repeated heading text in a table of contents', ()
   expect(validateWechatStructuralParity(source, html).ok).toBe(true);
   expect(validateWechatStructuralParity(source, html.replace('<p>First body.</p>', '').replace('<p>Second body.</p>', '<p>Second body.</p><p>First body.</p>')).ok).toBe(false);
 });
+
+test("an exact presentation pull quote does not replace the source conclusion",()=>{
+ const source="前言。\n\n## 结论\n\n信任是最贵的一层。\n";
+ const html="<section><p>信任是最贵的一层。</p><p>前言。</p><h2>结论</h2><p>信任是最贵的一层。</p></section>";
+ expect(validateWechatStructuralParity(source,html).ok).toBe(true);
+ expect(validateWechatStructuralParity(source,html.replace("<h2>结论</h2><p>信任是最贵的一层。</p>","<h2>结论</h2>")).ok).toBe(false);
+ expect(validateWechatStructuralParity(source,"<section><p>前言。</p><h2>结论</h2><p>信任是最贵的一层。</p></section>").ok).toBe(true);
+});
