@@ -96,7 +96,34 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(f.readState().last_complete_step).toBe(3);expect(f.readState().workflow_cursor).toBeUndefined();
     expect(existsSync(join(f.dir,"visual-draft.md"))).toBe(false);
     const cover=action(f.run("--channels","blog,wechat"),"visuals.cover");expect(cover.action.token).toBeTruthy();
-    expect(action(f.run("--handoff-after-freeze","--channels","blog,wechat"),"visuals.cover").action.token).toBe(cover.action.token);
+    // The freshly dispatched boundary task advertises the flag; acting on it yields the
+    // capsule (the v5.5 affordance), and the receiving context re-dispatches the same task.
+    expect(cover.action.handoff?.flag).toBe("--handoff-after-freeze");
+    const h2=f.run("--handoff-after-freeze","--channels","blog,wechat");
+    expect(h2.status,JSON.stringify(h2)).toBe("HANDOFF_READY");
+    expect(f.readState().workflow_cursor).toBeUndefined();
+    const resumed=action(f.run("--channels","blog,wechat"),"visuals.cover");expect(resumed.action.id).toBe("visuals.cover");
+  },15000);
+  test("boundary handoff works when a task was already dispatched, and never drops an executed task",()=>{
+    const f=fixture(3);
+    // First plain call dispatches visuals.cover and advertises the handoff flag.
+    const dispatched=action(f.run(),"visuals.cover");
+    expect(dispatched.action.handoff?.flag).toBe("--handoff-after-freeze");
+    expect(f.readState().workflow_cursor.pending.id).toBe("visuals.cover");
+    // A repeat query of the already-dispatched task must not re-advertise the flag.
+    const again=action(f.run(),"visuals.cover");
+    expect(again.action.handoff).toBeUndefined();
+    expect(again.action.token).toBe(dispatched.action.token);
+    // Following the prompt must produce HANDOFF_READY, not silently re-return the task.
+    const h=f.run("--handoff-after-freeze");
+    expect(h.status,JSON.stringify(h)).toBe("HANDOFF_READY");expect(h.stage).toBe("visuals");
+    expect(f.readState().workflow_cursor).toBeUndefined();
+    // Resume re-dispatches the same task in a fresh context.
+    expect(action(f.run(),"visuals.cover").action.id).toBe("visuals.cover");
+    // Past the boundary, the flag is not treated as a handoff.
+    const state=f.readState();
+    f.write(".pipeline-state.json",JSON.stringify({...state,workflow_cursor:{revision:"stale",stage:"visuals",index:2,pending:{id:"visuals.infographic",token:dispatched.action.token,kind:"semantic"}}}));
+    blocked(f.run("--handoff-after-freeze"));
   },15000);
   test("handoff refuses changed frozen text and incompatible scope",()=>{
     const f=fixture(3);f.write("draft.md",draft+"changed");blocked(f.run("--handoff-after-freeze"));

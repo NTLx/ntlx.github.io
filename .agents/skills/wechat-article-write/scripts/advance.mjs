@@ -239,7 +239,29 @@ function handoffBoundary(stage, state) {
   }
   return null;
 }
-function taskPayload(stage,action,base,cursor,resumed,state){
+// The first semantic task of a stage is whichever eligible non-command action comes first.
+// Hosting is conditional (build.host), so this must be derived, not hard-coded.
+function firstSemanticAction(route) {
+  return route.actions.find(a => !a.command && a.mode !== "backend")?.id ?? null;
+}
+// A boundary cursor is the freshly dispatched first semantic task of the stage that follows
+// a verified checkpoint: nothing has been executed yet, so discarding it and letting the
+// receiving context re-dispatch the same task loses no work or token. An executed, failed,
+// repairing or re-routed cursor is never a boundary cursor.
+function isBoundaryCursor(cursor, stage, firstAction) {
+  if (!cursor || cursor.stage !== stage.id) return false;
+  if (cursor.failed || cursor.returnTo !== undefined || cursor.recovery !== undefined) return false;
+  return cursor.pending?.kind === "semantic" && cursor.pending.id === firstAction
+    && stage.actions[cursor.index]?.id === firstAction;
+}
+// True when a handoff flag can produce HANDOFF_READY now: either the boundary cursor is empty,
+// or it holds only the not-yet-executed first semantic task of that boundary.
+function handoffReadyCursor(state, stage, firstAction) {
+  if (!state) return false;
+  if (!state.workflow_cursor) return true;
+  return isBoundaryCursor(state.workflow_cursor, stage, firstAction);
+}
+function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
   const missing=missingSkills(repoRoot(),[
     ...(action.skill?[action.skill]:[]),
     ...(["visuals.cover","visuals.infographic","visuals.illustrate"].includes(action.id)?["baoyu-image-gen"]:[])
@@ -251,7 +273,13 @@ function taskPayload(stage,action,base,cursor,resumed,state){
   // than switching context automatically. A handoff result alone does not clear model
   // history; the receiving context re-runs the same controller. Payload is advisory and
   // never alters business state.
-  const handoff=handoffBoundary(stage,state);
+  // Advertise the flag only on the fresh dispatch of the boundary's first task and only when
+  // the handoff branch can actually produce HANDOFF_READY for that cursor: the boundary
+  // cursor is empty or holds just the freshly dispatched, not-yet-executed first task.
+  // A later re-query of an already dispatched task, or a cursor past its boundary, must not
+  // point the caller at a flag that would be ignored.
+  const boundary=!resumed&&!state?.failed_step?handoffBoundary(stage,state):null;
+  const handoff=boundary&&action.id===firstAction&&handoffReadyCursor(state,stage,firstAction)?boundary:null;
   return {status:"ACTION_REQUIRED",stage:stage.id,action:{
     id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
     task:action.task,inputs:(action.inputs??[]).map(p=>resolve(base,p)),outputs:action.outputs??[],
@@ -282,23 +310,31 @@ function main(o){
     for(let loop=0;loop<80;loop++){
       state=readState(o.slug);
       let step=nextStep(o.slug);
-      if(o.handoff&&step===4&&state.last_complete_step===3&&!state.failed_step&&!state.workflow_cursor){
-        if(request)throw Error("no pending task at the freeze boundary");
-        const problem=frozenDraftProblem(base,state);if(problem)return blocked("visuals",problem);
-        return emit({status:"HANDOFF_READY",stage:"visuals",slug:o.slug,project_root:repoRoot(),post_dir:base,
-          frozen_draft:resolve(base,"draft.md"),draft_sha256:state.step3_draft_sha256,
-          channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
-          instruction:"Optional native fresh-context handoff after freeze. Preserve the actual user authorization and explicit visual/platform requirements; transfer this capsule, not full history. The receiving context resumes the same controller; read relevant source evidence only as needed. No external effect has been authorized by this capsule itself."});
+      if(o.handoff&&step===4&&state.last_complete_step===3&&!state.failed_step){
+        const vStage=stageFor(4),vRoute=selectActions(vStage,{slug:o.slug,state,postDir:base,channels:o.channels});
+        if(handoffReadyCursor(state,vStage,firstSemanticAction(vRoute))){
+          if(request)throw Error("no pending task at the freeze boundary");
+          const problem=frozenDraftProblem(base,state);if(problem)return blocked("visuals",problem);
+          if(state.workflow_cursor)saveCursor(o.slug,null);
+          return emit({status:"HANDOFF_READY",stage:"visuals",slug:o.slug,project_root:repoRoot(),post_dir:base,
+            frozen_draft:resolve(base,"draft.md"),draft_sha256:state.step3_draft_sha256,
+            channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
+            instruction:"Optional native fresh-context handoff after freeze. Preserve the actual user authorization and explicit visual/platform requirements; transfer this capsule, not full history. The receiving context resumes the same controller; read relevant source evidence only as needed. No external effect has been authorized by this capsule itself."});
+        }
       }
-      if(o.handoffVisuals&&step===5&&state.last_complete_step===4&&!state.failed_step&&!state.workflow_cursor){
-        if(request)throw Error("no pending task at the visual boundary");
-        const problem=frozenDraftProblem(base,state);if(problem)return blocked("build",problem);
-        if(!state.step4_visual_identity)return blocked("build","Step 4 identity missing; validate visuals before requesting a fresh-context handoff.");
-        assertStep4Freshness(base,state);
-        return emit({status:"HANDOFF_READY",stage:"build",slug:o.slug,project_root:repoRoot(),post_dir:base,
-          visual_draft:resolve(base,"visual-draft.md"),visual_identity:state.step4_visual_identity,
-          channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
-          instruction:"Optional native fresh-context handoff after verified visuals. Preserve actual user authorization and requirements. Resume without the handoff flag; do not regenerate verified visuals. No external effect is authorized by this capsule itself."});
+      if(o.handoffVisuals&&step===5&&state.last_complete_step===4&&!state.failed_step){
+        const bStage=stageFor(5),bRoute=selectActions(bStage,{slug:o.slug,state,postDir:base,channels:o.channels});
+        if(handoffReadyCursor(state,bStage,firstSemanticAction(bRoute))){
+          if(request)throw Error("no pending task at the visual boundary");
+          const problem=frozenDraftProblem(base,state);if(problem)return blocked("build",problem);
+          if(!state.step4_visual_identity)return blocked("build","Step 4 identity missing; validate visuals before requesting a fresh-context handoff.");
+          assertStep4Freshness(base,state);
+          if(state.workflow_cursor)saveCursor(o.slug,null);
+          return emit({status:"HANDOFF_READY",stage:"build",slug:o.slug,project_root:repoRoot(),post_dir:base,
+            visual_draft:resolve(base,"visual-draft.md"),visual_identity:state.step4_visual_identity,
+            channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
+            instruction:"Optional native fresh-context handoff after verified visuals. Preserve actual user authorization and requirements. Resume without the handoff flag; do not regenerate verified visuals. No external effect is authorized by this capsule itself."});
+        }
       }
       if(step==="done"){if(request)throw Error("no pending action");if(state.workflow_cursor)saveCursor(o.slug,null);return emit({status:"DONE",publish:state.publish});}
       const stage=stageFor(step);if(!stage)throw Error("no stage for "+step);
@@ -386,7 +422,7 @@ function main(o){
           delete c.pending;saveCursor(o.slug,c);request=null;continue;
         }
         if(a.id==="publish.wechat"&&!request)return blocked(stage.id,"WeChat draft creation outcome is unknown. Inspect the native draft box; acknowledge actual existing success with --complete TOKEN and media id/confirmed draft, or --retry TOKEN only after independently establishing no draft was created.",{action:a.id,token:c.pending.token});
-        if(!request){const result=taskPayload(stage,a,base,c,true,state);return emit(result,result.status==="BLOCKED"?2:0);}
+        if(!request){const result=taskPayload(stage,a,base,c,true,state,firstSemanticAction(route));return emit(result,result.status==="BLOCKED"?2:0);}
         if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion, permitted skip, or a supported failure report");
         if((o.complete??o.skip)!==c.pending.token)throw Error("stale or mismatched task token");
         if(request==="skip"&&!a.skippable)throw Error("mandatory task cannot be skipped");
@@ -433,7 +469,7 @@ function main(o){
           if(!c.wechatCapsule||!c.wechatManifest||c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("fresh WeChat preparation required before dispatch");
         }
         c.pending={id:action.id,token:randomUUID(),kind:"semantic"};
-        const result=taskPayload(stage,action,base,c,false,state);
+        const result=taskPayload(stage,action,base,c,false,state,firstSemanticAction(route));
         if(result.status==="BLOCKED")return emit(result,2);
         if(action.id==="humanization.humanize")c.pending.original_sha256=prepareHumanizerBody(base,c.pending.token);
         saveCursor(o.slug,c);return emit(result);
