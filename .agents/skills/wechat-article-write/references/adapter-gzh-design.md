@@ -27,6 +27,7 @@ Project constraints:
 - Preserve image order, section placement and local basenames; img src must use imgs/<basename>, not CDN. 00-infographic-core-summary remains the first body visual. Root cover is for the thumbnail, not body.
 - No ordinary <a href>; external links appear as visible plain-text URLs.
 - presentation metadata required by the selected gzh theme is allowed and expected (chapter numbers, source-derived English labels and guide/TOC, component labels, END, author signature and fixed CTA). It must introduce no factual body text or placeholders and must never substitute for the article.
+- Opening quote card: prefer an existing source introduction; otherwise use an exact, clearly presentation-only pull quote from the frozen source if it improves reading. Do not invent or paraphrase new claims or remove the original passage. If no useful quote exists, omit this decorative card even when the theme skeleton normally requires it. Preserve substantive introduction and all source blocks; native platform ERRORs remain blocking.
 ```
 
 Parent finalize 发现唯一一对原生 clean/preview，运行 repository-specific structural/integrity

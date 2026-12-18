@@ -44,3 +44,7 @@ identity claims.
 
 On failure Main repairs the brief and reruns the Gate. Only missing external evidence justifies
 asking the research child for a targeted supplement.
+
+### 获取与复用
+
+优先接收本地原始 transcript 文件；粘贴文本可落盘，但不能假定历史上下文已回收。已完整阅读的主来源不重复转录。将成功获取的 URL、实际文件路径、获取时间、获取方式、内容 SHA-256 及覆盖范围记在同一份 materials.md 来源索引；相同来源后续事实核验优先定位本地证据，缺失或过期时再获取。搜索摘要只用于发现，除非其本身是完整可核验证据。按失败类型选择当前 Harness 可用的抓取能力，避免固定品牌 fallback 链和同类失败重复。
