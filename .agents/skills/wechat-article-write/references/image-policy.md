@@ -104,6 +104,16 @@ Specialist auxiliary，排除在 hosting 和业务状态外。
 在原生 Skill 允许时，使用已保存的 prompt 文件和 native batch（单 worker，仍遵守 generation_batch_size: 1 及逐图检查要求）；不直接调用后端替代 owner，不为批处理修改原生策略。优先 native JSON 回执，长 prompt、完整日志写入私有工作区，默认只返回产物路径、成功/失败及相关诊断。
 使用 `bun run .agents/skills/wechat-article-write/scripts/review-image.mjs <date-slug> --all-final` 批量准备最终图像的精确字节预览索引；逐张打开并审核，必要时原始像素裁剪。不把预览索引当作审核证明。
 
+### Layered review
+
+按目的选择预览层级，不要用一张高分辨率原图完成所有判断：
+
+1. **L1 整体风格**（配色、构图、多图风格是否一致）：`review-image.mjs <date-slug> --all-final --contact-sheet`，把全部最终图拼成一张缩略图，一次视觉输入判断整套风格。拼图不能替代单图细节检查。
+2. **L2 单图可读性**（移动端正文宽度下的文字大小、版式）：逐张打开 `--width 512` 或默认 768 的预览。
+3. **L3 细节核验**（错字、数据标签、图表坐标）：`--crop left,top,width,height` 原尺寸裁剪，或打开原始像素。
+
+同一源字节（相同 SHA-256）且审查目的相同的图，可以复用已有检查结果；字节改变（例如压缩重编码后）必须重新检查最终交付图，确认无明显质量退化。
+
 对于无需交互的原生 CLI 可使用 `bun run .agents/skills/wechat-article-write/scripts/native-command.mjs <date-slug> -- <native executable> [args...]` 捕获输出。保持原生执行参数和 CWD；只读取所需 JSON 字段或失败行，不能将成功退出当作实际图片或外部发布成功。
 
 扩展名转换尚未由 controller 同步时，不要用 --all-final 读取旧引用。压缩 owner 依据实际 native JSON 的 output 路径，在 ACK 前用 `review-image.mjs <date-slug> --files <post-relative-image>...` 批量准备变更后 raster 的预览并逐张检查；未改变字节且同一目的的已有检查可复用。ACK 后 controller 同步路径，最终 Gate 仍按实际引用验证。

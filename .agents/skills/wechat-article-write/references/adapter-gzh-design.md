@@ -48,8 +48,11 @@ Specialist 实际执行；不能只加载 Skill，不能把父 Gate 当作原生
 执行最小 content-preserving repair，重跑 native validator、preview、parent finalize。不得轮换 theme、
 重做无关 section，或修改 source、draft、visual-draft、image-map、Step 3/4 artifact。上游缺陷返回真正 owner。
 
-首次失败只做一次局部修复。同一 failure class 再次失败即 `BLOCKED`，报告 owner、样例和已尝试的修复。
-不同 failure class 必须有独立缺陷证据；不得重命名同一问题以绕过预算。禁止自动整页重建。
+修复按**实际进展**放行，而不是按 failure class 次数：parent Gate 会回传当前缺陷集合（`issues`）。至少
+解决一个缺陷时（`progress: improved`），即使同一 failure class 再次出现，也允许下一次局部修复，
+总修复次数有上限（`MAX_LAYOUT_REPAIRS`）；缺陷集合与上次完全相同（`progress: none`）或一个新缺陷
+都没解决却引入回归（`progress: regressed`）时立即 `BLOCKED`。不同 failure class 必须有独立缺陷证据；
+不得重命名同一问题以绕过预算。禁止自动整页重建。报告 owner、剩余缺陷集合和已尝试的修复。
 这是同一 Skill 重试，不创建新的 Agent context；禁止脚本或手工编辑代替 Skill。
 
 Native validator 失败时，向 controller 报告 `--fail <token> --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <summary>`；不要 complete。仅在 `repair_allowed: true` 时使用 `--repair build.layout`。原生 validator ERROR 为零且 matching preview 已生成后，使用 `--complete <token> --validator-passed`。这是原生结果的显式报告，不是独立调用证明；parent Gate 仍独立验证产物。

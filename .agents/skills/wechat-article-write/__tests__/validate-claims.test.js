@@ -171,7 +171,7 @@ describe("claim coverage Gate", () => {
     expect(result.stderr).toMatch(/usage: validate-claims/);
   });
 });
-import { checkClaimCoverage } from "../scripts/claim-ledger-lib.mjs";
+import { checkClaimCoverage, checkSpeakerContract, extractLedgerRows, multiSpeakerSourceTypes } from "../scripts/claim-ledger-lib.mjs";
 test("contextual evidence cannot authorize another subject or a numeric suffix",()=>{
   const result=checkClaimCoverage("产品 A 提升了 26 倍。产品 B 提升了 26 倍。产品 A 提升了 6 倍。",ledger('- 产品 A 提升了 26 倍 ← "source"'),{all:true});
   expect(result.ok).toBe(false);expect(result.issues.map(x=>x.sentence)).toEqual(["产品 B 提升了 26 倍","产品 A 提升了 6 倍"]);
@@ -184,4 +184,35 @@ test("stable fact aliases preserve explicit contextual coverage and reject inval
   expect(checkClaimCoverage("产品 B 的提升幅度为 26 倍。",rows).ok).toBe(false);
   expect(checkClaimCoverage("产品 A 的提升幅度为 6 倍。",rows).ok).toBe(false);
   for(const bad of ['- 产品 A 提升了 26 倍 ← fact:F99','- [F01] 几周的悬案 ← rhetoric: no fact','- [F01] 产品 A 提升了 26 倍 ← source\n- [F01] 产品 B 提升了 26 倍 ← another','- [F01] 产品 A 提升了 26 倍 ← fact:F01'])expect(checkClaimCoverage("产品 A 提升了 26 倍。",ledger(bad)).ok).toBe(false);
+});
+
+test("one evidence row can register equivalent phrasings without duplicating facts",()=>{
+  const rows=ledger('- 300 million uses | 该产品累计使用量达到 3 亿次 ← "300 million uses"（原始博客）');
+  expect(checkClaimCoverage("该产品累计使用量达到 3 亿次。",rows).ok).toBe(true);
+  expect(checkClaimCoverage("英文原文说 300 million uses。",rows).ok).toBe(true);
+  // A different subject with the same number must still fail: alternatives are contextual,
+  // not a global number allowlist.
+  expect(checkClaimCoverage("另一款产品累计使用量达到 3 亿次。",rows).ok).toBe(false);
+  // An empty alternative is a malformed row, not a pass.
+  expect(checkClaimCoverage("该产品累计使用量达到 3 亿次。",ledger('- 该产品累计使用量达到 3 亿次 |  ← "source"')).ok).toBe(false);
+  // A rhetoric row masks every registered phrasing.
+  const rhetoric=ledger('- 几小时的排查 | 几周的悬案 ← rhetoric: 不承载事实');
+  expect(checkClaimCoverage("几小时的排查之后，几周的悬案才收场。",rhetoric).ok).toBe(true);
+});
+
+test("speaker contract warns only when a multi-speaker source attributes a claim without speaker: field",()=>{
+  const multi=["播客"];
+  const attributed=extractLedgerRows(ledger('- swyx 说 raven-1 支持最多 500 万 token 的轨迹 ← "up to five million tokens of traces"（transcript 段 14）')).rows;
+  const contract=checkSpeakerContract(attributed,multi);
+  expect(contract.ok).toBe(false);
+  expect(contract.missing[0].named).toBe("swyx");
+  const declared=extractLedgerRows(ledger('- swyx 说 raven-1 支持最多 500 万 token 的轨迹 ← "up to five million tokens of traces"（transcript 段 14；speaker: swyx）')).rows;
+  expect(checkSpeakerContract(declared,multi).ok).toBe(true);
+  // A transcript that explicitly cannot attribute the speaker is exempt.
+  const unattributed=extractLedgerRows(ledger('- 节目中谈会议 agent 是搬上下文 ← "moving of agents into meetings"（transcript 段 146；转写未明确标注说话人）')).rows;
+  expect(checkSpeakerContract(unattributed,multi).ok).toBe(true);
+  // Plain article sources do not require speaker labels.
+  expect(checkSpeakerContract(attributed,[]).ok).toBe(true);
+  expect(multiSpeakerSourceTypes("## 原始来源\n- 类型：播客单集（80 min）\n")).toContain("播客");
+  expect(multiSpeakerSourceTypes("## 原始来源\n- url: https://example.com/article\n")).toEqual([]);
 });
