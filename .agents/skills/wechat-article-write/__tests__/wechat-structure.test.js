@@ -550,6 +550,27 @@ title: 波浪号测试
     expect(validateWechatStructuralParity(strikeSource, strikeRendered).ok).toBe(true);
     expect(validateWechatStructuralParity(strikeSource, strikeRendered.replace("~300", "300")).ok).toBe(false);
   });
+
+  test("accepts paired emphasis left as literal markers while still rejecting dropped text", () => {
+    const emphasisSource = `---
+title: 强调标记归一
+---
+
+## A
+
+这是**可移植性**和**灵活性**的取舍。
+`;
+    // A layout that keeps the paired `**` literally carries the same content as one
+    // that renders <strong>; both must pass parity.
+    const literal = '<section><p><span leaf="">A</span></p>'
+      + "<p>这是**可移植性**和**灵活性**的取舍。</p></section>";
+    expect(validateWechatStructuralParity(emphasisSource, literal).ok).toBe(true);
+    const strong = literal.replace("**可移植性**", "<strong>可移植性</strong>");
+    expect(validateWechatStructuralParity(emphasisSource, strong).ok).toBe(true);
+    // Dropping a word is still a content loss, not an emphasis-style difference.
+    const dropped = literal.replace("和**灵活性**", "");
+    expect(validateWechatStructuralParity(emphasisSource, dropped).ok).toBe(false);
+  });
 });
 
 test('chapter positions ignore repeated heading text in a table of contents', () => {

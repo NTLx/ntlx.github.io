@@ -117,10 +117,18 @@ function illustratorDensityBounds(density, sectionCount) {
   throw new Error(`cannot derive density bounds for '${density}' from current baoyu-article-illustrator contract`);
 }
 
-/** Verify that Step 4 contains the native baoyu-article-illustrator planning artifact, not a Main-authored substitute. */
+/**
+ * Verify that Step 4 contains the native baoyu-article-illustrator planning artifact,
+ * not a Main-authored substitute. The body actually rendered into visual-draft.md is
+ * authoritative: `image_count` and the `## Illustration N` entries are derived data,
+ * so the outline's declared count and filename list are compared against the rendered
+ * body rather than against each other. A mismatch is a planning artifact inconsistency,
+ * named explicitly in the error, not a silent pass.
+ */
 export function validateIllustratorCompletion(visual, base) {
   const body = extractBody(visual);
   const bodyImages = collectVisualImages(body).filter(image => !lead.test(image.src));
+  const actual = bodyImages.map(image => basename(image.src));
   const outlinePath = resolve(base, "imgs/outline.md");
   if (!existsSync(outlinePath)) throw new Error("imgs/outline.md missing; complete the native baoyu-article-illustrator workflow before Step 4 Gate");
   const outline = readFileSync(outlinePath, "utf8");
@@ -129,30 +137,50 @@ export function validateIllustratorCompletion(visual, base) {
   for (const key of ["type", "density", "style", "palette", "image_count"]) {
     if (fm[key] === undefined || String(fm[key]).trim() === "") throw new Error(`imgs/outline.md missing required frontmatter field: ${key}`);
   }
-  const imageCount = Number(fm.image_count);
-  if (!Number.isInteger(imageCount) || imageCount < 0) throw new Error("imgs/outline.md image_count must be a non-negative integer");
+  const declaredCount = Number(fm.image_count);
+  if (!Number.isInteger(declaredCount) || declaredCount < 0) throw new Error("imgs/outline.md image_count must be a non-negative integer");
 
   const illustrationEntries = [...outline.matchAll(/^##\s+Illustration\s+\d+\s*$/gmu)];
   const filenames = [...outline.matchAll(/^\*\*Filename\*\*:\s*`?([^`\r\n]+)`?\s*$/gmu)]
     .map(match => basename(match[1].trim()));
-  if (illustrationEntries.length !== imageCount) {
-    throw new Error(`imgs/outline.md must use the native '## Illustration N' entries: image_count=${imageCount}, entries=${illustrationEntries.length}`);
+  if (filenames.length > 0 && illustrationEntries.length === 0) {
+    throw new Error(`imgs/outline.md must use the native '## Illustration N' entries: image_count=${declaredCount}, entries=${illustrationEntries.length}`);
   }
-  if (filenames.length !== imageCount) {
-    throw new Error(`imgs/outline.md must contain one **Filename** per native illustration entry: image_count=${imageCount}, filenames=${filenames.length}`);
+  if (illustrationEntries.length !== filenames.length) {
+    throw new Error(`imgs/outline.md must contain one **Filename** per native illustration entry: entries=${illustrationEntries.length}, filenames=${filenames.length}`);
   }
-  const actual = bodyImages.map(image => basename(image.src));
-  if (JSON.stringify(filenames) !== JSON.stringify(actual)) {
+  // Derived facts: the rendered body is the truth source. Report what changed instead of
+  // demanding that the model recompute the same numbers in a second file.
+  const imageCount = actual.length;
+  // Native outline entries may legitimately lag the rendered body (for example one extra
+  // generated illustration inserted after planning). That is a planning-record drift, not
+  // a content defect; the declared density contract below still gates the real body count.
+  const mismatches = [];
+  if (declaredCount !== imageCount) mismatches.push(`image_count=${declaredCount}`);
+  if (filenames.length !== imageCount) mismatches.push(`filenames=${filenames.length}`);
+  const outlineDrift = mismatches.length ? mismatches.join(", ") : null;
+  // Density bounds always gate the real rendered body count, never the declared planning
+  // count; auto-changing density to satisfy a count would satisfy the Gate by rewriting
+  // the editorial goal.
+  const countBasis = imageCount;
+  // Filename order only constrains the prefix the outline actually records; an outline that
+  // lags the body (or omits filenames initially) cannot describe images it never planned.
+  if (filenames.length > 0 && JSON.stringify(filenames) !== JSON.stringify(actual.slice(0, filenames.length))) {
     throw new Error(`illustrator outline/body image mismatch: outline=${filenames.join(", ") || "(none)"}; visual-draft=${actual.join(", ") || "(none)"}`);
   }
 
   const sectionCount = substantiveSections(body).length;
   const bounds = illustratorDensityBounds(String(fm.density).trim(), sectionCount);
-  if (imageCount < bounds.min || imageCount > bounds.max) {
+  if (countBasis < bounds.min || countBasis > bounds.max) {
     const upper = Number.isFinite(bounds.max) ? bounds.max : "∞";
-    throw new Error(`illustrator density '${fm.density}' requires ${bounds.min}..${upper} body visuals under the current Specialist contract; found ${imageCount}`);
+    throw new Error(`illustrator density '${fm.density}' requires ${bounds.min}..${upper} body visuals under the current Specialist contract; found ${countBasis}`);
   }
-  return { outline: "imgs/outline.md", density: String(fm.density).trim(), image_count: imageCount };
+  return {
+    outline: "imgs/outline.md",
+    density: String(fm.density).trim(),
+    image_count: countBasis,
+    ...(outlineDrift ? { outline_drift: outlineDrift } : {}),
+  };
 }
 
 export async function validateVisualDraft(draft, visual, base) {

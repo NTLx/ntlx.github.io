@@ -29,7 +29,7 @@ owner，不能让 gzh-design 或其它 Skill 代修。
 | Step 5 prepared | Main → `gzh-design` → HTML validator/preview → build-finalize Gate |
 | gzh 或 Step 5 Skill-owned structural/integrity 失败 | Main → same `gzh-design` Skill → owner-local repair → native validator/preview → finalize |
 | native validator 失败 | `--fail TOKEN --failure-class native-validator/<class> --diagnostic <summary>`；仅在 `repair_allowed: true` 时执行 `--repair build.layout`；成功后 `--complete TOKEN --validator-passed` |
-| owner-local repair 仍失败 | 同一 failure class 再次出现即 BLOCKED；不自动整页重做，不切换主题 |
+| owner-local repair 仍失败 | 缺陷集合不变（`progress: none`）或引入回归（`progress: regressed`）即 BLOCKED；缺陷减少（`progress: improved`）则允许下一次局部修复，直到总修复预算耗尽；不自动整页重做，不切换主题 |
 | 图床网络失败 | Main 重试 `github-image-hosting` → Step 5A Gate |
 | primary source already published | 按 originality-policy 更新已有文章或停止；多来源任务仅在实际移除已覆盖写作对象后重跑，不能改 provenance 绕过去重 |
 | specialist artifact 需要修改 | 回到原 Skill owner，以 frozen input 重做 → 原 Gate |

@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "5.4.0"
+  version: "5.5.0"
 ---
 
 # 微信公众号文章写作
@@ -37,12 +37,16 @@ only for user-authorized publication; keep that scope on every call. Omit channe
 READY_FOR_PUBLICATION. Use `--through research|draft|humanization|visuals|build` for a partial task.
 The controller runs registered deterministic commands itself; it returns one semantic task at a time.
 Semantic actions declare action-scoped references; no fallback to stage-wide context.
-For a Harness with beneficial native fresh-context handoff, add `--handoff-after-freeze` to calls through
-text freeze. HANDOFF_READY returns a verified frozen-draft path/hash and exact resume argv. Transfer
-only this capsule, actual user authorization and outstanding visual/platform requirements to the receiving
-context. Resume without the flag; same-context resume remains valid. At Step 4 completion use the analogous
-`--handoff-after-visuals` boundary (select one flag per call). Prefer actual native context recycling at
-both boundaries when supported and beneficial; a handoff result alone does not clear model history.
+Two context boundaries are default checkpoints: the first semantic task after Step 3 (freeze)
+and after Step 4 (verified visuals) carries a `handoff` affordance naming the matching opt-in
+flag. When this Harness supports a beneficial native fresh-context handoff, act on it: call the
+controller with `--handoff-after-freeze` (or `--handoff-after-visuals`) before executing that task.
+HANDOFF_READY returns a verified artifact path/hash and exact resume argv. Transfer only this
+capsule, actual user authorization and outstanding visual/platform requirements to the receiving
+context. Resume without the flag; same-context resume remains valid. Select one flag per call and
+prefer actual native context recycling at both boundaries when supported and beneficial; a handoff
+result alone does not clear model history. If the Harness cannot recycle context, ignore the
+affordance and continue in this context — the affordance never blocks the workflow.
 Do not create isolated Agents merely to invoke Skills. Keep authorization and requirements explicit.
 For native commands, use saved inputs, native structured output and compact receipts; retain full logs
 under the private post directory and inspect only relevant failures. Do not manually rerun full verify

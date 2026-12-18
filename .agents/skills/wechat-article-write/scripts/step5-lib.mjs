@@ -5,7 +5,7 @@ import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkStringify from "remark-stringify";
-import { assertWechatStructuralParity } from "./wechat-structure-lib.mjs";
+import { validateWechatStructuralParity } from "./wechat-structure-lib.mjs";
 import { assertNoAuthorPlaceholders, replaceKnownAuthorPlaceholders } from "./author-profile-lib.mjs";
 
 const markdownParser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]).use(remarkGfm);
@@ -70,13 +70,19 @@ export function finalizeStep5Artifacts({ wechatSourcePath, wechatHtmlPath, markD
     throw new Error("article-wechat.html contains ordinary <a href>; return to gzh-design and regenerate the child output");
   }
 
-  try {
-    assertWechatStructuralParity(
-      readFileSync(wechatSourcePath, "utf8"),
-      rawHtml,
-    );
-  } catch (error) {
-    throw new Error(`WeChat structural parity validator failed: ${error.message}`);
+  // Structural parity issues carry stable defect ids so the controller can compare
+  // defect sets across repair attempts. The human-readable report comes first; the
+  // machine line is appended only when the validator exposes structured issues.
+  const parity = validateWechatStructuralParity(
+    readFileSync(wechatSourcePath, "utf8"),
+    rawHtml,
+  );
+  if (!parity.ok) {
+    const issues = parity.diagnostic?.issues;
+    const suffix = Array.isArray(issues) && issues.length
+      ? `\nfailure_issues: ${JSON.stringify(issues.map(issue => issue.id))}`
+      : "";
+    throw new Error(`WeChat structural parity validator failed: ${parity.errors.join("; ")}${suffix}`);
   }
 
   markDone();

@@ -95,9 +95,13 @@ describe("orchestration contract", () => {
 
   test("repairs Step 5 locally before any frozen-source rebuild", () => {
     const localRepair = gzhAdapter.indexOf("## Owner-local repair");
-    const rebuild = gzhAdapter.indexOf("同一 failure class 再次失败", localRepair);
+    // Recovery is progress-aware: a shrinking defect set earns the next local repair, while
+    // an unchanged or regressed defect set stops immediately. The stop rule must appear
+    // after the owner-local repair section so local repair precedes any rebuild.
+    const rebuild = gzhAdapter.indexOf("progress: none", localRepair);
     expect(localRepair).toBeGreaterThanOrEqual(0);
     expect(rebuild).toBeGreaterThan(localRepair);
+    expect(gzhAdapter).toContain("progress: improved");
     expect(gzhAdapter).toContain("current `article-wechat-source_排版_<主题中文名>(<theme-id>).html`");
     expect(gzhAdapter).toContain("frozen `article-wechat-source.md`");
     expect(gzhAdapter).toContain("不创建新的 Agent context");

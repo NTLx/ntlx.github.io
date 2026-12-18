@@ -47,6 +47,22 @@ function normalizeHeadingForCompare(value) {
     .replace(/^(?:\d{1,3}|∞)[.、:：\s-]*/u, "");
 }
 
+/**
+ * Strip paired emphasis/strikethrough markup from flattened HTML text. The source
+ * side removes the same paired markers as presentation, so an HTML track that keeps
+ * `**粗体**` literally is carrying the same content as `<strong>粗体</strong>`. A run
+ * of two or more identical markers with a non-space character on both sides is a pair;
+ * a lone `*`, `_` or `~` (like `~300`) and unbalanced markers stay literal.
+ */
+function stripPairedEmphasis(text) {
+  return text
+    .replace(/\*\*\*(?=\S)([\s\S]*?\S)\*\*\*/gu, "$1")
+    .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/gu, "$1")
+    .replace(/___(?=\S)([\s\S]*?\S)___/gu, "$1")
+    .replace(/__(?=\S)([\s\S]*?\S)__/gu, "$1")
+    .replace(/~~(?=\S)([\s\S]*?\S)~~/gu, "$1");
+}
+
 function sectionIndexAtPosition(position, sections) {
   let sectionIndex = 0;
   for (const section of sections) {
@@ -136,11 +152,13 @@ function flattenHtml(html) {
   const headingPositions = [];
   const tagRe = /<!--[\s\S]*?-->|<img\b[^>]*>|<[^>]+>/giu;
   let cursor = 0;
-  // HTML text is already presentation-free, so it is compared verbatim: literal
-  // `_`, `*`, `~` and backtick characters must survive here, and the source side
-  // protects URLs and code spans instead of stripping them globally.
+  // HTML text is compared verbatim except for paired emphasis markup: the source
+  // side strips `**`/`__`/`~~` as presentation, so an HTML track that leaves the same
+  // paired markers as literal characters is carrying equivalent content and must not
+  // be reported missing. Single literal `*`, `_` and `~` (e.g. `~300`) are not pairs
+  // and survive untouched, and code spans were masked before this function runs.
   const appendText = (text) => {
-    normalized += decodeHtmlEntities(text).replace(/\s+/gu, "");
+    normalized += stripPairedEmphasis(decodeHtmlEntities(text).replace(/\s+/gu, ""));
   };
   let match;
   while ((match = tagRe.exec(source)) !== null) {
@@ -229,6 +247,30 @@ function extractMarkdownTableCells(entry) {
 const DIAGNOSTIC_SAMPLE_LIMIT = 3;
 const DIAGNOSTIC_SAMPLE_LENGTH = 160;
 const STRUCTURAL_FRAGMENT_LENGTH = 80;
+const DIAGNOSTIC_ISSUE_LIMIT = 24;
+
+/**
+ * Stable identity for one structural defect so the controller can compare defect sets
+ * across repair attempts. The id is derived from the category and the bounded fragment
+ * (or heading/image/block index), never from HTML byte offsets that shift when the
+ * layout changes; a defect that persists across a repair keeps its id, a repaired one
+ * disappears, and a newly exposed one gets a new id.
+ */
+function structuralIssueId(error, category, index) {
+  const missing = /^substantive block \d+(?: \([^)]*\))? missing from HTML:\s*"(.*)"$/iu.exec(error);
+  if (missing) return `missing:${truncateFragment(missing[1]).slice(0, 60)}`;
+  const moved = /^substantive block \d+(?: \([^)]*\))? moved outside [^:]+:\s*"(.*)"$/iu.exec(error);
+  if (moved) return `moved:${truncateFragment(moved[1]).slice(0, 60)}`;
+  const image = /^image (.+?) expected in (.+?) but found in (.+)$/iu.exec(error);
+  if (image) return `image:${image[1]}:${image[2]}:${image[3]}`;
+  const imageSeq = /^image basename sequence mismatch at position (\d+): expected ([^,]+), found (.+)$/iu.exec(error);
+  if (imageSeq) return `image-seq:${imageSeq[1]}:${imageSeq[2]}:${imageSeq[3]}`;
+  const heading = /^substantive heading missing or out of order in HTML:\s*(.+)$/iu.exec(error);
+  if (heading) return `heading:${truncateFragment(heading[1]).slice(0, 60)}`;
+  const headingSeq = /^substantive heading sequence mismatch/iu.test(error);
+  if (headingSeq) return `heading-seq:${index}`;
+  return `${category}:${truncateFragment(error).slice(0, 80)}`;
+}
 
 function truncateFragment(value) {
   const compact = String(value ?? "").replace(/\s+/gu, " ").trim();
@@ -381,6 +423,12 @@ export function summarizeStructuralErrors(errors, sampleLimit = DIAGNOSTIC_SAMPL
     .slice(0, Math.max(0, sampleLimit))
     .map(truncateDiagnostic)
     .filter(Boolean);
+  // Defect-level identities for progress-aware recovery: computed from every error,
+  // bounded so the diagnostic stays small across the parent/child boundary.
+  const issues = all
+    .map((error, index) => ({ id: structuralIssueId(error, categoryOf(error), index), reason: truncateDiagnostic(error) }))
+    .filter((issue, index, list) => list.findIndex(other => other.id === issue.id) === index)
+    .slice(0, DIAGNOSTIC_ISSUE_LIMIT);
   const lines = [
     "WECHAT_STRUCTURAL_PARITY_FAIL",
     `failure_class: ${failureClass}`,
@@ -405,7 +453,7 @@ export function summarizeStructuralErrors(errors, sampleLimit = DIAGNOSTIC_SAMPL
       `  html_context: ${JSON.stringify(unicodeMismatch.html_context)}`,
     );
   }
-  return { failure_class: failureClass, counts, samples, message: lines.join("\n"), ...(unicodeMismatch ? { unicode_mismatch: unicodeMismatch } : {}) };
+  return { failure_class: failureClass, counts, samples, issues, message: lines.join("\n"), ...(unicodeMismatch ? { unicode_mismatch: unicodeMismatch } : {}) };
 }
 
 /** Turn HTML heading positions into per-section text windows; index 0 is the lead area. */

@@ -14,7 +14,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { postDir } from "./path-resolver.mjs";
-import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
+import { checkClaimCoverage, checkSpeakerContract, extractLedgerRows, multiSpeakerSourceTypes } from "./claim-ledger-lib.mjs";
 
 const args = process.argv.slice(2);
 const slug = args.find((arg) => !arg.startsWith("--"));
@@ -44,5 +44,20 @@ if (!result.ok) {
   const {slug:_,ok,errors,...extra}=result;
   fail(errors[0],extra);
 }
+const materialsPath = resolve(dir, "materials.md");
+const warnings = [];
+if (existsSync(materialsPath)) {
+  const speakerCheck = checkSpeakerContract(
+    extractLedgerRows(readFileSync(briefPath, "utf8")).rows,
+    multiSpeakerSourceTypes(readFileSync(materialsPath, "utf8")),
+  );
+  if (speakerCheck.missing.length) {
+    warnings.push(`speaker attribution: ${speakerCheck.missing.length} multi-source quote row(s) name a speaker without speaker: field — re-verify against the primary source`);
+  }
+}
+if (warnings.length) result.warnings = warnings;
 if (json) process.stdout.write(JSON.stringify(result) + "\n");
-else process.stdout.write(`validate-claims: OK (${result.ledger_rows} ledger rows)\n`);
+else {
+  for (const warning of warnings) process.stderr.write(`validate-claims: WARNING - ${warning}\n`);
+  process.stdout.write(`validate-claims: OK (${result.ledger_rows} ledger rows)\n`);
+}

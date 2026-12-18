@@ -75,6 +75,10 @@ export function ledgerSection(briefText) {
 /**
  * 解析账本行。每行三选一：来源片段 / derived / rhetoric，claim 侧与来源侧以 ← 分隔。
  * 缺分隔符的行是结构错误，不能默认为「无来源」而放过。
+ *
+ * claim 侧可以是 `|` 分隔的多个等价表述：同一证据允许中英文、不同量纲写法各登记一个
+ * 说法，而不必为每个说法重复登记证据行（避免为通过 Gate 而复制事实的 Goodhart 路径）。
+ * 每个表述都按上下文口径参与覆盖判定，不是全局 allowlist。
  */
 export function extractLedgerRows(briefText) {
   const section = ledgerSection(briefText);
@@ -97,7 +101,11 @@ export function extractLedgerRows(briefText) {
     if ((left.startsWith("[F")&&!identified)||(source.startsWith("fact:")&&!alias)||(identified&&(alias||/^rhetoric\b/iu.test(source)||facts.has(identified[1])))){
       malformed.push(raw);continue;
     }
-    const row={claim:identified?identified[2]:left,source,raw,...(identified?{id:identified[1]}:{}),...(alias?{fact:alias[1]}:{})};
+    const claimText=identified?identified[2]:left;
+    // `|` splits equivalent phrasings; an empty segment is a malformed row, not a pass.
+    const alternatives=claimText.split(/\s*\|\s*/u).map(part=>part.trim());
+    if (alternatives.some(part=>!part) || claimText.includes("|") && alternatives.length===1) { malformed.push(raw); continue; }
+    const row={claim:claimText,alternatives,source,raw,...(identified?{id:identified[1]}:{}),...(alias?{fact:alias[1]}:{})};
     if(identified)facts.set(identified[1],row);
     rows.push(row);
   }
@@ -109,6 +117,73 @@ export function extractLedgerRows(briefText) {
     return true;
   });
   return { found: true, rows:resolved, malformed };
+}
+
+/**
+ * Source types whose attribution must be recoverable from an explicit speaker field.
+ * Podcasts, interviews, panels and recorded talks are multi-speaker: a quote is evidence
+ * only together with who said it. Plain articles do not need a speaker label.
+ */
+const MULTI_SPEAKER_SOURCE = /播客|podcast|访谈|interview|圆桌|panel|对谈|录音|实录|视频|video|webinar|播客单集/giu;
+
+/**
+ * Return the multi-speaker source types declared in materials.md's primary-source
+ * section, so the understanding Gate can require speaker attribution on quote rows.
+ */
+export function multiSpeakerSourceTypes(materialsText) {
+  const text = String(materialsText ?? "");
+  const section = contentSections(text).find(section => /原始来源|primary|source/iu.test(section.heading));
+  const scope = section ? section.body : text;
+  return [...scope.matchAll(MULTI_SPEAKER_SOURCE)].map(match => match[0]);
+}
+
+/**
+ * Detect ledger rows that attribute a statement to a named speaker. A row is speaker-
+ * attributed when its claim side or source side names a speaker ("swyx 说", "Harrison
+ * said", "Julia 称") or carries an explicit `speaker:` field. The deterministic Gate
+ * checks only that the attribution field is present when the source is multi-speaker;
+ * it cannot prove the attribution is true — Main still verifies against the primary
+ * source. A row that explicitly says the transcript is unattributed is exempt.
+ */
+const ATTRIBUTED_CLAIM = /(?:^|[\s，。、])([\p{L}][\p{L}\p{N}.'’_-]{1,40}?)\s*(?:说|称|表示|认为|指出|提到|强调|说|says|said|argues|notes|thinks)/u;
+const SPEAKER_FIELD = /speaker\s*[:：]\s*([^\s；;）)]+)/iu;
+const UNATTRIBUTED_NOTE = /未明确标注说话人|未标注说话人|unattributed|speaker unknown|无法确认说话人/iu;
+
+export function speakerAttribution(row) {
+  const source = String(row?.source ?? "");
+  const claim = String(row?.claim ?? "");
+  const field = SPEAKER_FIELD.exec(source)?.[1] ?? null;
+  const fieldInClaim = SPEAKER_FIELD.exec(claim)?.[1] ?? null;
+  const claimMatch = ATTRIBUTED_CLAIM.exec(claim);
+  const sourceMatch = ATTRIBUTED_CLAIM.exec(source);
+  const named = field ?? fieldInClaim ?? claimMatch?.[1] ?? sourceMatch?.[1] ?? null;
+  const explicitUnattributed = UNATTRIBUTED_NOTE.test(source) || UNATTRIBUTED_NOTE.test(claim);
+  return {
+    named,
+    field: field ?? fieldInClaim ?? null,
+    attributed: Boolean(named) || Boolean(claimMatch) || Boolean(sourceMatch),
+    exempt: explicitUnattributed,
+  };
+}
+
+/**
+ * Check the conditional speaker contract for a ledger against a multi-speaker source.
+ * Returns the rows that attribute a statement to a speaker without declaring it through
+ * `speaker:`; these are warnings (a reminder for Main to re-verify attribution), never a
+ * hard Gate, because a name mentioned in prose is not proof of who spoke.
+ */
+export function checkSpeakerContract(rows, sourceTypes) {
+  const multi = Array.isArray(sourceTypes) && sourceTypes.length > 0;
+  const missing = [];
+  for (const row of rows ?? []) {
+    const attribution = speakerAttribution(row);
+    if (attribution.exempt) continue;
+    if (!attribution.attributed) continue;
+    if (multi && !attribution.field) {
+      missing.push({ claim: row.claim, named: attribution.named });
+    }
+  }
+  return { multi_source: multi, source_types: sourceTypes ?? [], missing, ok: missing.length === 0 };
 }
 
 /** Keep offsets/line numbers while masking non-content and approved rhetoric. */
@@ -158,9 +233,15 @@ export function uncoveredClaims(draftText, rows) {
   const sides=[];
   for(const row of rows){
     if(/^rhetoric\b/iu.test(row.source)){
-      if(row.claim)scanned=scanned.split(row.claim).join(row.claim.replace(/[^\r\n]/g," "));
+      // Every equivalent phrasing registered on a rhetoric row is masked; otherwise
+      // the unmasked alternative would be falsely reported as an uncovered claim.
+      for(const phrasing of row.alternatives ?? [row.claim]) {
+        if(phrasing)scanned=scanned.split(phrasing).join(phrasing.replace(/[^\r\n]/g," "));
+      }
     }else{
-      sides.push(normalizeClaim(row.claim.replace(/[。！？；]+$/u,"")));
+      for(const phrasing of row.alternatives ?? [row.claim]) {
+        if(phrasing)sides.push(normalizeClaim(phrasing.replace(/[。！？；]+$/u,"")));
+      }
     }
   }
   const seen=new Map();

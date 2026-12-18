@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadState, markStepDone, markStepFailed } from "./state-lib.mjs";
 import { postDir } from "./path-resolver.mjs";
-import { contentSections, LEDGER_HEADINGS } from "./claim-ledger-lib.mjs";
+import { contentSections, LEDGER_HEADINGS, checkSpeakerContract, extractLedgerRows, multiSpeakerSourceTypes } from "./claim-ledger-lib.mjs";
 import { spawnSync } from "node:child_process";
 import { sha256File } from "./artifact-integrity-lib.mjs";
 import { extractPrimarySourceUrlsFromMaterials, sameNormalizedSourceSet } from "./source-provenance-lib.mjs";
@@ -65,10 +65,26 @@ let memory;
 try {memory=JSON.parse(readFileSync(memoryPath,"utf8"));} catch(error){fail("invalid blog-memory.json: "+error.message);}
 if(memory.materials_sha256!==sha256File(materialsPath)||!Array.isArray(memory.primary_source_urls)||!sameNormalizedSourceSet(memory.primary_source_urls,extractPrimarySourceUrlsFromMaterials(readFileSync(materialsPath,"utf8"))))fail("blog memory stale; rerun select-related-articles for current materials");
 if(!Array.isArray(memory.same_source_matches)||memory.same_source_matches.length)fail("source uniqueness unresolved; review blog-memory.md");
-const result = { slug, ok: true, brief: briefPath, sections: sections.length };
+
+// Conditional speaker contract: a podcast/interview/panel source attributes statements to
+// speakers, so quote rows that name a speaker must declare it through `speaker:`. This is
+// a warning (not a Gate): a name in prose is not proof of who spoke, and Main still
+// verifies attribution against the primary source.
+const speakerCheck = checkSpeakerContract(
+  extractLedgerRows(text).rows,
+  multiSpeakerSourceTypes(readFileSync(materialsPath, "utf8")),
+);
+const warnings = speakerCheck.missing.length
+  ? [`speaker attribution: ${speakerCheck.missing.length} multi-source quote row(s) name a speaker without speaker: field — re-verify against the primary source; rows: ${speakerCheck.missing.slice(0, 3).map(item => `"${item.claim.slice(0, 40)}"`).join(", ")}`]
+  : [];
+
+const result = { slug, ok: true, brief: briefPath, sections: sections.length, warnings };
 markStepDone(slug, 1, {
   understanding_brief: briefPath,
   understanding_sections: sections.length,
 });
 if (json) process.stdout.write(JSON.stringify(result) + "\n");
-else process.stdout.write(`validate-understanding: OK (${briefPath})\n`);
+else {
+  for (const warning of warnings) process.stderr.write(`validate-understanding: WARNING - ${warning}\n`);
+  process.stdout.write(`validate-understanding: OK (${briefPath})\n`);
+}
