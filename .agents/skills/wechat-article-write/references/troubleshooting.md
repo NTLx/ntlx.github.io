@@ -56,3 +56,7 @@ Controller 失败后默认重跑当前确定性 Gate。已报告的 native layou
 博客 VERIFY_FAILED 直接查看返回的失败摘要；需要更多证据时读取当前 post/blog-verify.log 的命中段，不重复执行完整验证。已创建 commit 时优先核验完整 SHA、目标内容和 origin/main；短 SHA 由 reconciliation 解析。不得从模糊的 push 错误推断没有外部副作用。
 
 Both controller and repository publication locks now use the same owner-aware lifecycle. Catchable termination signals and ordinary exits release an owned lock only if child activity is settled. A crash, forced kill, child interruption/timeout, incomplete owner record or unknown child activity may leave one; never infer safety from elapsed time or a missing PID alone. Verify no writer or child is active and reconcile existing Git/WeChat side effects before manually removing a stale lock. Do not remove a live or foreign-host lock.
+
+### Humanizer editable body recovery
+
+Pending humanization.humanize exposes a token-scoped editable_body. Reuse that exact file on resume; never edit the canonical draft directly or overwrite the original snapshot. If completion reports draft changed outside the editable body, preserve the conflicting bytes privately and reconcile against the exact pre-humanization snapshot, then acknowledge the same token. Do not initialize a new article or bypass the freeze Gate. In-flight cursors issued by an older workflow revision must be completed or reconciled using that revision before upgrading.

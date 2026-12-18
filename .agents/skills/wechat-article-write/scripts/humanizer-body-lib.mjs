@@ -28,8 +28,10 @@ export function completeHumanizerBody(base,token,expectedSha){
   if(digest(original)!==expectedSha)throw Error("humanizer baseline changed; restore original snapshot");
   const {prefix}=splitFrontmatterBytes(original);
   const body=readRegular(humanizerBodyPath(base,token));
-  if(!body.toString("utf8").trim())throw Error("humanizer body is empty; restore the editable body");
-  if(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u.test(body.toString("utf8").trimStart()))throw Error("humanizer body contains frontmatter; edit prose only");
+  const bodyText=body.toString("utf8");
+  if(!Buffer.from(bodyText,"utf8").equals(body))throw Error("invalid UTF-8 humanizer body");
+  if(!bodyText.trim())throw Error("humanizer body is empty; restore the editable body");
+  if(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u.test(bodyText.trimStart()))throw Error("humanizer body contains frontmatter; edit prose only");
   const result=Buffer.concat([prefix,body]);
   const current=readRegular(draft);
   if(current.equals(result))return; // zero edits or interrupted after atomic replacement

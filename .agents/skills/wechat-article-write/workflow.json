@@ -224,7 +224,7 @@
         {
           "skill": "baoyu-article-illustrator",
           "mode": "required",
-          "task": "Native analysis, outline, generation and insertion into visual-draft.md; inspect. Prefer original evidence and avoid duplicating the lead explanation. Use saved prompt files, native serial batch only when compatible with project settings and required inspection order; keep compact outputs.",
+          "task": "Native analysis, outline, generation and insertion into visual-draft.md; inspect. Prefer original evidence and avoid duplicating the lead explanation. Use saved prompt files, native serial batch only when compatible with project settings and required inspection order; keep compact outputs. Batch mechanical previews of referenced images via review-image.mjs --all-final.",
           "id": "visuals.illustrate",
           "inputs": [
             "visual-draft.md",
@@ -248,7 +248,7 @@
         {
           "skill": "baoyu-compress-image",
           "mode": "conditional",
-          "task": "Use native compression only when needed. Save actual native JSON results in compression-results.json (single result, array, or files array), keeping output in root cover or imgs/; inspect exact final raster. Controller reconciles filenames and original backups; do not edit frozen draft. Batch mechanical inspection with review-image.mjs --all-final.",
+          "task": "Use native compression only when needed. Save actual native JSON results in compression-results.json (single result, array, or files array), keeping output in root cover or imgs/; inspect exact final raster. Controller reconciles filenames and original backups; do not edit frozen draft. Before acknowledgement, batch changed outputs via review-image.mjs --files <actual post-relative paths> (not old references); Main opens and reviews each changed final raster. Controller syncs references on acknowledgement.",
           "when": "Compression is needed",
           "id": "visuals.compress",
           "inputs": [

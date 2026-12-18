@@ -77,6 +77,16 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(f.readState().step3_draft_sha256).toBe(hash(draft));
     expect(f.readState().workflow_cursor).toBeUndefined();
   },15000);
+  test("humanizer completion applies actual body edits while preserving original metadata",()=>{
+    const f=fixture(2);
+    const editor=action(f.run(),"humanization.editorial-review");const h=action(f.ack(editor),"humanization.humanize");
+    const original=readFileSync(join(f.dir,"draft.md"),"utf8");
+    const edited=readFileSync(h.action.editable_body,"utf8").replace("开头。","新开头。");writeFileSync(h.action.editable_body,edited);
+    expect(readFileSync(join(f.dir,"draft.md"),"utf8")).toBe(original);
+    f.write("draft.md",original.replace("title: 控制器测试","title: 不应变更"));blocked(f.ack(h,"--handoff-after-freeze"));expect(f.readState().last_complete_step).toBe(2);
+    f.write("draft.md",original);const freeze=f.ack(h,"--handoff-after-freeze");expect(freeze.status,JSON.stringify(freeze)).toBe("HANDOFF_READY");
+    expect(readFileSync(join(f.dir,"draft.md"),"utf8")).toBe(original.replace("开头。","新开头。"));expect(freeze.draft_sha256).toBe(hash(original.replace("开头。","新开头。")));
+  },15000);
   test("frozen handoff is bounded, preserves authorized scope, and resumes without restarting text",()=>{
     const f=fixture(3);
     const h=f.run("--handoff-after-freeze","--channels","blog,wechat");
