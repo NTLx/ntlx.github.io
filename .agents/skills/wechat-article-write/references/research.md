@@ -48,3 +48,5 @@ asking the research child for a targeted supplement.
 ### 获取与复用
 
 优先接收本地原始 transcript 文件；粘贴文本可落盘，但不能假定历史上下文已回收。已完整阅读的主来源不重复转录。将成功获取的 URL、实际文件路径、获取时间、获取方式、内容 SHA-256 及覆盖范围记在同一份 materials.md 来源索引；相同来源后续事实核验优先定位本地证据，缺失或过期时再获取。搜索摘要只用于发现，除非其本身是完整可核验证据。按失败类型选择当前 Harness 可用的抓取能力，避免固定品牌 fallback 链和同类失败重复。
+
+对于已落盘的 URL 来源，可直接使用 `bun run .agents/skills/wechat-article-write/scripts/source-cache.mjs <date-slug> record <url> <material-relative-file> <method> <coverage>`，再次核验前使用同脚本 `find <url>`。索引是检索缓存，不替代 materials.md 的来源与证据记录；只在实际内容哈希、覆盖范围、时效均满足时复用。相同 URL 的不同获取版本用不同材料文件保留。不要记录含密钥的 URL。文件路径相对于 material/，不是仓库根目录。

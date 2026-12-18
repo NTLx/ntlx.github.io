@@ -103,3 +103,5 @@ Specialist auxiliary，排除在 hosting 和业务状态外。
 
 在原生 Skill 允许时，使用已保存的 prompt 文件和 native batch（单 worker，仍遵守 generation_batch_size: 1 及逐图检查要求）；不直接调用后端替代 owner，不为批处理修改原生策略。优先 native JSON 回执，长 prompt、完整日志写入私有工作区，默认只返回产物路径、成功/失败及相关诊断。
 使用 `bun run .agents/skills/wechat-article-write/scripts/review-image.mjs <date-slug> --all-final` 批量准备最终图像的精确字节预览索引；逐张打开并审核，必要时原始像素裁剪。不把预览索引当作审核证明。
+
+对于无需交互的原生 CLI 可使用 `bun run .agents/skills/wechat-article-write/scripts/native-command.mjs <date-slug> -- <native executable> [args...]` 捕获输出。保持原生执行参数和 CWD；只读取所需 JSON 字段或失败行，不能将成功退出当作实际图片或外部发布成功。

@@ -288,7 +288,7 @@ function main(o){
             const coverage=checkClaimCoverage(readFileSync(resolve(base,"draft.md"),"utf8"),readFileSync(resolve(base,"understanding-brief.md"),"utf8"),{all:true});
             if(!coverage.ok){const d=claimDiagnostic(base,coverage);return blocked(stage.id,d.error,{action:a.id,token:c.pending.token,diagnostic:d});}
           }
-          if(a.id==="humanization.humanize") completeHumanizerBody(base,c.pending.token);
+          if(a.id==="humanization.humanize") completeHumanizerBody(base,c.pending.token,c.pending.original_sha256);
           if(a.id==="visuals.compress") syncCompressionResults(base);
           if(a.id==="publish.wechat"){
             if(!o.mediaId&&!o.confirmed)throw Error("actual native draft success must be confirmed; do not infer it from HTML");
@@ -320,7 +320,7 @@ function main(o){
         c.pending={id:action.id,token:randomUUID(),kind:"semantic"};
         const result=taskPayload(stage,action,base,c,false,state);
         if(result.status==="BLOCKED")return emit(result,2);
-        if(action.id==="humanization.humanize")prepareHumanizerBody(base,c.pending.token);
+        if(action.id==="humanization.humanize")c.pending.original_sha256=prepareHumanizerBody(base,c.pending.token);
         saveCursor(o.slug,c);return emit(result);
       }
       // Checkpoint the cursor before commands. Only commit/push has an ambiguous non-idempotent effect.

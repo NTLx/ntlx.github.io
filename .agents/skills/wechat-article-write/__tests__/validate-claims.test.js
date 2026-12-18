@@ -177,3 +177,11 @@ test("contextual evidence cannot authorize another subject or a numeric suffix",
   expect(result.ok).toBe(false);expect(result.issues.map(x=>x.sentence)).toEqual(["产品 B 提升了 26 倍","产品 A 提升了 6 倍"]);
   expect(checkClaimCoverage("恢复耗时数天。",ledger("- 恢复耗时数天 ←")).ok).toBe(false);
 });
+
+test("stable fact aliases preserve explicit contextual coverage and reject invalid references",()=>{
+  const rows=ledger('- [F01] 产品 A 提升了 26 倍 ← "source"\n- 产品 A 的提升幅度为 26 倍 ← fact:F01');
+  expect(checkClaimCoverage("产品 A 的提升幅度为 26 倍。",rows).ok).toBe(true);
+  expect(checkClaimCoverage("产品 B 的提升幅度为 26 倍。",rows).ok).toBe(false);
+  expect(checkClaimCoverage("产品 A 的提升幅度为 6 倍。",rows).ok).toBe(false);
+  for(const bad of ['- 产品 A 提升了 26 倍 ← fact:F99','- [F01] 几周的悬案 ← rhetoric: no fact','- [F01] 产品 A 提升了 26 倍 ← source\n- [F01] 产品 B 提升了 26 倍 ← another','- [F01] 产品 A 提升了 26 倍 ← fact:F01'])expect(checkClaimCoverage("产品 A 提升了 26 倍。",ledger(bad)).ok).toBe(false);
+});

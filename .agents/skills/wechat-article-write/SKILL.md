@@ -46,7 +46,10 @@ both boundaries when supported and beneficial; a handoff result alone does not c
 Do not create isolated Agents merely to invoke Skills. Keep authorization and requirements explicit.
 For native commands, use saved inputs, native structured output and compact receipts; retain full logs
 under the private post directory and inspect only relevant failures. Do not manually rerun full verify
-when the controller already owns it. Group consecutive non-semantic operations; see action references.
+when the controller already owns it. For noninteractive noisy native commands use the optional
+`scripts/native-command.mjs <date-slug> -- <native executable> [args...]` wrapper from project root;
+read native result fields required by the owning Skill. Never use it to bypass native confirmation.
+Group consecutive non-semantic operations; see action references.
 
 - ACTION_REQUIRED: read only the emitted action-level references and relevant inputs; reuse already-loaded rules and inspect only needed sections on recovery. Never re-read unchanged source, tool logs or implementation to answer a narrow diagnostic. After text freeze, a Harness may use native context handoff if available and beneficial; preserve authorization and pending tokens, do not fork full history by default. Invoke the installed native Skills
   with the emitted contract (or load their current SKILL.md and execute the native workflow in Main

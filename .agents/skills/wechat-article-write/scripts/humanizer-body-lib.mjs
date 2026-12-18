@@ -1,7 +1,7 @@
 /** Private, token-scoped editing projection. No invocation evidence or new business state. */
 import { lstatSync, readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { splitFrontmatterBytes } from "./frontmatter-lib.mjs";
 
 function tokenPath(base,token,suffix){
@@ -14,15 +14,18 @@ function readRegular(path){
   if(!lstatSync(path).isFile())throw Error("humanizer input must be a regular file: "+path);
   return readFileSync(path);
 }
+const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
 export function prepareHumanizerBody(base,token){
   const source=readRegular(resolve(base,"draft.md"));
   const {body}=splitFrontmatterBytes(source);
   writeFileSync(snapshotPath(base,token),source,{flag:"wx",mode:0o600});
   writeFileSync(humanizerBodyPath(base,token),body,{flag:"wx",mode:0o600});
+  return digest(source);
 }
-export function completeHumanizerBody(base,token){
+export function completeHumanizerBody(base,token,expectedSha){
   const draft=resolve(base,"draft.md");
   const original=readRegular(snapshotPath(base,token));
+  if(digest(original)!==expectedSha)throw Error("humanizer baseline changed; restore original snapshot");
   const {prefix}=splitFrontmatterBytes(original);
   const body=readRegular(humanizerBodyPath(base,token));
   if(!body.toString("utf8").trim())throw Error("humanizer body is empty; restore the editable body");
