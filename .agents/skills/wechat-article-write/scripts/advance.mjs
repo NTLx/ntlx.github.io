@@ -398,14 +398,20 @@ async function main(o){
         const identity=buildUpdateIdentity({slug:target.slug,manifest:{path:target.path},sha256:target.sha256,url:target.url,originalDate:fmm?.date??null,revisedUpdated:new Date().toISOString().slice(0,10),sources:target.primarySourceUrls,channels:o.channels});
         state.update_existing=identity;saveState(o.slug,state);
         state=readState(o.slug);
-      }else if(o.channels.length&&existing.authorized_channels?.length&&JSON.stringify([...new Set(o.channels)].sort())!==JSON.stringify(existing.authorized_channels)){
-        // Publication scope for an update is bound to its authorization, but a scope can
-        // expand only by explicit re-authorization; keep the recorded channels as the
-        // single identity recorded at first authorization.
       }
       // Every resumption re-verifies target existence, path, original digest and source set.
       const problem=updateIdentityProblem(repoRoot(),state.update_existing,state.update_existing.primary_source_urls);
       if(problem)return blocked("research",problem.error,{code:problem.code,target:state.update_existing.target_blog_slug});
+    }
+    // Update channel scope is bound to its authorization: a later call may not expand it
+    // (e.g. authorizing blog-only then requesting blog,wechat). Deny on mismatch even
+    // when --update-existing is not repeated on this call.
+    if(o.channels.length&&state.update_existing?.authorized_channels?.length){
+      const requested=[...new Set(o.channels)].sort();
+      const authorized=state.update_existing.authorized_channels;
+      if(requested.some(ch=>!authorized.includes(ch))){
+        return blocked("research","requested channels exceed the authorized update scope ("+authorized.join(",")+"); re-authorize in a fresh workspace",{code:"UPDATE_CHANNEL_SCOPE",target:state.update_existing.target_blog_slug});
+      }
     }
     let request=o.complete?"complete":o.fail?"fail":o.skip?"skip":o.repair?"repair":o.retry?"retry":null;
     for(let loop=0;loop<80;loop++){

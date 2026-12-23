@@ -1,0 +1,218 @@
+#!/usr/bin/env bun
+/**
+ * wechat-content-blocks.mjs — read-only content blocks for native gzh-design.
+ *
+ * Reuses the project's existing Markdown parser and structural extractors so the layout
+ * Specialist can work from stable, theme-less content blocks instead of re-authoring a
+ * per-article assembly script. Blocks carry a stable position, owning section, type,
+ * literal text, visible URLs, hard breaks, images and code. Each structural node is
+ * escaped exactly once; a hard break inside a list item is a break node, never literal
+ * text (`\`). No theme, presentation, or gzh-design decision lives here.
+ *
+ * CLI:
+ *   bun run wechat-content-blocks.mjs <date-slug> [--json] [--no-lines]
+ *   bun run wechat-content-blocks.mjs <path-to-source.md> [--json]
+ */
+
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { unified } from "unified";
+import remarkParse from "remark-parse";
+import remarkFrontmatter from "remark-frontmatter";
+import remarkGfm from "remark-gfm";
+import { postDir } from "./path-resolver.mjs";
+import { collectSubstantiveSections } from "./markdown-structure-lib.mjs";
+import { extractBody } from "./frontmatter-lib.mjs";
+
+const parser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]).use(remarkGfm);
+
+// Stop URLs at ASCII whitespace AND full-width/CJK punctuation so `label（链接：url）`
+// does not swallow the trailing `）`.
+const URL_RE = /https?:\/\/[^\s)\]>"'\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/giu;
+
+function inlineText(node, urls = []) {
+  if (!node) return "";
+  if (node.type === "text") {
+    for (const match of String(node.value ?? "").matchAll(URL_RE)) urls.push(match[0]);
+    return String(node.value ?? "");
+  }
+  if (node.type === "inlineCode") return "`" + String(node.value ?? "") + "`";
+  if (node.type === "break") return "\n";
+  if (node.type === "image") {
+    if (node.url) urls.push(node.url);
+    return `![${node.alt ?? ""}](${node.url ?? ""})`;
+  }
+  if (node.type === "link") {
+    const label = (node.children ?? []).map((child) => inlineText(child, urls)).join("");
+    if (node.url) urls.push(node.url);
+    // Normalized wechat source has no ordinary Markdown links, but keep a stable
+    // literal form if a link survives so the block text is still exact.
+    return label === node.url ? node.url : `${label}（链接：${node.url}）`;
+  }
+  if (node.children) return node.children.map((child) => inlineText(child, urls)).join("");
+  return "";
+}
+
+function visibleUrls(node) {
+  const urls = [];
+  const walk = (n) => {
+    if (!n) return;
+    if (n.type === "text") for (const match of String(n.value ?? "").matchAll(URL_RE)) urls.push(match[0]);
+    if (n.type === "image" && n.url) urls.push(n.url);
+    for (const child of n.children ?? []) walk(child);
+  };
+  walk(node);
+  return [...new Set(urls)];
+}
+
+function hasHardBreak(node) {
+  let found = false;
+  const walk = (n) => {
+    if (!n || found) return;
+    if (n.type === "break") { found = true; return; }
+    for (const child of n.children ?? []) walk(child);
+  };
+  walk(node);
+  return found;
+}
+
+function lineRange(node) {
+  const start = node.position?.start?.line;
+  const end = node.position?.end?.line;
+  return [start ?? null, end ?? null];
+}
+
+function blockType(node) {
+  if (node.type === "heading") return "heading";
+  if (node.type === "list") return "list";
+  if (node.type === "code") return "code";
+  if (node.type === "table") return "table";
+  if (node.type === "blockquote") return "quote";
+  if (node.type === "thematicBreak") return "rule";
+  if (node.type === "html") return "html";
+  // A paragraph whose only substantive child is an image is an image block.
+  if (node.type === "paragraph") {
+    const meaningful = (node.children ?? []).filter((child) => !(child.type === "text" && String(child.value ?? "").trim() === ""));
+    if (meaningful.length === 1 && meaningful[0].type === "image") return "image";
+  }
+  return "paragraph";
+}
+
+function childBlocks(node) {
+  if (node.type === "list") {
+    return (node.children ?? []).map((item) => {
+      const text = (item.children ?? []).map((child) => inlineText(child)).join("\n");
+      const urls = visibleUrls(item);
+      return {
+        type: "list_item",
+        text,
+        urls,
+        hard_breaks: hasHardBreak(item),
+        lines: lineRange(item),
+      };
+    });
+  }
+  return [];
+}
+
+/**
+ * Build theme-less read-only content blocks for a wechat source Markdown.
+ */
+export function buildWechatContentBlocks(markdown, { includeLines = true } = {}) {
+  const text = String(markdown ?? "");
+  const tree = parser.parse(text);
+  const body = extractBody(text);
+  const sections = collectSubstantiveSections(body);
+  const blocks = [];
+  let sectionHeading = null;
+  let sectionIndex = 0;
+  for (const node of tree.children ?? []) {
+    if (node.type === "yaml") continue;
+    if (node.type === "heading") {
+      sectionHeading = (node.children ?? []).map((child) => inlineText(child)).join("");
+      const level = node.depth ?? 2;
+      blocks.push({
+        index: blocks.length,
+        section_index: sectionIndex,
+        section: sectionHeading,
+        type: "heading",
+        depth: level,
+        text: sectionHeading,
+        urls: [],
+        hard_breaks: false,
+        ...(includeLines ? { lines: lineRange(node) } : {}),
+      });
+      sectionIndex += 1;
+      continue;
+    }
+    const lines = lineRange(node);
+    const block = {
+      index: blocks.length,
+      section_index: sectionIndex,
+      section: sectionHeading,
+      type: blockType(node),
+      text: inlineText(node),
+      urls: visibleUrls(node),
+      hard_breaks: hasHardBreak(node),
+      ...(includeLines ? { lines } : {}),
+    };
+    if (node.type === "code") {
+      block.lang = node.lang ?? null;
+      block.code = String(node.value ?? "");
+    }
+    if (block.type === "image") {
+      const imageNode = (node.children ?? []).find((child) => child.type === "image");
+      block.image = { src: imageNode?.url ?? null, alt: imageNode?.alt ?? "" };
+    }
+    if (node.type === "list") {
+      block.items = childBlocks(node);
+      // Keep each list item separate in the parent text; do not glue items together.
+      block.text = block.items.map((item) => item.text).join("\n");
+    }
+    blocks.push(block);
+  }
+  return { blocks, section_count: sections.length };
+}
+
+function parseArgs(argv) {
+  const o = { input: null, json: false, includeLines: true };
+  for (const arg of argv) {
+    if (arg === "--json") o.json = true;
+    else if (arg === "--no-lines") o.includeLines = false;
+    else if (!o.input) o.input = arg;
+    else {
+      process.stderr.write(`wechat-content-blocks: unknown arg ${arg}\n`);
+      process.exit(1);
+    }
+  }
+  return o;
+}
+
+function resolveInput(input) {
+  if (input && existsSync(input)) return input;
+  if (input && /^\d{4}-\d{2}-\d{2}-/.test(input)) {
+    const p = resolve(postDir(input), "article-wechat-source.md");
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
+
+if (import.meta.main) {
+  const opts = parseArgs(process.argv.slice(2));
+  if (!opts.input) {
+    process.stderr.write("usage: wechat-content-blocks.mjs <date-slug|source.md> [--json] [--no-lines]\n");
+    process.exit(1);
+  }
+  const path = resolveInput(opts.input);
+  if (!path) {
+    process.stderr.write(`wechat-content-blocks: article-wechat-source.md not found for ${opts.input}\n`);
+    process.exit(2);
+  }
+  const result = buildWechatContentBlocks(readFileSync(path, "utf8"), { includeLines: opts.includeLines });
+  if (opts.json) process.stdout.write(JSON.stringify({ source: path, ...result }) + "\n");
+  else {
+    for (const block of result.blocks) {
+      process.stdout.write(JSON.stringify(block) + "\n");
+    }
+  }
+}

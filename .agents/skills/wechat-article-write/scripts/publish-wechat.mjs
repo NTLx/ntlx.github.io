@@ -108,6 +108,11 @@ function loadContext(slug) {
   assertPublishableHtml(html, authorProfile);
 
   const state=readState(slug);
+  // An authorized update binds its channel scope: WeChat draft creation for an update is
+  // a separate authorization from the blog revision.
+  if(state?.update_existing&&Array.isArray(state.update_existing.authorized_channels)&&state.update_existing.authorized_channels.length&&!state.update_existing.authorized_channels.includes("wechat")){
+    throw new Error("wechat channel is not in the authorized update scope ("+state.update_existing.authorized_channels.join(",")+")");
+  }
   const blog=getPublishState(slug).blog;
   if (!state||state.last_complete_step < 5 || !(blog==="blocked"||blog==="done"&&state.publish_result?.blog?.site_deployed===true)) {
     throw new Error("blog publish is still pending or failed; complete or explicitly block the blog track before WeChat draft delegation");

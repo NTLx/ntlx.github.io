@@ -307,6 +307,7 @@ let resumedPrepare=false;
 const updateIdentity=current.update_existing??null;
 const authorizedUpdateTarget=Boolean(updateIdentity&&targetRel===updateIdentity.target_path);
 if(updateIdentity&&!authorizedUpdateTarget){process.stderr.write("publish-blog: update authorization targets "+updateIdentity.target_path+", not "+targetRel+"\n");process.exit(7);}
+if(updateIdentity&&Array.isArray(updateIdentity.authorized_channels)&&updateIdentity.authorized_channels.length&&!updateIdentity.authorized_channels.includes("blog")){process.stderr.write("publish-blog: blog channel is not in the authorized update scope ("+updateIdentity.authorized_channels.join(",")+")\n");process.exit(7);}
 if(updateIdentity&&updateIdentity.original_target_sha256&&existsSync(targetPath)&&digest(readFileSync(targetPath))!==updateIdentity.original_target_sha256){process.stderr.write("publish-blog: target article drifted since update authorization; reconcile before overwriting\n");process.exit(7);}
 try{
   assertSafeTarget();

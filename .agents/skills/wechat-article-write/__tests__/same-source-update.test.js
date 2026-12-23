@@ -189,3 +189,23 @@ describe("CLI: advance --update-existing records and verifies update identity", 
     expect(payload.code).toBe("TARGET_REMOTE_DRIFT");
   });
 });
+
+test("P0-2 channel scope is bound: requesting a wider channel set than authorized is denied", () => {
+  const ws = (() => {
+    const repo = makeArticleRepo();
+    const postsRoot = join(repo.root, "posts");
+    const slug = "2026-12-23-scope";
+    return { ...repo, postsRoot, slug, articleSlug: repo.slug };
+  })();
+  const run = (...args) => spawnSync("bun", ["run", join(PROJECT_ROOT, ".agents/skills/wechat-article-write/scripts/advance.mjs"), ws.slug, ...args], {
+    cwd: ws.root, env: { ...process.env, PIPELINE_POSTS_ROOT: ws.postsRoot, PIPELINE_REPO_ROOT: ws.root }, encoding: "utf8",
+  });
+  const first = run("--strategy", "reader-response", "--channels", "blog", "--update-existing", ws.articleSlug);
+  expect(first.status, first.stdout + first.stderr).toBe(0);
+  const state = JSON.parse(readFileSync(join(ws.postsRoot, ws.slug, ".pipeline-state.json"), "utf8"));
+  expect(state.update_existing.authorized_channels).toEqual(["blog"]);
+  const widened = run("--channels", "blog,wechat");
+  const payload = JSON.parse(widened.stdout);
+  expect(payload.status).toBe("BLOCKED");
+  expect(payload.code).toBe("UPDATE_CHANNEL_SCOPE");
+});
