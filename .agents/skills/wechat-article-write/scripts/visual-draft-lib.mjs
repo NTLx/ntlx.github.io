@@ -183,7 +183,7 @@ export function validateIllustratorCompletion(visual, base) {
   };
 }
 
-export async function validateVisualDraft(draft, visual, base) {
+export function validateLeadPlacement(draft, visual) {
   assertVisualTextParity(draft, visual);
   const body = extractBody(visual);
   const images = collectVisualImages(body);
@@ -192,6 +192,11 @@ export async function validateVisualDraft(draft, visual, base) {
   if (images[0] !== headers[0]) throw new Error("header infographic must be the first body visual");
   const sections = substantiveSections(body);
   if (sections[0] && headers[0].index >= sections[0].position.start.offset) throw new Error("header infographic must be before the first substantive H2");
+  return images;
+}
+
+export async function validateVisualDraft(draft, visual, base) {
+  const images = validateLeadPlacement(draft, visual);
   const imgsDir = resolve(base, "imgs");
   if (!existsSync(imgsDir)) throw new Error("imgs/ directory missing");
   if (relative(realpathSync(base), realpathSync(imgsDir)) !== "imgs") throw new Error("imgs/ directory escapes post directory");
