@@ -98,6 +98,6 @@ Native platform errors remain blocking. Do not bypass or weaken Gates.
 Use references/troubleshooting.md only on failure. Retry the owning unit locally before changing
 context; never replay successful upstream work just to repair a downstream artifact.
 For layout, follow the adapter's bounded owner-local repair and stop condition.
-Main evaluates actual article and final visuals before freezing or publishing.
+Main evaluates actual article and final visuals before freezing or publishing. Distinguish source judgement from original analysis; check that each major section adds reader value. Verify figure relationships and overall generated visual coherence. Inspect final mobile preview when supported; otherwise report structural-only validation. Never imply audio/video consumption from transcript-only evidence. Report blog deployment, WeChat draft creation and visual review separately; draft creation is not distribution. No mandatory WeChat backend login for independent verification.
 For changes to this Skill, use references/editorial-evaluation.md and evals/golden-set.json;
 compare finished outputs, not procedural compliance. No additional production review artifact.
