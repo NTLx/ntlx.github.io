@@ -11,7 +11,7 @@ import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STR
 import { assertFinalizedArtifactFreshness, assertStep4Freshness, sha256File } from "./artifact-integrity-lib.mjs";
 import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "./humanizer-body-lib.mjs";
 import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
-import { validateLeadPlacement, validateIllustratorCompletion, collectVisualImages } from "./visual-draft-lib.mjs";
+import { validateLeadPlacement, validateIllustratorCompletion, collectVisualImages, assertUsableRaster } from "./visual-draft-lib.mjs";
 import { extractBody } from "./frontmatter-lib.mjs";
 import { assertCoverPixelAspect } from "./image-asset-lib.mjs";
 import { syncCompressionResults } from "./visual-asset-sync.mjs";
@@ -55,7 +55,7 @@ function parse(argv) {
   if(o.mediaId&&(!/^[A-Za-z0-9_-]{1,256}$/u.test(o.mediaId)))throw Error("invalid media id");
   if(o.failureClass&&!o.fail)throw Error("--failure-class requires --fail");
   if(o.diagnostic&&!o.fail)throw Error("--diagnostic requires --fail");
-  if(o.fail&&!NATIVE_FAILURE_CLASSES.has(o.failureClass))throw Error("--fail requires a canonical native-validator failure class");
+  if(o.fail&&o.failureClass!=="native-prerequisite"&&!NATIVE_FAILURE_CLASSES.has(o.failureClass))throw Error("--fail requires a canonical native-validator failure class");
   return o;
 }
 const emit = (result, code=0) => {console.log(JSON.stringify(result,null,2));process.exitCode=code;return result;};
@@ -294,12 +294,12 @@ function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
     ...(action.id==="build.layout"?{completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>."}:{}),
     ...(action.id==="build.layout"&&cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts,total_repairs:cursor.recovery.total_repairs,progress:cursor.recovery.progress,repair_allowed:cursor.recovery.repair_allowed,issues:cursor.recovery.active?.issues??[],diagnostic:cursor.recovery.history.find(x=>x.failure_class===cursor.recovery.failure_class)?.diagnostic}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
-    ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft if the native mode has no id."}:{}),
+    ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft only for a native mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
     ...(resumed?{resume:"Existing task was already dispatched. Inspect existing output; reuse it if valid. Do not repeat an uncertain external effect. For WeChat, reconcile the existing draft before acknowledgement; if creation cannot be ruled out, stop."}:{}),
     evidence:"Task acknowledgement records control progress only; it does not prove native invocation or semantic quality."
   }};
 }
-function main(o){
+async function main(o){
   assertProjectCwd();
   const errors=validateWorkflow();if(errors.length)throw Error(errors.join("; "));
   const base=postDir(o.slug);mkdirSync(base,{recursive:true});
@@ -409,6 +409,13 @@ function main(o){
           return blocked(stage.id,"pending task no longer matches current artifact or publication conditions; reconcile its existing output before resuming");
         }
         if(request==="fail"){
+          if(a.id==="publish.wechat"&&o.failureClass==="native-prerequisite"){
+            if(o.fail!==c.pending.token)throw Error("stale failure-report token");
+            if(!o.diagnostic)throw Error("native prerequisite failure requires evidence that no draft creation was attempted");
+            c.pending.notAttempted=true;saveCursor(o.slug,c);
+            return blocked(stage.id,"Native prerequisite failed before draft creation; resolve it and retry the same task.",{action:a.id,token:c.pending.token,external_effect:"not_attempted",retryable:true,retry_args:["--retry",c.pending.token]});
+          }
+          if(!NATIVE_FAILURE_CLASSES.has(o.failureClass))throw Error("unsupported failure class for this action");
           if(c.pending.kind!=="semantic"||a?.id!=="build.layout")throw Error("--fail is supported only for a pending build.layout Specialist action");
           if(o.fail!==c.pending.token)throw Error("stale or mismatched failure-report token");
           const recovery=recordLayoutFailure(c,o.failureClass,o.diagnostic??"");
@@ -425,7 +432,8 @@ function main(o){
           if(c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("publication manifest changed; reconcile existing draft before any retry");
           delete c.pending;saveCursor(o.slug,c);request=null;continue;
         }
-        if(a.id==="publish.wechat"&&!request)return blocked(stage.id,"WeChat draft creation outcome is unknown. Inspect the native draft box; acknowledge actual existing success with --complete TOKEN and media id/confirmed draft, or --retry TOKEN only after independently establishing no draft was created.",{action:a.id,token:c.pending.token});
+        if(a.id==="publish.wechat"&&!request&&c.pending.notAttempted===true)return blocked(stage.id,"Native prerequisite failed before draft creation; resolve it before retry.",{action:a.id,token:c.pending.token,external_effect:"not_attempted",retryable:true,retry_args:["--retry",c.pending.token]});
+        if(a.id==="publish.wechat"&&!request)return blocked(stage.id,"WeChat draft creation outcome is unknown. Inspect existing native receipts first; acknowledge actual existing success with --complete TOKEN and media id/confirmed draft, or --retry TOKEN only after independently establishing no draft was created.",{action:a.id,token:c.pending.token});
         if(!request){const result=taskPayload(stage,a,base,c,true,state,firstSemanticAction(route));return emit(result,result.status==="BLOCKED"?2:0);}
         if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion, permitted skip, or a supported failure report");
         if((o.complete??o.skip)!==c.pending.token)throw Error("stale or mismatched task token");
@@ -449,6 +457,7 @@ function main(o){
               if(a.id==="visuals.cover"){
                 const covers=["cover.png","cover.jpg"].filter(name=>existsSync(resolve(base,name)));
                 if(covers.length!==1)throw Error("expected exactly one root cover");
+                await assertUsableRaster(resolve(base,covers[0]));
                 assertCoverPixelAspect(resolve(base,covers[0]));
               }else{
                 const visual=readFileSync(resolve(base,"visual-draft.md"),"utf8");
@@ -546,5 +555,5 @@ function main(o){
     throw Error("controller progress bound exceeded");
   }finally{lock.release();}
 }
-try{if(process.argv[2]==="--help")console.log(usage);else main(parse(process.argv.slice(2)));}
+try{if(process.argv[2]==="--help")console.log(usage);else await main(parse(process.argv.slice(2)));}
 catch(error){blocked(null,error.message);}
