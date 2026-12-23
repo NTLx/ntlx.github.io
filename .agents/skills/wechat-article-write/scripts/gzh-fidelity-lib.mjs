@@ -25,6 +25,18 @@ function visibleText(html) {
     .trim();
 }
 
+export function registeredGzhThemes() {
+  const root = process.env.PIPELINE_REPO_ROOT ? repoRoot() : PROJECT_ROOT;
+  const indexPath = resolve(root, ".agents/skills/gzh-design/references/theme-index.md");
+  return readFileSync(indexPath,"utf8").split(/\r?\n/u).flatMap(row=>{
+    const cells=row.split("|").slice(1,-1).map(cell=>cell.trim());
+    const match=stripCode(cells[3]).match(/^references\/theme-([a-z0-9-]+)\.md$/u);
+    if(!match)return [];
+    const id=match[1],name=cells[0],stem="article-wechat-source_排版_"+name+"("+id+")";
+    return [{id,name,clean:stem+".html",preview:stem+"_预览.html"}];
+  });
+}
+
 function themeRegistration(themeId) {
   const root = process.env.PIPELINE_REPO_ROOT ? repoRoot() : PROJECT_ROOT;
   const indexPath = resolve(root, ".agents/skills/gzh-design/references/theme-index.md");
