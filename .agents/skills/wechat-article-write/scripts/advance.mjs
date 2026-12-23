@@ -104,7 +104,28 @@ function issueIdsOf(issues) {
 function issueSignature(ids) {
   return [...new Set(ids)].sort().join("\u0001").slice(0, 1200);
 }
-function recordLayoutFailure(cursor, failureClass, diagnostic = "", issues = []) {
+// Identify the inputs a layout diagnosis was produced against so a later query can tell
+// whether the file Main edited is the file that was diagnosed. Only hashes are stored.
+function layoutInputDigest(base) {
+  const cleanPattern = /^article-wechat-source_排版_(.+)\(([^()]+)\)\.html$/u;
+  const cleanNames = existsSync(base) ? readdirSync(base).filter(name => cleanPattern.test(name) && !name.endsWith("_预览.html")).sort() : [];
+  const previewNames = existsSync(base) ? readdirSync(base).filter(name => /^article-wechat-source_排版_.+_预览\.html$/u.test(name)).sort() : [];
+  const hash = rel => existsSync(resolve(base, rel)) ? sha256File(resolve(base, rel)) : null;
+  return {
+    clean_html: cleanNames.length === 1 ? cleanNames[0] : cleanNames.length > 1 ? cleanNames.join("|") : null,
+    preview_html: previewNames.length === 1 ? previewNames[0] : previewNames.length > 1 ? previewNames.join("|") : null,
+    clean_sha256: cleanNames.length === 1 ? hash(cleanNames[0]) : null,
+    preview_sha256: previewNames.length === 1 ? hash(previewNames[0]) : null,
+    frozen_source_sha256: hash("article-wechat-source.md"),
+    final_html_sha256: hash("article-wechat.html"),
+  };
+}
+function layoutInputsChanged(previous, current) {
+  if (!previous) return false;
+  return ["clean_sha256", "preview_sha256", "frozen_source_sha256", "final_html_sha256"]
+    .some(key => (previous[key] ?? null) !== (current[key] ?? null));
+}
+function recordLayoutFailure(cursor, failureClass, diagnostic = "", issues = [], inputs = null) {
   if (!FAILURE_CLASSES.has(failureClass)) throw Error("unknown layout failure class: " + failureClass);
   const ids = issueIdsOf(issues);
   const signature = ids.length ? issueSignature(ids) : "";
@@ -143,6 +164,7 @@ function recordLayoutFailure(cursor, failureClass, diagnostic = "", issues = [])
     signature,
     failure_class: failureClass,
     diagnostic: record.diagnostic,
+    ...(inputs ? { inputs } : {}),
   };
   cursor.recovery = {
     owner: "build.layout",
@@ -202,6 +224,43 @@ function recoveryBlockedMessage(recovery) {
   }
   return "the layout Gate rejected the output and no owner-local repair is allowed; stop and report BLOCKED.";
 }
+// Unified status for a failed layout Gate: whether the current files still match the
+// inputs the last diagnosis was computed against, how many attempts remain, and the exact
+// next command in the project root. Read-only: no cursor or state is modified.
+function layoutRecoveryStatus(base, cursor, slug, channels) {
+  const r = cursor.recovery;
+  const current = layoutInputDigest(base);
+  const previous = r.active?.inputs ?? null;
+  const changed = layoutInputsChanged(previous, current);
+  const remaining = Math.max(0, MAX_LAYOUT_REPAIRS - r.total_repairs);
+  const allowed = r.repair_allowed === true && remaining > 0;
+  const frozenChanged = Boolean(previous) && (previous.frozen_source_sha256 ?? null) !== current.frozen_source_sha256;
+  const nextStep = slug
+    ? ["bun", "run", resolve(skillDir, "scripts", "advance.mjs"), slug, ...(channels.length ? ["--channels", channels.join(",")] : [])]
+    : null;
+  const repairArgs = nextStep ? ["bun", "run", resolve(skillDir, "scripts", "advance.mjs"), slug, "--repair", "build.layout", ...(channels.length ? ["--channels", channels.join(",")] : [])] : null;
+  return {
+    problem_code: "GZH_LAYOUT_BLOCKED",
+    responsible_action: "build.layout",
+    failed_action: cursor.failed,
+    failure_class: r.failure_class,
+    progress: r.progress,
+    repair_allowed: allowed && !frozenChanged,
+    repair_attempts: r.attempts,
+    total_repairs: r.total_repairs,
+    remaining_repairs: remaining,
+    input_changed: changed,
+    input_summary: { current, diagnosed: previous },
+    ...(changed && !frozenChanged ? { freshness: "FILE_CHANGED_NOT_REVALIDATED", message: "文件已变，上次诊断尚未重验" } : {}),
+    ...(frozenChanged ? { freshness: "UPSTREAM_FROZEN_INPUT_CHANGED", message: "冻结转写输入已变化，交还上游 owner，不在此处局部修复" } : {}),
+    ...(changed ? { retryable: true, retry_args: repairArgs, retry_command: repairArgs?.join(" ") } : {}),
+    workdir: repoRoot(),
+    issues: r.active?.issues ?? [],
+    diagnostic: { owner: "build.layout", progress: r.progress, failure_class: r.failure_class, issues: r.active?.issues ?? [], summary: r.history.find(x => x.failure_class === r.failure_class)?.diagnostic },
+    ...(nextStep ? { next_step: nextStep.join(" ") } : {}),
+    ...(remaining <= 0 ? { stop_reason: "repair budget exhausted" } : {}),
+  };
+}
 function validateCursor(c,stage) {
   if(!c||c.stage!==stage.id||c.revision!==revision||!Number.isInteger(c.index)||c.index<0||c.index>stage.actions.length)throw Error("invalid or outdated workflow cursor; preserve state and resolve the recorded task before migration");
   if(c.pending&&(!stage.actions[c.index]||stage.actions[c.index].id!==c.pending.id||typeof c.pending.token!=="string"||!["semantic","external-command"].includes(c.pending.kind)))throw Error("invalid pending task; preserve state");
@@ -214,6 +273,10 @@ function validateCursor(c,stage) {
     if(r.active!==undefined){
       const a=r.active;
       if(!a||!Array.isArray(a.issues)||a.issues.length>32||a.issues.some(id=>typeof id!=="string"||id.length>200)||typeof a.signature!=="string"||a.signature.length>1200||typeof a.failure_class!=="string")throw Error("invalid layout recovery checkpoint; preserve state");
+      if(a.inputs!==undefined){
+        const i=a.inputs;
+        if(!i||typeof i!=="object"||Array.isArray(i)||Object.entries(i).some(([k,v])=>typeof k!=="string"||(v!==null&&typeof v!=="string")))throw Error("invalid layout recovery checkpoint; preserve state");
+      }
     }
     const current=r.history.find(item=>item.failure_class===r.failure_class);
     if(!current||current.attempts!==r.attempts)throw Error("inconsistent layout recovery checkpoint; preserve state");
@@ -369,7 +432,16 @@ async function main(o){
       }
       const route=selectActions(stage,{slug:o.slug,state,postDir:base,channels:o.channels});
       if(route.done){if(request)throw Error("no pending action");saveCursor(o.slug,null);return emit({status:"DONE",publish:route.publish});}
-      if(route.blocked.length)return blocked(stage.id,route.blocked.join("; "));
+      if(route.blocked.length){
+        // If a layout recovery checkpoint exists, surface the same structured status
+        // (freshness of frozen/layout inputs, remaining repairs) instead of a bare message.
+        if(c.recovery&&stage.id==="build"){
+          const status=layoutRecoveryStatus(base,c,o.slug,o.channels);
+          const upstream=status.freshness==="UPSTREAM_FROZEN_INPUT_CHANGED";
+          return blocked(stage.id,route.blocked.join("; "),{...status,repair_allowed:false,...(upstream?{}:{})});
+        }
+        return blocked(stage.id,route.blocked.join("; "));
+      }
       const eligible=new Map(route.actions.map(a=>[a.id,a]));
       if(request==="repair"){
         if(!c.failed||c.pending)throw Error("repair requires a failed Gate or reported Specialist failure and no pending task");
@@ -379,7 +451,9 @@ async function main(o){
         let recovery;
         if(stage.id==="build"&&target.id==="build.layout"){
           if(c.recovery?.owner!=="build.layout")return blocked(stage.id,"build.layout repair is allowed only after a classified gzh-design failure report or owner-local Gate diagnostic.",{failed_action:c.failed,repair_allowed:false});
-          if(!consumeLayoutRepair(c))return blocked(stage.id,recoveryBlockedMessage(c.recovery),{failed_action:c.failed,failure_class:c.recovery.failure_class,repair_attempts:c.recovery.attempts,total_repairs:c.recovery.total_repairs,progress:c.recovery.progress,repair_allowed:false,issues:c.recovery.active?.issues??[]});
+          const status=layoutRecoveryStatus(base,c,o.slug,o.channels);
+          if(status.freshness==="UPSTREAM_FROZEN_INPUT_CHANGED")return blocked(stage.id,status.message,{...status,repair_allowed:false});
+          if(!consumeLayoutRepair(c))return blocked(stage.id,recoveryBlockedMessage(c.recovery),{...status,failed_action:c.failed,failure_class:c.recovery.failure_class,repair_attempts:c.recovery.attempts,total_repairs:c.recovery.total_repairs,progress:c.recovery.progress,repair_allowed:false,issues:c.recovery.active?.issues??[]});
           recovery=JSON.parse(JSON.stringify(c.recovery));
         }
         const returnTo=!sameActionRetry&&(stage.id==="visuals"||stage.id==="build"&&target.id==="build.layout")?c.index:undefined;
@@ -387,9 +461,9 @@ async function main(o){
         saveCursor(o.slug,c);request=null;continue;
       }
       if(!c.pending&&["build.layout","build.finalize"].includes(c.failed)&&c.recovery){
-        const r=c.recovery;
-        const allowed=r.repair_allowed===true;
-        return blocked(stage.id,"layout failed; use --repair build.layout only if repair_allowed, otherwise stop.",{failed_action:c.failed,failure_class:r.failure_class,repair_attempts:r.attempts,total_repairs:r.total_repairs,progress:r.progress,repair_allowed:allowed,issues:r.active?.issues??[],diagnostic:{owner:"build.layout",summary:r.history.find(x=>x.failure_class===r.failure_class)?.diagnostic}});
+        const status=layoutRecoveryStatus(base,c,o.slug,o.channels);
+        const message=status.input_changed?(status.message??"layout failed; file changed since diagnosis; re-validate before repair."):(status.repair_allowed?"layout failed; use --repair build.layout (repair_allowed).":recoveryBlockedMessage(c.recovery));
+        return blocked(stage.id,message,status);
       }
       if(c.pending?.kind==="external-command"){
         // A durable push/block checkpoint proves that the existing operation reached its business boundary.
@@ -423,12 +497,13 @@ async function main(o){
           if(!NATIVE_FAILURE_CLASSES.has(o.failureClass))throw Error("unsupported failure class for this action");
           if(c.pending.kind!=="semantic"||a?.id!=="build.layout")throw Error("--fail is supported only for a pending build.layout Specialist action");
           if(o.fail!==c.pending.token)throw Error("stale or mismatched failure-report token");
-          const recovery=recordLayoutFailure(c,o.failureClass,o.diagnostic??"");
+          const recovery=recordLayoutFailure(c,o.failureClass,o.diagnostic??"",[],layoutInputDigest(base));
           delete c.pending;delete c.returnTo;c.failed=a.id;saveCursor(o.slug,c);
+          const status=layoutRecoveryStatus(base,c,o.slug,o.channels);
           return blocked(stage.id,recovery.repairAllowed
             ?"native gzh-design validator failed; an owner-local repair is available."
             :recoveryBlockedMessage(c.recovery),
-            {failed_action:a.id,failure_class:o.failureClass,repair_attempts:recovery.attempts,total_repairs:recovery.totalRepairs,progress:recovery.progress,repair_allowed:recovery.repairAllowed,
+            {...status,failed_action:a.id,failure_class:o.failureClass,repair_attempts:recovery.attempts,total_repairs:recovery.totalRepairs,progress:recovery.progress,repair_allowed:recovery.repairAllowed,
               diagnostic:{code:"NATIVE_VALIDATOR_FAILED",owner:"build.layout",failure_class:o.failureClass,summary:recovery.diagnostic}});
         }
         if(a.id==="publish.wechat"&&request==="retry"){
@@ -541,10 +616,12 @@ async function main(o){
         if(action.id==="build.finalize"){
           const layoutFailure=layoutFailureFromCommand(result);
           if(layoutFailure){
-            const recovery=recordLayoutFailure(c,layoutFailure.failureClass,layoutFailure.diagnostic,layoutFailure.issues);
+            const recovery=recordLayoutFailure(c,layoutFailure.failureClass,layoutFailure.diagnostic,layoutFailure.issues,layoutInputDigest(base));
             saveCursor(o.slug,c);
             detail={code:"GZH_LAYOUT_FAILURE",owner:"build.layout",failure_class:layoutFailure.failureClass,repair_attempts:recovery.attempts,total_repairs:recovery.totalRepairs,progress:recovery.progress,repair_allowed:recovery.repairAllowed,issues:recovery.issueIds,
               error:recovery.repairAllowed?"gzh-design output failed a parent Gate; an owner-local repair is available.":recoveryBlockedMessage(c.recovery),summary:recovery.diagnostic};
+            const status=layoutRecoveryStatus(base,c,o.slug,o.channels);
+            return blocked(stage.id,detail.error,{failed_action:action.id,diagnostic:detail,...status});
           }
         }
         return blocked(stage.id,detail?.error??diagnostic(result),{failed_action:action.id,...(detail?{diagnostic:detail}:{}),...(detail?.owner?{failure_class:detail.failure_class,repair_attempts:detail.repair_attempts,total_repairs:detail.total_repairs,progress:detail.progress,repair_allowed:detail.repair_allowed,issues:detail.issues}:{}),...(c.pending?{token:c.pending.token,external_effect_uncertain:true}:{})});

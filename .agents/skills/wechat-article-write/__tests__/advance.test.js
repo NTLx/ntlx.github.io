@@ -190,7 +190,7 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(r.status).not.toBe(0);expect(r.stderr).toContain("completed Step 1");
     expect(existsSync(fresh.statePath)).toBe(false);
   });
-  test("native layout reports failure and permits exactly one explicit repair per class",()=>{
+  test("native validator failure without issue detail permits one repair per class, then stops",()=>{
     const f=fixture(4);
     mkdirSync(join(f.dir,"imgs"),{recursive:true});
     f.write("cover.png","synthetic cover");

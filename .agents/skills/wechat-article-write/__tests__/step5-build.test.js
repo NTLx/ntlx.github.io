@@ -557,6 +557,159 @@ describe("step5-build", () => {
     expect(JSON.parse(readFileSync(path, "utf8")).version).toBe(4);
   });
 
+  test("P0-3 progress-based recovery reaches a clean pass after shrinking defects", () => {
+    const fx=makeFixture({"00-infographic-core-summary.png":"https://cdn.example.test/00-infographic-core-summary.png"});
+    cleanup.push(fx.root);
+    writeFileSync(join(fx.repoRoot,".agents/skills/gzh-design/SKILL.md"),"# Fixture Skill\n");
+    const draft=readFileSync(join(fx.postDir,"draft.md"),"utf8").replace("正文内容。","正文内容一。\n\n正文内容二。\n\n正文内容三。");
+    writeFileSync(join(fx.postDir,"draft.md"),draft);
+    writeFileSync(join(fx.postDir,"visual-draft.md"),draft.replace("## 机制","![](imgs/00-infographic-core-summary.png)\n\n## 机制"));
+    const st=JSON.parse(readFileSync(join(fx.postDir,".pipeline-state.json"),"utf8"));
+    writeFileSync(join(fx.postDir,".pipeline-state.json"),JSON.stringify({...st,step3_draft_sha256:createHash("sha256").update(draft).digest("hex")}));
+    expect(run(fx,"--prepare-only").status).toBe(0);
+    writeNativeGzh(fx,'<section><h2>机制</h2><p>正文内容一。</p><p>我是 NTLx，热衷于分享 AI 观察与干货。</p></section>');
+    const ctrl=(...args)=>{
+      const r=spawnSync("bun",["run",resolve(import.meta.dir,"../scripts/advance.mjs"),fx.slug,...args],{
+        cwd:fx.repoRoot,env:{...process.env,PIPELINE_POSTS_ROOT:fx.postsRoot,PIPELINE_REPO_ROOT:fx.repoRoot},encoding:"utf8"
+      });
+      return JSON.parse(r.stdout);
+    };
+    const first=ctrl("--through","build");
+    const fail1=ctrl("--through","build","--complete",first.action.token,"--validator-passed");
+    expect(fail1.status).toBe("BLOCKED");
+    expect(fail1.repair_allowed).toBe(true);
+    const n1=fail1.diagnostic.issues.length;
+    expect(n1).toBeGreaterThanOrEqual(4);
+    const repair1=ctrl("--through","build","--repair","build.layout");
+    expect(repair1.action.id).toBe("build.layout");
+    writeNativeGzh(fx,'<section><img src="imgs/00-infographic-core-summary.png"><h2>机制</h2><p>正文内容一。</p><p>正文内容二。</p><p>我是 NTLx，热衷于分享 AI 观察与干货。</p></section>');
+    const fail2=ctrl("--through","build","--complete",repair1.action.token,"--validator-passed");
+    expect(fail2.status).toBe("BLOCKED");
+    expect(fail2.repair_allowed).toBe(true);
+    expect(fail2.diagnostic.progress).toBe("improved");
+    expect(fail2.diagnostic.issues.length).toBeLessThan(n1);
+    const repair2=ctrl("--through","build","--repair","build.layout");
+    writeNativeGzh(fx,'<section><img src="imgs/00-infographic-core-summary.png"><h2>机制</h2><p>正文内容一。</p><p>正文内容二。</p><p>正文内容三。</p><p>我是 NTLx，热衷于分享 AI 观察与干货。</p></section>');
+    const pass=ctrl("--through","build","--complete",repair2.action.token,"--validator-passed");
+    expect(pass.status,JSON.stringify(pass)).toBe("STOPPED");
+    expect(pass.last_complete_step).toBe(5);
+  },30000);
+  test("P0-3 recovery stops on a regressed defect set", () => {
+    const fx=makeFixture({"00-infographic-core-summary.png":"https://cdn.example.test/00-infographic-core-summary.png"});
+    cleanup.push(fx.root);
+    writeFileSync(join(fx.repoRoot,".agents/skills/gzh-design/SKILL.md"),"# Fixture Skill\n");
+    const draft=readFileSync(join(fx.postDir,"draft.md"),"utf8").replace("正文内容。","正文内容一。\n\n正文内容二。\n\n正文内容三。");
+    writeFileSync(join(fx.postDir,"draft.md"),draft);
+    writeFileSync(join(fx.postDir,"visual-draft.md"),draft.replace("## 机制","![](imgs/00-infographic-core-summary.png)\n\n## 机制"));
+    const st=JSON.parse(readFileSync(join(fx.postDir,".pipeline-state.json"),"utf8"));
+    writeFileSync(join(fx.postDir,".pipeline-state.json"),JSON.stringify({...st,step3_draft_sha256:createHash("sha256").update(draft).digest("hex")}));
+    expect(run(fx,"--prepare-only").status).toBe(0);
+    // Initially: blocks 二 and 三 are missing; body image is also missing.
+    writeNativeGzh(fx,'<section><h2>机制</h2><p>正文内容一。</p><p>我是 NTLx，热衷于分享 AI 观察与干货。</p></section>');
+    const ctrl=(...args)=>{
+      const r=spawnSync("bun",["run",resolve(import.meta.dir,"../scripts/advance.mjs"),fx.slug,...args],{
+        cwd:fx.repoRoot,env:{...process.env,PIPELINE_POSTS_ROOT:fx.postsRoot,PIPELINE_REPO_ROOT:fx.repoRoot},encoding:"utf8"
+      });
+      return JSON.parse(r.stdout);
+    };
+    const first=ctrl("--through","build");
+    const fail1=ctrl("--through","build","--complete",first.action.token,"--validator-passed");
+    expect(fail1.repair_allowed).toBe(true);
+    const repair=ctrl("--through","build","--repair","build.layout");
+    // Prior defects persist, and a new defect (block 一 missing) is introduced. No prior
+    // defect is resolved -> regressed stops the loop immediately.
+    writeNativeGzh(fx,'<section><h2>机制</h2><p>我是 NTLx，热衷于分享 AI 观察与干货。</p></section>');
+    const fail2=ctrl("--through","build","--complete",repair.action.token,"--validator-passed");
+    expect(fail2.status).toBe("BLOCKED");
+    expect(fail2.diagnostic.progress).toBe("regressed");
+    expect(fail2.repair_allowed).toBe(false);
+    expect(ctrl("--through","build","--repair","build.layout").repair_allowed).toBe(false);
+  },30000);
+  test("P0-3 exhausted repair budget reports stop reason and refuses further repair", () => {
+    const fx=makeFixture({"00-infographic-core-summary.png":"https://cdn.example.test/00-infographic-core-summary.png"});
+    cleanup.push(fx.root);
+    writeFileSync(join(fx.repoRoot,".agents/skills/gzh-design/SKILL.md"),"# Fixture Skill\n");
+    expect(run(fx,"--prepare-only").status).toBe(0);
+    writeNativeGzh(fx,'<section><h2>机制</h2><p>内容缺失。</p></section>');
+    const ctrl=(...args)=>{
+      const r=spawnSync("bun",["run",resolve(import.meta.dir,"../scripts/advance.mjs"),fx.slug,...args],{
+        cwd:fx.repoRoot,env:{...process.env,PIPELINE_POSTS_ROOT:fx.postsRoot,PIPELINE_REPO_ROOT:fx.repoRoot},encoding:"utf8"
+      });
+      return JSON.parse(r.stdout);
+    };
+    const first=ctrl("--through","build");
+    ctrl("--through","build","--complete",first.action.token,"--validator-passed");
+    // Simulate budget exhausted after prior repairs.
+    const sp=join(fx.postDir,".pipeline-state.json");
+    const st=JSON.parse(readFileSync(sp,"utf8"));
+    st.workflow_cursor.recovery.total_repairs=3;
+    writeFileSync(sp,JSON.stringify(st));
+    const blockedNow=ctrl("--through","build");
+    expect(blockedNow.status).toBe("BLOCKED");
+    expect(blockedNow.remaining_repairs).toBe(0);
+    expect(blockedNow.stop_reason).toBe("repair budget exhausted");
+    expect(blockedNow.repair_allowed).toBe(false);
+    expect(ctrl("--through","build","--repair","build.layout").repair_allowed).toBe(false);
+  },20000);
+  test("P0-3 recovery reports file-changed freshness and never re-charges on repeated queries", () => {
+    const fx=makeFixture({"00-infographic-core-summary.png":"https://cdn.example.test/00-infographic-core-summary.png"});
+    cleanup.push(fx.root);
+    writeFileSync(join(fx.repoRoot,".agents/skills/gzh-design/SKILL.md"),"# Fixture Skill\n");
+    expect(run(fx,"--prepare-only").status).toBe(0);
+    const native=writeNativeGzh(fx,'<section><h2>机制</h2><p>内容缺失。</p></section>');
+    const ctrl=(...args)=>{
+      const r=spawnSync("bun",["run",resolve(import.meta.dir,"../scripts/advance.mjs"),fx.slug,...args],{
+        cwd:fx.repoRoot,env:{...process.env,PIPELINE_POSTS_ROOT:fx.postsRoot,PIPELINE_REPO_ROOT:fx.repoRoot},encoding:"utf8"
+      });
+      return JSON.parse(r.stdout);
+    };
+    const first=ctrl("--through","build");
+    expect(first.action.id).toBe("build.layout");
+    const failure=ctrl("--through","build","--complete",first.action.token,"--validator-passed");
+    expect(failure.status).toBe("BLOCKED");
+    expect(failure.repair_allowed).toBe(true);
+    expect(failure.problem_code).toBe("GZH_LAYOUT_BLOCKED");
+    expect(failure.responsible_action).toBe("build.layout");
+    expect(failure.remaining_repairs).toBeGreaterThan(0);
+    expect(failure.workdir).toBe(fx.repoRoot);
+    // Identical state queried three times does not consume repair budget or change counts.
+    const before = JSON.parse(readFileSync(join(fx.postDir,".pipeline-state.json"),"utf8")).workflow_cursor.recovery.total_repairs;
+    for(let i=0;i<3;i++){const q=ctrl("--through","build");expect(q.status).toBe("BLOCKED");expect(q.total_repairs).toBe(before);}
+    // Editing the clean HTML is detected: the last diagnosis is not re-validated.
+    writeFileSync(native.cleanPath,'<section><img src="imgs/00-infographic-core-summary.png"><h2>机制</h2><p>内容缺失。</p></section>');
+    const changed=ctrl("--through","build");
+    expect(changed.status).toBe("BLOCKED");
+    expect(changed.input_changed).toBe(true);
+    expect(changed.freshness).toBe("FILE_CHANGED_NOT_REVALIDATED");
+    expect(changed.message).toBe("文件已变，上次诊断尚未重验");
+    expect(changed.retryable).toBe(true);
+    expect(changed.retry_command).toContain("--repair build.layout");
+    expect(changed.total_repairs).toBe(before);
+  },20000);
+  test("P0-3 frozen source change is handed back upstream and cannot be repaired locally", () => {
+    const fx=makeFixture({"00-infographic-core-summary.png":"https://cdn.example.test/00-infographic-core-summary.png"});
+    cleanup.push(fx.root);
+    writeFileSync(join(fx.repoRoot,".agents/skills/gzh-design/SKILL.md"),"# Fixture Skill\n");
+    expect(run(fx,"--prepare-only").status).toBe(0);
+    writeNativeGzh(fx,'<section><h2>机制</h2><p>内容缺失。</p></section>');
+    const ctrl=(...args)=>{
+      const r=spawnSync("bun",["run",resolve(import.meta.dir,"../scripts/advance.mjs"),fx.slug,...args],{
+        cwd:fx.repoRoot,env:{...process.env,PIPELINE_POSTS_ROOT:fx.postsRoot,PIPELINE_REPO_ROOT:fx.repoRoot},encoding:"utf8"
+      });
+      return JSON.parse(r.stdout);
+    };
+    const first=ctrl("--through","build");
+    ctrl("--through","build","--complete",first.action.token,"--validator-passed");
+    // Changing the frozen wechat source is an upstream change, not an owner-local repair.
+    writeFileSync(join(fx.postDir,"article-wechat-source.md"),"篡改后的冻结来源\n");
+    const q=ctrl("--through","build");
+    expect(q.status).toBe("BLOCKED");
+    expect(q.freshness).toBe("UPSTREAM_FROZEN_INPUT_CHANGED");
+    expect(q.repair_allowed).toBe(false);
+    const repair=ctrl("--through","build","--repair","build.layout");
+    expect(repair.status).toBe("BLOCKED");
+    expect(repair.repair_allowed).toBe(false);
+  },20000);
   test("does not contain the removed uploader bridge", () => {
     const source = readFileSync(SCRIPT, "utf8");
     expect(source).not.toContain("spawnSync");
