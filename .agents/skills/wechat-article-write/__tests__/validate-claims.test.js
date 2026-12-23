@@ -305,3 +305,27 @@ test("v5.8.0 --suggest returns grouped diagnostics with bounded candidates",()=>
   const g6=r.groups.find(g=>g.value==="6 倍");
   expect(g6.candidates).toEqual([]);
 });
+
+test("R4 regression: bare tokens, signs, malformed grouping and ranges are not silently accepted",()=>{
+  const L = (rows) => ledger(rows);
+  // Bare numeric token never covers a contextual claim.
+  expect(checkClaimCoverage("甲增长29%",L('- 29% ← s')).ok).toBe(false);
+  // A minus sign must be preserved by the side.
+  expect(checkClaimCoverage("甲增长-29%",L('- 29% ← s')).ok).toBe(false);
+  expect(checkClaimCoverage("甲增长-29%",L('- 增长29% ← s')).ok).toBe(false);
+  expect(checkClaimCoverage("甲增长-29%",L('- 甲增长-29% ← s')).ok).toBe(true);
+  // Range: one endpoint does not cover a range; the whole range does.
+  expect(checkClaimCoverage("样本为10–20人",L('- 20人 ← s')).ok).toBe(false);
+  expect(checkClaimCoverage("样本为10–20人",L('- 样本为10–20人 ← s')).ok).toBe(true);
+  // Malformed thousand grouping is not equivalent to the plain number.
+  expect(checkClaimCoverage("样本为1234,567人",L('- 样本为1234567人 ← s')).ok).toBe(false);
+  // Multiple numbers in one complete sentence pass together.
+  expect(checkClaimCoverage("用户从10人增至20人",L('- 用户从10人增至20人 ← s')).ok).toBe(true);
+  expect(checkClaimCoverage("覆盖 95%–100%",L('- 覆盖 95%–100% ← s')).ok).toBe(true);
+  // Negation sentence passes with the full negated wording; negation conflict is rejected.
+  expect(checkClaimCoverage("甲尚未完成",L('- 甲尚未完成 ← s')).ok).toBe(true);
+  expect(checkClaimCoverage("甲没有增长29%",L('- 增长29% ← s')).ok).toBe(false);
+  // Cross-subject generic phrase is rejected; each full contextual sentence passes.
+  expect(checkClaimCoverage("甲增长29%。乙增长29%。",L('- 增长29% ← s'),{all:true}).ok).toBe(false);
+  expect(checkClaimCoverage("甲增长29%。",L('- 甲增长29% ← s')).ok).toBe(true);
+});

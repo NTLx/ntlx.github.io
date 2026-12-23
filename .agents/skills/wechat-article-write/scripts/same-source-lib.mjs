@@ -14,15 +14,23 @@ import { normalizeSourceUrl, normalizeSourceUrlSet, parsePrimarySourceUrlsFrontm
 
 const ARTICLES_DIR = "src/content/docs/articles";
 
-/** Read the repository article file for a blog slug; return null when missing or ambiguous. */
+/** Read the repository article file for a blog slug; ambiguous (.md and .mdx) yields null. */
 export function findArticleFileBySlug(root, blogSlug) {
   const dir = resolve(root, ARTICLES_DIR);
   if (!existsSync(dir)) return null;
-  const hit = readdirSync(dir).find((name) => name === `${blogSlug}.md` || name === `${blogSlug}.mdx`);
-  if (!hit) return null;
+  const hits = readdirSync(dir).filter((name) => name === `${blogSlug}.md` || name === `${blogSlug}.mdx`);
+  if (hits.length !== 1) return null;
+  const hit = hits[0];
   const full = resolve(dir, hit);
   if (!lstatSync(full).isFile()) return null;
   return { name: hit, path: full, rel: relative(root, full).split(sep).join("/") };
+}
+
+/** True when both `.md` and `.mdx` exist for the same slug (an ambiguous target). */
+export function isAmbiguousArticleSlug(root, blogSlug) {
+  const dir = resolve(root, ARTICLES_DIR);
+  if (!existsSync(dir)) return false;
+  return readdirSync(dir).filter((name) => name === `${blogSlug}.md` || name === `${blogSlug}.mdx`).length > 1;
 }
 
 function sha256File(path) {
@@ -35,6 +43,7 @@ function sha256File(path) {
  * update target; legacy inferred provenance must be verified and is rejected here.
  */
 export function resolveUpdateTarget(root, blogSlug, frontmatter = {}) {
+  if (isAmbiguousArticleSlug(root, blogSlug)) return { ok: false, code: "TARGET_AMBIGUOUS", error: `target slug ${blogSlug} has both .md and .mdx files; resolve the duplicate before revising` };
   const file = findArticleFileBySlug(root, blogSlug);
   if (!file) return { ok: false, code: "TARGET_NOT_FOUND", error: `target article not found: ${blogSlug}` };
   const has = Object.prototype.hasOwnProperty.call(frontmatter, "primarySourceUrls");

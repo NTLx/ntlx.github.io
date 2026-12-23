@@ -134,7 +134,7 @@ export function loadPublishedArticles(rootDir) {
   if (!existsSync(articlesDir)) return [];
 
   return readdirSync(articlesDir)
-    .filter((file) => file.endsWith(".md"))
+    .filter((file) => /\.mdx?$/u.test(file))
     .filter((file) => !file.includes(".backup-"))
     .map((file) => {
       const fullPath = resolve(articlesDir, file);
@@ -158,7 +158,7 @@ export function loadPublishedArticles(rootDir) {
           primarySourceProvenance = inferred.provenance;
         }
       }
-      const slug = basename(file, ".md");
+      const slug = basename(file).replace(/\.mdx?$/u, "");
       return {
         slug,
         title: fm.title ?? slug,

@@ -12,6 +12,7 @@ import { assertFinalizedArtifactFreshness, assertStep4Freshness, sha256File } fr
 import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "./humanizer-body-lib.mjs";
 import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
 import { resolveUpdateTarget, buildUpdateIdentity, updateIdentityProblem } from "./same-source-lib.mjs";
+import { extractPrimarySourceUrlsFromMaterials } from "./source-provenance-lib.mjs";
 import { validateLeadPlacement, validateIllustratorCompletion, collectVisualImages, assertUsableRaster } from "./visual-draft-lib.mjs";
 import { extractBody, parseFrontmatter } from "./frontmatter-lib.mjs";
 import { registeredGzhThemes } from "./gzh-fidelity-lib.mjs";
@@ -242,26 +243,30 @@ function layoutRecoveryStatus(base, cursor, slug, channels) {
     ? ["bun", "run", resolve(skillDir, "scripts", "advance.mjs"), slug, ...(channels.length ? ["--channels", channels.join(",")] : [])]
     : null;
   const repairArgs = nextStep ? ["bun", "run", resolve(skillDir, "scripts", "advance.mjs"), slug, "--repair", "build.layout", ...(channels.length ? ["--channels", channels.join(",")] : [])] : null;
+  const canRepair = allowed && !frozenChanged;
+  const budgetExhausted = remaining <= 0;
+  const responsible = frozenChanged ? "upstream" : "build.layout";
   return {
     problem_code: "GZH_LAYOUT_BLOCKED",
-    responsible_action: "build.layout",
+    responsible_action: responsible,
     failed_action: cursor.failed,
     failure_class: r.failure_class,
     progress: r.progress,
-    repair_allowed: allowed && !frozenChanged,
+    repair_allowed: canRepair,
     repair_attempts: r.attempts,
     total_repairs: r.total_repairs,
     remaining_repairs: remaining,
     input_changed: changed,
     input_summary: { current, diagnosed: previous },
     ...(changed && !frozenChanged ? { freshness: "FILE_CHANGED_NOT_REVALIDATED", message: "文件已变，上次诊断尚未重验" } : {}),
-    ...(frozenChanged ? { freshness: "UPSTREAM_FROZEN_INPUT_CHANGED", message: "冻结转写输入已变化，交还上游 owner，不在此处局部修复" } : {}),
-    ...(changed ? { retryable: true, retry_args: repairArgs, retry_command: repairArgs?.join(" ") } : {}),
+    ...(frozenChanged ? { freshness: "UPSTREAM_FROZEN_INPUT_CHANGED", message: "冻结转写输入已变化，交还上游 owner，不在此处局部修复", next_step: ["bun","run",resolve(skillDir,"scripts","advance.mjs"),slug].filter(Boolean).join(" ") } : {}),
+    retryable: canRepair,
+    ...(canRepair ? { retry_args: repairArgs, retry_command: repairArgs?.join(" ") } : {}),
     workdir: repoRoot(),
     issues: r.active?.issues ?? [],
     diagnostic: { owner: "build.layout", progress: r.progress, failure_class: r.failure_class, issues: r.active?.issues ?? [], summary: r.history.find(x => x.failure_class === r.failure_class)?.diagnostic },
-    ...(nextStep ? { next_step: nextStep.join(" ") } : {}),
-    ...(remaining <= 0 ? { stop_reason: "repair budget exhausted" } : {}),
+    ...(budgetExhausted ? { stop_reason: "repair budget exhausted" } : {}),
+    ...(nextStep && !frozenChanged ? { next_step: nextStep.join(" ") } : {}),
   };
 }
 function validateCursor(c,stage) {
@@ -399,18 +404,25 @@ async function main(o){
         state.update_existing=identity;saveState(o.slug,state);
         state=readState(o.slug);
       }
-      // Every resumption re-verifies target existence, path, original digest and source set.
-      const problem=updateIdentityProblem(repoRoot(),state.update_existing,state.update_existing.primary_source_urls);
+    }
+    // Every resumption of an authorized update re-verifies target existence, path, original
+    // digest and the real materials.md primary source set — whether or not --update-existing
+    // is repeated on this call. A replaced main source is blocked, not self-compared.
+    if(state.update_existing){
+      const materialsPath=resolve(base,"materials.md");
+      const materialsSources=existsSync(materialsPath)?extractPrimarySourceUrlsFromMaterials(readFileSync(materialsPath,"utf8")):null;
+      const problem=updateIdentityProblem(repoRoot(),state.update_existing,materialsSources??state.update_existing.primary_source_urls);
       if(problem)return blocked("research",problem.error,{code:problem.code,target:state.update_existing.target_blog_slug});
     }
     // Update channel scope is bound to its authorization: a later call may not expand it
     // (e.g. authorizing blog-only then requesting blog,wechat). Deny on mismatch even
-    // when --update-existing is not repeated on this call.
-    if(o.channels.length&&state.update_existing?.authorized_channels?.length){
+    // when --update-existing is not repeated on this call, and treat an empty authorized
+    // scope as denying every channel.
+    if(o.channels.length&&state.update_existing&&Array.isArray(state.update_existing.authorized_channels)){
       const requested=[...new Set(o.channels)].sort();
       const authorized=state.update_existing.authorized_channels;
       if(requested.some(ch=>!authorized.includes(ch))){
-        return blocked("research","requested channels exceed the authorized update scope ("+authorized.join(",")+"); re-authorize in a fresh workspace",{code:"UPDATE_CHANNEL_SCOPE",target:state.update_existing.target_blog_slug});
+        return blocked("research","requested channels exceed the authorized update scope ("+(authorized.join(",")||"none")+"); re-authorize in a fresh workspace",{code:"UPDATE_CHANNEL_SCOPE",target:state.update_existing.target_blog_slug});
       }
     }
     let request=o.complete?"complete":o.fail?"fail":o.skip?"skip":o.repair?"repair":o.retry?"retry":null;
@@ -474,8 +486,8 @@ async function main(o){
         // (freshness of frozen/layout inputs, remaining repairs) instead of a bare message.
         if(c.recovery&&stage.id==="build"){
           const status=layoutRecoveryStatus(base,c,o.slug,o.channels);
-          const upstream=status.freshness==="UPSTREAM_FROZEN_INPUT_CHANGED";
-          return blocked(stage.id,route.blocked.join("; "),{...status,repair_allowed:false,...(upstream?{}:{})});
+          const {retry_args,retry_command,...rest}=status;
+          return blocked(stage.id,route.blocked.join("; "),{...rest,repair_allowed:false,retryable:false});
         }
         return blocked(stage.id,route.blocked.join("; "));
       }

@@ -38,7 +38,20 @@ const briefPath = resolve(dir, "understanding-brief.md");
 
 function fail(message, extra = {}) {
   if (json) process.stdout.write(JSON.stringify({ slug, ok: false, errors: [message], ...extra }) + "\n");
-  else process.stderr.write(`validate-claims: FAIL - ${message}\n`);
+  else {
+    process.stderr.write(`validate-claims: FAIL - ${message}\n`);
+    // Human-readable grouped diagnostics so --suggest is useful without --json.
+    for (const group of extra.groups ?? []) {
+      process.stderr.write(`  [${group.value}] (${group.cls})\n`);
+      for (const issue of group.issues ?? []) {
+        process.stderr.write(`    line ${issue.line}:${issue.column} "${issue.sentence}"\n`);
+      }
+      for (const cand of group.candidates ?? []) {
+        process.stderr.write(`    candidate${cand.id ? " [" + cand.id + "]" : ""}: ${cand.claim} — ${cand.reason}${cand.ambiguous ? " (ambiguous: re-check)" : ""}\n`);
+      }
+      if (!(group.candidates ?? []).length) process.stderr.write("    no candidate: re-check the primary source\n");
+    }
+  }
   process.exit(2);
 }
 

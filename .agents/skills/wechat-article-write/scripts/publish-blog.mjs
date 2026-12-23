@@ -30,7 +30,7 @@ import { VALID_CATEGORIES, ASCII_SLUG_RE } from "./validation-lib.mjs";
 import { parseFrontmatter, extractBody } from "./frontmatter-lib.mjs";
 import { parsePrimarySourceUrlsFrontmatter } from "./source-provenance-lib.mjs";
 import { assertFinalizedArtifactFreshness } from "./artifact-integrity-lib.mjs";
-import { digest,git,gitText,gitAncestor,fetchMain,requireClean,lockRepo,migrateBackups,assertNoDuplicateSource,verifyRepo } from "./blog-git-lib.mjs";
+import { digest,git,gitText,gitAncestor,fetchMain,requireClean,lockRepo,migrateBackups,assertNoDuplicateSource,verifyRepo,classifyGitFailure } from "./blog-git-lib.mjs";
 
 
 function run(cmd, args, opts = {}) {
@@ -295,7 +295,11 @@ assertPipelineImplementationClean(opts);
 
 const current=readState(dateSlug);
 let baseCommit=null;
-function preflightError(error){process.stderr.write("publish-blog: preflight: "+error.message+"\n");process.exit(7);}
+function preflightError(error){
+  const code=classifyGitFailure(error.message);
+  process.stderr.write("publish-blog: preflight ["+code+"]: "+error.message+"\n");
+  process.exit(7);
+}
 function assertSafeTarget(){
   let path=targetPath;
   while(path!==repoRoot()){
@@ -306,9 +310,12 @@ function assertSafeTarget(){
 let resumedPrepare=false;
 const updateIdentity=current.update_existing??null;
 const authorizedUpdateTarget=Boolean(updateIdentity&&targetRel===updateIdentity.target_path);
+// Our own previous verify-failed write: the target already holds the prepared bytes and
+// the state records exactly this target + content hash. This is a resume, not drift.
+const selfWritten=existsSync(targetPath)&&current.blog_target===targetRel&&current.blog_content_sha256===contentHash&&digest(readFileSync(targetPath))===contentHash;
 if(updateIdentity&&!authorizedUpdateTarget){process.stderr.write("publish-blog: update authorization targets "+updateIdentity.target_path+", not "+targetRel+"\n");process.exit(7);}
-if(updateIdentity&&Array.isArray(updateIdentity.authorized_channels)&&updateIdentity.authorized_channels.length&&!updateIdentity.authorized_channels.includes("blog")){process.stderr.write("publish-blog: blog channel is not in the authorized update scope ("+updateIdentity.authorized_channels.join(",")+")\n");process.exit(7);}
-if(updateIdentity&&updateIdentity.original_target_sha256&&existsSync(targetPath)&&digest(readFileSync(targetPath))!==updateIdentity.original_target_sha256){process.stderr.write("publish-blog: target article drifted since update authorization; reconcile before overwriting\n");process.exit(7);}
+if(updateIdentity&&Array.isArray(updateIdentity.authorized_channels)&&!updateIdentity.authorized_channels.includes("blog")){process.stderr.write("publish-blog: blog channel is not in the authorized update scope ("+(updateIdentity.authorized_channels.join(",")||"none")+")\n");process.exit(7);}
+if(updateIdentity&&!selfWritten&&updateIdentity.original_target_sha256&&existsSync(targetPath)&&digest(readFileSync(targetPath))!==updateIdentity.original_target_sha256){process.stderr.write("publish-blog: target article drifted since update authorization; reconcile before overwriting\n");process.exit(7);}
 try{
   assertSafeTarget();
   if(!opts.noPush){
@@ -325,11 +332,19 @@ try{
       if(!gitAncestor(repoRoot(),head,remote))throw Error("local HEAD has unpublished/divergent commits; do not mix them with this article");
       const changed=gitText(repoRoot(),["diff","--name-only",head,remote]).split("\n");
       if(changed.some(f=>f.startsWith(".agents/skills/wechat-article-write/")))throw Error("pipeline changed upstream; update and resume on the new version");
+      if(authorizedUpdateTarget&&changed.includes(targetRel))throw Error("target article changed upstream since authorization; re-check before revising: "+targetRel);
       gitText(repoRoot(),["merge","--ff-only",remote]);
       requireClean(repoRoot(),resumedPrepare?targetRel:null);
     }
     baseCommit=gitText(repoRoot(),["rev-parse","HEAD"]);
     if(existsSync(targetPath)&&!opts.overwrite&&!authorizedUpdateTarget&&(!resumedPrepare||git(repoRoot(),["ls-files","--error-unmatch","--",targetRel]).ok))throw Error("target appeared upstream; reconcile existing publication");
+    // Re-verify the authorized update target AFTER the lock, fetch and fast-forward: the
+    // target must still exist at its path and still match the originally authorized digest
+    // (or our own prepared write from a previous verify-failed attempt).
+    if(authorizedUpdateTarget&&!selfWritten){
+      if(!existsSync(targetPath))throw Error("target article was deleted upstream since authorization; re-check before revising: "+targetRel);
+      if(updateIdentity.original_target_sha256&&digest(readFileSync(targetPath))!==updateIdentity.original_target_sha256)throw Error("target article changed upstream since authorization; re-check before revising: "+targetRel);
+    }
     // The authorized update target itself is the only article allowed to be overwritten;
     // any other same-source article still blocks publication.
     assertNoDuplicateSource(repoRoot(),targetPath,sourceUrls);
@@ -337,9 +352,25 @@ try{
   }
 }catch(error){preflightError(error);}
 
-// No content change: never refresh the date or create another commit.
+// No content change: never refresh the date or create another commit. Bind the state to
+// the existing commit of the target so deployment reconciliation can verify the live
+// article without a duplicate commit or a fabricated deployment.
 if (authorizedUpdateTarget && existsSync(targetPath) && digest(readFileSync(targetPath)) === digest(blogContent)) {
-  process.stdout.write(JSON.stringify({ slug, target: targetPath, unchanged: true, commit: null, pushed: false, blog_state: "unchanged", next_action: null }) + "\n");
+  const existingCommit=gitText(repoRoot(),["log","-1","--format=%H","--",targetRel]).trim();
+  if(!existingCommit)throw Error("no existing commit for unchanged target: "+targetRel);
+  let pushed=false;
+  try{const remote=fetchMain(repoRoot());pushed=gitAncestor(repoRoot(),existingCommit,remote);}catch{/* leave pushed=false */}
+  markBlogPushed(dateSlug,{
+    commit:existingCommit,
+    blog_slug:slug,
+    pushed,
+    unchanged:true,
+    blog_target:targetRel,
+    blog_content_sha256:contentHash,
+    blog_base_commit:existingCommit,
+    publish_result:{blog:{verify_passed:null,build_passed:null,commit_created:false,remote_pushed:pushed,site_deployed:null,unchanged:true}},
+  });
+  process.stdout.write(JSON.stringify({ slug, target: targetPath, unchanged: true, commit: existingCommit, pushed, blog_state: pushed?"pending":"blocked", next_action: pushed?"reconcile-blog-deploy":null }) + "\n");
   process.exit(0);
 }
 

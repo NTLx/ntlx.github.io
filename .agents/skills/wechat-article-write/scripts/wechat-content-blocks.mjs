@@ -21,8 +21,6 @@ import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import { postDir } from "./path-resolver.mjs";
-import { collectSubstantiveSections } from "./markdown-structure-lib.mjs";
-import { extractBody } from "./frontmatter-lib.mjs";
 
 const parser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]).use(remarkGfm);
 
@@ -121,19 +119,18 @@ function childBlocks(node) {
 export function buildWechatContentBlocks(markdown, { includeLines = true } = {}) {
   const text = String(markdown ?? "");
   const tree = parser.parse(text);
-  const body = extractBody(text);
-  const sections = collectSubstantiveSections(body);
   const blocks = [];
   let sectionHeading = null;
-  let sectionIndex = 0;
+  let currentSection = -1;
   for (const node of tree.children ?? []) {
     if (node.type === "yaml") continue;
     if (node.type === "heading") {
       sectionHeading = (node.children ?? []).map((child) => inlineText(child)).join("");
+      currentSection += 1;
       const level = node.depth ?? 2;
       blocks.push({
         index: blocks.length,
-        section_index: sectionIndex,
+        section_index: currentSection,
         section: sectionHeading,
         type: "heading",
         depth: level,
@@ -142,13 +139,12 @@ export function buildWechatContentBlocks(markdown, { includeLines = true } = {})
         hard_breaks: false,
         ...(includeLines ? { lines: lineRange(node) } : {}),
       });
-      sectionIndex += 1;
       continue;
     }
     const lines = lineRange(node);
     const block = {
       index: blocks.length,
-      section_index: sectionIndex,
+      section_index: Math.max(0, currentSection),
       section: sectionHeading,
       type: blockType(node),
       text: inlineText(node),
@@ -169,9 +165,12 @@ export function buildWechatContentBlocks(markdown, { includeLines = true } = {})
       // Keep each list item separate in the parent text; do not glue items together.
       block.text = block.items.map((item) => item.text).join("\n");
     }
+    if (node.type === "table") {
+      block.rows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => inlineText(cell)));
+    }
     blocks.push(block);
   }
-  return { blocks, section_count: sections.length };
+  return { blocks, section_count: Math.max(0, currentSection + 1) };
 }
 
 function parseArgs(argv) {

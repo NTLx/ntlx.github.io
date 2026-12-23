@@ -28,9 +28,23 @@ export function resolveCommit(root,sha){
   if(!/^[0-9a-f]{40}$/iu.test(full))throw Error("cannot resolve unique full commit SHA");
   return full;
 }
+export function classifyGitFailure(message){
+  const m=String(message??"");
+  if (/unrelated worktree\/index changes|worktree|uncommitted|divergent commits|local HEAD has unpublished/i.test(m)) return "worktree_conflict";
+  if (/authentication failed|permission denied|could not read(username|password)|401|403|invalid username|terminal prompts disabled|access denied/i.test(m)) return "auth_failure";
+  if (/existing publication checkpoint|commit not confirmed|already committed|existing commit/i.test(m)) return "existing_commit";
+  if (/timed out|timeout|connection reset|connection refused|network is unreachable|could not resolve|temporarily unavailable|early eof|unexpected disconnect|gnutls|ssl/i.test(m)) return "remote_read_transient";
+  if (/pipeline changed upstream|target article changed upstream|target appeared upstream|target already exists|target article was deleted upstream/i.test(m)) return "upstream_changed";
+  return "unknown";
+}
 export function fetchMain(root){
   // Explicit non-force refspec; a rewritten remote is a blocker, not automatic repair.
-  const r=git(root,["fetch","--no-tags","origin","refs/heads/main:refs/remotes/origin/main"],{timeout:60000});
+  // A confirmed-safe remote read may retry at most once on a transient network failure.
+  const attempt=()=>git(root,["fetch","--no-tags","origin","refs/heads/main:refs/remotes/origin/main"],{timeout:60000});
+  let r=attempt();
+  if(!r.ok&&classifyGitFailure(r.error??r.stderr??"")==="remote_read_transient"){
+    r=attempt();
+  }
   if(!r.ok)throw Error("cannot verify origin/main: "+(r.error??r.stderr.trim()).slice(-900));
   return gitText(root,["rev-parse","refs/remotes/origin/main"]);
 }

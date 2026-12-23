@@ -13,10 +13,14 @@ equivalent scopes.
 
 Different hosts count tokens differently, so declare it instead of guessing:
 
-- `--input-includes-cached` — `input` already contains `cached` (uncached is derived).
+- `--input-includes-cached` — `input` already contains `cached` (uncached is derived, and
+  `cached` may not exceed `input`). This is the default; `--input-excludes-cached` treats
+  `input` and `cached` as separate counts (uncached = `input`, total input = `input + cached`;
+  an independent cached count larger than input is accepted).
 - `--has-cache-write` — the host emits cache-write tokens in addition to cached reads.
-- `--cumulative` — records are cumulative snapshots; the analyzer converts monotonic counters
-  to per-interval deltas (a decrease marks a counter reset and is reported).
+- `--cumulative` — records are cumulative snapshots; the analyzer first merges identities,
+  then converts monotonic counters to per-interval deltas over each merged counter series
+  (a decrease marks a counter reset and is reported).
 - `--output-includes-reasoning` — `output` includes reasoning tokens.
 
 The analyzer echoes the declarations it applied in `declarations`.
@@ -24,14 +28,18 @@ The analyzer echoes the declarations it applied in `declarations`.
 ## Identity dedupe and streaming
 
 When a record carries `id` (request or response identity), later records replace earlier ones
-and duplicate identities are collapsed (`dedupe.duplicate_ids_collapsed`). A streamed record
-(`stream: true`) without a reliable identity is counted as `unverifiable_records`; the
-analyzer never invents precision for it.
+and duplicate identities are collapsed (`dedupe.duplicate_ids_collapsed`). Identity merge
+happens BEFORE differencing cumulative counters, so duplicate snapshots of the same response
+do not zero out their usage. A streamed record (`stream: true`) without a reliable identity
+is counted as `unverifiable_records`; the analyzer never invents precision for it.
 
 ## Reconciliation
 
-Phase requests and token sums must equal the window total (`alignment.aligned`). When they do
-not, the analyzer prints `requests_delta`/`input_delta`/`cached_delta`/`output_delta` and sets
+Phase sums are always internally summed from the same records: `alignment.internal_consistent`
+tells only that. Independent verification requires an EXTERNAL window total passed with
+`--expected-requests/--expected-input/--expected-cached/--expected-output`; without it
+`alignment.independently_verified` is false and the total is marked "internal-sums-only".
+When an external total disagrees, the analyzer prints the delta and sets
 `alignment.savings_ratio` to unavailable — a savings ratio is forbidden until the sums
 reconcile.
 

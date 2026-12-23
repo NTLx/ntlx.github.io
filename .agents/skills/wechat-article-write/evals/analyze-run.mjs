@@ -1,57 +1,85 @@
 #!/usr/bin/env node
-// Offline only: JSONL, one usage record per model response.
-// Optional phase labels must come from observed workflow boundaries.
+// Offline only: JSONL usage records. Optional phase labels must come from observed workflow
+// boundaries.
 //
 // Normalization rules (v5.8.0):
-// - Host declarations: an input may already include cached tokens (`input_includes_cached`),
-//   a host may emit cache-write tokens, records may be cumulative snapshots, and output may
-//   include reasoning tokens. Pass flags or per-record fields; the analyzer reports what it
-//   assumed instead of silently choosing.
-// - Identity dedupe: when records carry `id` (request or response identity), later records
-//   replace earlier ones (streaming final usage) and duplicate identities are collapsed.
-//   Records without a reliable identity are marked `unverifiable` and never given a fake
-//   precision.
+// - Identity merge happens BEFORE any counter differencing: records sharing an `id`
+//   (streaming snapshots / duplicate responses) collapse to the final record, so a
+//   cumulative series is differenced over a single identity per request.
+// - Host declarations: `--input-includes-cached` treats `input` as containing cached tokens
+//   (uncached = input - cached, and cached must not exceed input); the default treats
+//   `input` and `cached` as separate counts (uncached = input, total = input + cached).
+//   `--cumulative` converts monotonic snapshot counters to per-interval deltas.
+//   `--has-cache-write` and `--output-includes-reasoning` are declared and echoed.
 // - Production vs retrospective: `kind: "retrospective"` rows are excluded from production
 //   totals and reported separately.
-// - Mutual-exclusion alignment: phase requests and token sums must equal the window total;
-//   when they do not, the analyzer prints the difference and disables any savings ratio.
-// - When the log carries timing/tool fields, extra observations are reported; otherwise they
-//   stay absent (never inferred).
+// - Alignment: phase sums are checked against the window total. An INDEPENDENT external
+//   window total can be supplied with `--expected-requests/--expected-input/--expected-cached/
+//   --expected-output`; without it the analyzer only reports internal sum consistency and
+//   marks the total as not independently verified, and never fabricates a savings ratio.
+// - Optional observations from timing/tool fields are reported only when present.
 import { readFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
 const file = args.find((arg) => !arg.startsWith("--"));
 if (!file) throw Error("usage: node analyze-run.mjs <normalized-usage.jsonl>");
-const flags = new Set(args.filter((arg) => arg.startsWith("--")));
+const flags = new Set();
+const values = {};
+for (let i = 0; i < args.length; i += 1) {
+  const a = args[i];
+  if (!a.startsWith("--")) continue;
+  const eq = a.indexOf("=");
+  if (eq > 0) { flags.add(a.slice(0, eq)); values[a.slice(0, eq)] = a.slice(eq + 1); continue; }
+  if (["--expected-requests", "--expected-input", "--expected-cached", "--expected-output"].includes(a) && args[i + 1] !== undefined) {
+    flags.add(a); values[a] = args[++i]; continue;
+  }
+  flags.add(a);
+}
 
+const inputExcludesCached = flags.has("--input-excludes-cached");
 const declarations = {
-  input_includes_cached: flags.has("--input-includes-cached"),
+  input_includes_cached: !inputExcludesCached,
   has_cache_write: flags.has("--has-cache-write"),
   cumulative: flags.has("--cumulative"),
   output_includes_reasoning: flags.has("--output-includes-reasoning"),
 };
 
-const rawRows = readFileSync(file, "utf8").split(/\r?\n/u).filter((line) => line.trim()).map((line, i) => {
+let rawRows = readFileSync(file, "utf8").split(/\r?\n/u).filter((line) => line.trim()).map((line, i) => {
   const r = JSON.parse(line);
   for (const k of ["input", "cached", "output"]) {
     if (!Number.isSafeInteger(r[k]) || r[k] < 0) throw Error("invalid " + k + " at record " + (i + 1));
   }
-  if (r.cached > r.input) throw Error("cached exceeds input at record " + (i + 1));
+  if (declarations.input_includes_cached && r.cached > r.input) throw Error("cached exceeds input at record " + (i + 1));
   if (r.phase !== undefined && (typeof r.phase !== "string" || !r.phase.trim())) throw Error("invalid phase at record " + (i + 1));
   return r;
 });
 
-// Host declarations are passed as flags; per-record fields are accepted in the doc contract
-// but the analyzer reports the global declaration it applied.
+// 1) Identity merge / streaming snapshots: same id keeps the final record.
+let unverifiable = 0;
+const order = [];
+const byId = new Map();
+const noId = [];
+for (const r of rawRows) {
+  const hasId = r.id !== undefined && r.id !== null && String(r.id).trim() !== "";
+  if (hasId) {
+    const key = String(r.id);
+    if (!byId.has(key)) order.push(key);
+    byId.set(key, r);
+  } else if (r.stream === true) {
+    unverifiable += 1;
+    noId.push(r);
+  } else {
+    noId.push(r);
+  }
+}
+let rows = [...order.map((k) => byId.get(k)), ...noId];
+const duplicateIds = rawRows.length - rows.length;
 
-// Cumulative snapshots: turn monotonic counters into per-interval deltas. A cumulative
-// increase is the correct next value; a decrease means the counter reset (treat as delta
-// from zero and report the anomaly).
+// 2) Cumulative snapshots: differencing AFTER identity merge, per counter.
 let cumulativeAnomalies = 0;
-let rows = rawRows;
 if (declarations.cumulative) {
   const prev = { input: 0, cached: 0, output: 0 };
-  rows = rawRows.map((r) => {
+  rows = rows.map((r) => {
     const next = {};
     for (const k of ["input", "cached", "output"]) {
       next[k] = r[k] - prev[k];
@@ -62,24 +90,6 @@ if (declarations.cumulative) {
   });
 }
 
-// Identity dedupe / streaming merge. Records sharing an id keep the last (final) usage.
-let unverifiable = 0;
-const byId = new Map();
-const noId = [];
-for (const r of rows) {
-  if (r.id !== undefined && r.id !== null && String(r.id).trim() !== "") {
-    byId.set(String(r.id), r);
-  } else if (r.stream === true) {
-    // A streamed record without identity cannot be merged reliably.
-    unverifiable += 1;
-    noId.push(r);
-  } else {
-    noId.push(r);
-  }
-}
-rows = [...byId.values(), ...noId];
-const duplicateIds = rawRows.length - rows.length;
-
 // Retrospective rows are excluded from production totals.
 const production = rows.filter((r) => r.kind !== "retrospective");
 const retrospective = rows.filter((r) => r.kind === "retrospective");
@@ -89,11 +99,12 @@ function summarize(records) {
   const percentile = (p) => (inputs.length ? inputs[Math.ceil(p * inputs.length) - 1] : null);
   const input = records.reduce((n, r) => n + r.input, 0);
   const cached = records.reduce((n, r) => n + r.cached, 0);
+  const uncached = inputExcludesCached ? input : input - cached;
   return {
     requests: records.length,
-    input,
+    input: inputExcludesCached ? input + cached : input,
+    uncached,
     cached,
-    uncached: input - cached,
     output: records.reduce((n, r) => n + r.output, 0),
     input_p50: percentile(0.5),
     input_p90: percentile(0.9),
@@ -103,28 +114,48 @@ function summarize(records) {
 
 const phases = [...new Set(production.map((r) => r.phase ?? "unknown"))];
 const phaseSummary = Object.fromEntries(phases.map((p) => [p, summarize(production.filter((r) => (r.phase ?? "unknown") === p))]));
-
-// Alignment: phase sums must equal the window total. Otherwise report the difference and
-// forbid a savings ratio.
 const total = summarize(production);
+
 const phaseRequests = Object.values(phaseSummary).reduce((n, s) => n + s.requests, 0);
 const phaseInput = Object.values(phaseSummary).reduce((n, s) => n + s.input, 0);
 const phaseCached = Object.values(phaseSummary).reduce((n, s) => n + s.cached, 0);
 const phaseOutput = Object.values(phaseSummary).reduce((n, s) => n + s.output, 0);
-const aligned = phaseRequests === total.requests && phaseInput === total.input && phaseCached === total.cached && phaseOutput === total.output;
-const alignment = {
-  aligned,
-  requests_delta: total.requests - phaseRequests,
-  input_delta: total.input - phaseInput,
-  cached_delta: total.cached - phaseCached,
-  output_delta: total.output - phaseOutput,
-  savings_ratio: aligned || production.length === 0 ? null : "unavailable: phase sums do not reconcile to window total",
-};
+const internalConsistent = phaseRequests === total.requests && phaseInput === total.input && phaseCached === total.cached && phaseOutput === total.output;
 
-// Extra observations from optional fields (never inferred when absent).
+const expected = {
+  requests: values["--expected-requests"] !== undefined ? Number(values["--expected-requests"]) : null,
+  input: values["--expected-input"] !== undefined ? Number(values["--expected-input"]) : null,
+  cached: values["--expected-cached"] !== undefined ? Number(values["--expected-cached"]) : null,
+  output: values["--expected-output"] !== undefined ? Number(values["--expected-output"]) : null,
+};
+const hasExternal = Object.values(expected).some((v) => v !== null);
+const alignment = {
+  internal_consistent: internalConsistent,
+  independently_verified: hasExternal,
+  ...(hasExternal ? { source: "external-window-total" } : { source: "internal-sums-only", note: "no independent window total supplied; total is only internally summed" }),
+  ...(hasExternal ? {
+    requests_delta: expected.requests === null ? null : total.requests - expected.requests,
+    input_delta: expected.input === null ? null : total.input - expected.input,
+    cached_delta: expected.cached === null ? null : total.cached - expected.cached,
+    output_delta: expected.output === null ? null : total.output - expected.output,
+  } : {}),
+  savings_ratio: null,
+};
+if (!internalConsistent) {
+  // Phase sums cannot be produced from the same records and disagree; treat as unaligned.
+  alignment.internal_consistent = false;
+  alignment.savings_ratio = "unavailable: phase sums do not reconcile to window total";
+} else if (hasExternal && [expected.requests, expected.input, expected.cached, expected.output].some((v) => v !== null && v !== undefined) && (
+  (expected.requests !== null && expected.requests !== total.requests) ||
+  (expected.input !== null && expected.input !== total.input) ||
+  (expected.cached !== null && expected.cached !== total.cached) ||
+  (expected.output !== null && expected.output !== total.output)
+)) {
+  alignment.savings_ratio = "unavailable: window total does not match external expected total";
+}
+
 const optional = {};
-const productionWithFields = production.filter((r) => r.action || r.tool || r.duration_ms);
-if (productionWithFields.length) {
+if (production.some((r) => r.action || r.tool || r.duration_ms)) {
   const byAction = new Map();
   for (const r of production) {
     if (!r.action) continue;

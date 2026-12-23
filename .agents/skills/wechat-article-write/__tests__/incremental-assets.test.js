@@ -56,9 +56,38 @@ test("P1-2 pure shrink requires output smaller than input; no-benefit output kee
   const bigger=join(base,"imgs/00-infographic-core-summary_orig.png");
   writeFileSync(join(base,"compression-results.json"),JSON.stringify({input,output:bigger,outputSize:statSync(bigger).size,formatCompatReason:"not allowed for same ext"}));
   const result=syncCompressionResults(base);
-  expect(result.changed).toBe(0);
+  expect(result.changed).toBeGreaterThan(0);
   expect(result.skipped?.[0]?.reason).toContain("no size benefit");
-  // Original referenced image is still the png.
+  // Original referenced image is still the png; the no-benefit output byproduct no longer
+  // sits at imgs/ top level (moved into the private candidates dir).
   expect(readFileSync(join(base,"visual-draft.md"),"utf8")).toContain("00-infographic-core-summary.png");
+  expect(existsSync(join(base,"imgs/00-infographic-core-summary_orig.png"))).toBe(false);
+  expect(existsSync(join(base,"imgs/candidates/00-infographic-core-summary_orig.png"))).toBe(true);
+  // Repeat sync is idempotent (no further change).
+  expect(syncCompressionResults(base).changed).toBe(0);
+ }finally{rmSync(base,{recursive:true,force:true});}
+});
+
+test("P1-2 in-place compression requires pre-compression digest and a recoverable backup",async()=>{
+ const base=mkdtempSync(join(tmpdir(),"compression-inplace-"));
+ const crypto=await import("node:crypto");
+ const sha=p=>crypto.createHash("sha256").update(readFileSync(p)).digest("hex");
+ try {
+  mkdirSync(join(base,"imgs"));
+  const draft="---\ntitle: test\ncoverImage: cover.png\n---\n\n开头。\n\n## H2\n\n正文。\n";
+  const visual=draft.replace("## H2","![lead](imgs/00-infographic-core-summary.png)\n\n## H2");
+  writeFileSync(join(base,"draft.md"),draft);writeFileSync(join(base,"visual-draft.md"),visual);
+  writeFileSync(join(base,"imgs/outline.md"),"**Filename**: `00-infographic-core-summary.png`\n");
+  const raster=sharp({create:{width:235,height:100,channels:3,background:"white"}});
+  const target=join(base,"imgs/00-infographic-core-summary.png");
+  await raster.clone().png().toFile(target);
+  const original=readFileSync(target);
+  // Without inputSha256 proof the same-path overwrite must be rejected.
+  writeFileSync(join(base,"compression-results.json"),JSON.stringify({input:target,output:target,outputSize:original.length}));
+  expect(()=>syncCompressionResults(base)).toThrow("inputSha256");
+  // With a pre-compression digest but no backup, reject.
+  const originalSha=crypto.createHash("sha256").update(original).digest("hex");
+  writeFileSync(join(base,"compression-results.json"),JSON.stringify({input:target,output:target,outputSize:original.length,inputSha256:originalSha}));
+  expect(()=>syncCompressionResults(base)).toThrow("backup not found");
  }finally{rmSync(base,{recursive:true,force:true});}
 });

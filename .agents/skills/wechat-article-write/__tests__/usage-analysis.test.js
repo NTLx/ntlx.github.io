@@ -14,13 +14,16 @@ test("offline usage totals and unknown phase remain explicit",()=>{
   try{
     const file=resolve(dir,"usage.jsonl");
     writeFileSync(file,[{input:100,cached:90,output:3,phase:"draft"},{input:200,cached:150,output:7}].map(r=>JSON.stringify(r)).join("\n"));
-    const run=spawnSync(process.execPath,[resolve(import.meta.dir,"../evals/analyze-run.mjs"),file],{encoding:"utf8"});
+    const run=spawnSync(process.execPath,[resolve(import.meta.dir,"../evals/analyze-run.mjs"),file,"--input-includes-cached"],{encoding:"utf8"});
     expect(run.status).toBe(0);
     const result=JSON.parse(run.stdout);
     expect(result.total).toEqual({requests:2,input:300,cached:240,uncached:60,output:10,input_p50:100,input_p90:200,input_max:200});
     expect(result.phases.unknown.requests).toBe(1);
+    // Under includes-cached (default), cached may not exceed input.
     writeFileSync(file,JSON.stringify({input:1,cached:2,output:0}));
-    expect(spawnSync(process.execPath,[resolve(import.meta.dir,"../evals/analyze-run.mjs"),file]).status).not.toBe(0);
+    expect(spawnSync(process.execPath,[resolve(import.meta.dir,"../evals/analyze-run.mjs"),file,"--input-includes-cached"]).status).not.toBe(0);
+    // With --input-excludes-cached the independent cached count is accepted.
+    expect(spawnSync(process.execPath,[resolve(import.meta.dir,"../evals/analyze-run.mjs"),file,"--input-excludes-cached"],{encoding:"utf8"}).status).toBe(0);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -66,17 +69,51 @@ test("P2 retrospective rows are excluded from production but reported separately
   expect(result.retrospective.requests).toBe(1);
 });
 
-test("P2 mismatched phase sums report a delta and disable a savings ratio", () => {
-  // Phases always reconcile when computed from the same records, so simulate an
-  // alignment mismatch by injecting a phase-less unknown bucket when a row's phase
-  // is missing is still a bucket -> aligned. Instead, verify the field exists and is
-  // aligned for consistent input.
-  const result = runAnalyzer([
+test("P2 alignment reports internal consistency and needs an external total to be verified", () => {
+  const consistent = runAnalyzer([
     { input: 100, cached: 50, output: 10, phase: "draft" },
     { input: 200, cached: 100, output: 20, phase: "visuals" },
   ]);
-  expect(result.alignment.aligned).toBe(true);
-  expect(result.alignment.savings_ratio).toBeNull();
+  expect(consistent.alignment.internal_consistent).toBe(true);
+  expect(consistent.alignment.independently_verified).toBe(false);
+  expect(consistent.alignment.savings_ratio).toBeNull();
+  // Independent window total from the retrospective summary: matches -> verified.
+  const matched = runAnalyzer([
+    { input: 100, cached: 50, output: 10, phase: "draft" },
+    { input: 200, cached: 100, output: 20, phase: "visuals" },
+  ], ["--expected-requests", "2", "--expected-input", "300", "--expected-output", "30"]);
+  expect(matched.alignment.independently_verified).toBe(true);
+  expect(matched.alignment.requests_delta).toBe(0);
+  expect(matched.alignment.savings_ratio).toBeNull();
+  // Independent total disagrees (e.g. 343 summary vs 338 rows) -> delta shown, ratio disabled.
+  const mismatched = runAnalyzer([
+    { input: 100, cached: 50, output: 10, phase: "draft" },
+    { input: 200, cached: 100, output: 20, phase: "visuals" },
+  ], ["--expected-requests", "5"]);
+  expect(mismatched.alignment.requests_delta).toBe(-3);
+  expect(mismatched.alignment.savings_ratio).toContain("unavailable");
+});
+
+test("P2 cumulative snapshots are differenced after identity merge (reviewer repro)", () => {
+  const result = runAnalyzer([
+    { id: "a", input: 100, cached: 90, output: 1 },
+    { id: "a", input: 100, cached: 90, output: 1 },
+    { id: "b", input: 160, cached: 140, output: 2 },
+  ], ["--input-includes-cached", "--cumulative"]);
+  expect(result.total.requests).toBe(2);
+  expect(result.total.input).toBe(160);
+  expect(result.total.cached).toBe(140);
+  expect(result.total.output).toBe(2);
+});
+
+test("P2 --input-excludes-cached accepts an independent cached count larger than input", () => {
+  const result = runAnalyzer([
+    { input: 500, cached: 2000, output: 10, phase: "draft" },
+  ], ["--input-excludes-cached"]);
+  expect(result.total.uncached).toBe(500);
+  expect(result.total.cached).toBe(2000);
+  expect(result.total.input).toBe(2500);
+  expect(result.declarations.input_includes_cached).toBe(false);
 });
 
 test("P2 optional observations are reported only when logs carry those fields", () => {

@@ -2,7 +2,9 @@
  * Validate all mappings before editing, then use idempotent moves and AST image spans.
  */
 import {existsSync,readFileSync,writeFileSync,mkdirSync,renameSync,realpathSync,lstatSync,statSync} from "node:fs";
+import {createHash} from "node:crypto";
 import {resolve,relative,dirname,basename,extname} from "node:path";
+const sha256=path=>createHash("sha256").update(readFileSync(path)).digest("hex");
 import {collectVisualImages,assertVisualTextParity} from "./visual-draft-lib.mjs";
 import {imageMime} from "./image-asset-lib.mjs";
 export function syncCompressionResults(base){
@@ -34,31 +36,60 @@ export function syncCompressionResults(base){
     moves.set(path,target);
   }
   const skipped=[];
+  const byproducts=[];
   for(const row of rows){
     const a=checkedPath(row?.input),b=checkedPath(row?.output);
     if(dirname(a.path)!==dirname(b.path)||outputs.has(b.rel)||mapping.has(a.rel))throw Error("ambiguous compression mapping");
-    if(!existsSync(b.path)||!imageMime(b.path)||statSync(b.path).size!==row.outputSize)throw Error("compression output does not match native result: "+b.rel);
-    // Pure shrink requires the real output to be smaller than the input. Same-format
-    // output that is not smaller has no benefit -> keep the original, do not switch.
-    const inputSize=existsSync(a.path)?statSync(a.path).size:null, outputSize=statSync(b.path).size;
-    const sameExt=extname(a.path).toLowerCase()===extname(b.path).toLowerCase();
-    if(inputSize!==null&&sameExt&&outputSize>=inputSize){
-      skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original retained"});
-      continue;
+    if(!existsSync(b.path)){
+      // A previous run may have already moved this known no-benefit byproduct to candidates.
+      const moved=resolve(candidates,basename(b.path));
+      if(existsSync(moved)&&lstatSync(moved).isFile()&&row.outputSize===statSync(moved).size&&!mapping.has(a.rel)){
+        skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original retained"});continue;
+      }
+      throw Error("compression output does not match native result: "+b.rel);
     }
-    if(inputSize!==null&&!sameExt&&outputSize>=inputSize){
-      // Format compatibility may require a larger output; accept only when the caller
-      // recorded an explicit reason and it will be re-reviewed (not silent).
-      if(!row.formatCompatReason)throw Error("format change increases size without an explicit reason; keep original or supply formatCompatReason: "+b.rel);
+    if(!imageMime(b.path)||statSync(b.path).size!==row.outputSize)throw Error("compression output does not match native result: "+b.rel);
+    const samePath=a.path===b.path;
+    const outputSize=statSync(b.path).size;
+    const sameExt=extname(a.path).toLowerCase()===extname(b.path).toLowerCase();
+    if(samePath){
+      // The native compression overwrote the original in place. Without a pre-compression
+      // digest and a recoverable backup we cannot prove the original is retained -> reject.
+      const currentSha=sha256(b.path);
+      if(row.outputSha256&&currentSha!==row.outputSha256)throw Error("in-place compression output digest changed after native result: "+b.rel);
+      if(!row.inputSha256)throw Error("in-place compression requires a pre-compression inputSha256 to prove the original is recoverable: "+a.rel);
+      const ext=extname(a.path);
+      const backupPath=a.path.slice(0,-ext.length)+"_original"+ext;
+      const backupCandidates=[backupPath,resolve(candidates,basename(backupPath))];
+      const backup=backupCandidates.find(p=>existsSync(p)&&lstatSync(p).isFile()&&sha256(p)===row.inputSha256);
+      if(!backup)throw Error("in-place compression original backup not found (expected sha256 "+row.inputSha256+"): "+a.rel);
+      const knownSize=row.inputSize;
+      if(knownSize!==undefined&&statSync(backup).size!==knownSize)throw Error("in-place compression original size mismatch: "+a.rel);
+      if(sameExt&&currentSha===row.inputSha256){skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original retained"});continue;}
+    }else{
+      const inputSize=existsSync(a.path)?statSync(a.path).size:null;
+      if(inputSize!==null&&sameExt&&outputSize>=inputSize){
+        // No benefit: keep the original; treat this known byproduct output as a candidate
+        // (move it out of imgs/ top level) so downstream unreferenced-raster checks stay clean.
+        byproducts.push(b);
+        skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original retained"});
+        continue;
+      }
+      if(inputSize!==null&&!sameExt&&outputSize>=inputSize){
+        if(!row.formatCompatReason)throw Error("format change increases size without an explicit reason; keep original or supply formatCompatReason: "+b.rel);
+      }
     }
     outputs.add(b.rel);mapping.set(a.rel,b.rel);
     if(a.rel.startsWith("imgs/")){
       if(!images.some(i=>i.src===a.rel||i.src===b.rel))throw Error("compression mapping is not a referenced image: "+a.rel);
       if(a.rel!==b.rel&&images.some(i=>i.src===a.rel)&&images.some(i=>i.src===b.rel))throw Error("compression would merge distinct referenced images");
     }else if(!/^cover\.(png|jpg)$/u.test(b.rel))throw Error("invalid final cover");
-    if(a.path!==b.path)move(a.path);
-    const ext=extname(a.path);move(a.path.slice(0,-ext.length)+"_original"+ext);
+    if(!samePath){
+      move(a.path);
+      const ext=extname(a.path);move(a.path.slice(0,-ext.length)+"_original"+ext);
+    }
   }
+  for(const p of byproducts)move(p.path);
   for(const from of moves.keys())if(outputs.has(relative(base,from)))throw Error("compression mapping would move a final output");
   let next=visual;
   for(const i of images.slice().reverse()){

@@ -71,9 +71,9 @@ const CLAIM_PATTERNS = [
 export function normalizeClaim(text) {
   return text
     .replace(/[！-～]/gu, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-    // 仅合法三位分组（5,414）可等价于 5414；`1,2` / `1,23` / `1,2,3` 的逗号不是千分位，
-    // 保留为分隔符，不视为同一数值。
-    .replace(/(\d),(?=\d{3}(?!\d))/gu, "$1")
+    // 仅整串都是合法三位分组（5,414 / 12,345,678）才等价于无逗号写法；
+    // `1,2` / `1,23` / `1,2,3` / `1234,567` 的逗号不是千分位，保留原样，不视为同一数值。
+    .replace(/\d+(?:,\d+)*/gu, (num) => /^\d{1,3}(?:,\d{3})+$/u.test(num) ? num.replace(/,/gu, "") : num)
     .replace(/\s+/gu, "");
 }
 
@@ -301,9 +301,15 @@ export function extractClaims(text) {
   return occurrences(maskNoise(text));
 }
 
-// Negation markers that, when they appear in the claim's surrounding subject and are
-// missing from the registered phrasing (or vice versa), indicate a polarity conflict.
-const NEGATION_RE = /没有|没|未|不|无|并非|并非|绝不|never|not\b|no\b|without|doesn['’]t|don['’]t|didn['’]t|isn['’]t|aren['’]t|won['’]t|can['’]t/iu;
+// Negation markers that, when they appear in a claim's sentence and are missing from the
+// registered phrasing (or vice versa), indicate a polarity conflict.
+const NEGATION_RE = /没有|没|未|不|无|并非|绝不|never|not\b|no\b|without|doesn['’]t|don['’]t|didn['’]t|isn['’]t|aren['’]t|won['’]t|can['’]t/iu;
+
+// A number adjacent to a range connector is one endpoint of a range: `10–20人`,
+// `95%–100%`. The whole range is the claim; a side covering only one endpoint is not
+// equivalent coverage.
+const RANGE_CONNECTOR = "–—~-至到";
+const NUMBER_TOKEN = String.raw`\d[\d.,]*\s*(?:%|％|个百分点|万|亿|千|百|倍|家|人|名|个|台|次|年|月|天|周|个月|小时|分钟|秒)?`;
 
 function sideStart(claim,side) {
   const needle=normalizeClaim(claim.text);
@@ -314,6 +320,36 @@ function sideStart(claim,side) {
     at=claim.context.indexOf(side,at+1);
   }
   return -1;
+}
+
+// Locate the whole range span (start,end in `context`) containing the claim token, if any.
+function rangeSpanFor(claim) {
+  const context=claim.context;
+  const needle=normalizeClaim(claim.text);
+  const right=claim.offset+needle.length;
+  // Left endpoint: `NN<unit><connector>@claim`
+  const leftRe=new RegExp("("+NUMBER_TOKEN+")\\s*["+RANGE_CONNECTOR+"]\\s*$","u");
+  const before=context.slice(0,claim.offset);
+  const leftMatch=leftRe.exec(before);
+  if(leftMatch){
+    const start=leftMatch.index;
+    // Extend to the right endpoint end (could be this claim's token or beyond).
+    const rest=context.slice(claim.offset);
+    const rightEnd=claim.offset+rest.match(new RegExp("^"+NUMBER_TOKEN,"u"))?.[0].length||right;
+    return [start,Math.max(rightEnd,right)];
+  }
+  // Right endpoint: `@claim<connector>NN<unit>`
+  const afterStart=right;
+  const afterRe=new RegExp("^\\s*["+RANGE_CONNECTOR+"]\\s*("+NUMBER_TOKEN+")","u");
+  const afterMatch=afterRe.exec(context.slice(afterStart));
+  if(afterMatch){
+    const end=afterStart+afterMatch[0].length;
+    // find the left endpoint start for the left number adjacent to the connector
+    const beforeMatch=new RegExp("("+NUMBER_TOKEN+")\\s*$","u").exec(before);
+    const start=beforeMatch?beforeMatch.index:claim.offset;
+    return [start,end];
+  }
+  return null;
 }
 
 export function uncoveredClaims(draftText, rows) {
@@ -333,26 +369,49 @@ export function uncoveredClaims(draftText, rows) {
     }
   }
   const claims=occurrences(scanned);
-  // A side that matches multiple occurrences with different subjects is a generic
-  // phrase (e.g. "增长29%" covering both "甲增长29%" and "乙增长29%"). It cannot be
-  // accepted as coverage for any of them; register the full contextual wording instead.
+  // A side that matches claims in multiple different sentences with different local
+  // subjects is a generic phrase (e.g. "增长29%" covering both "甲增长29%" and
+  // "乙增长29%"). It cannot be accepted as coverage for any of them. Two numbers in the
+  // same sentence (e.g. "用户从10人增至20人") do not make a side generic.
   const subjectOf=claim=>claim.context.slice(0,claim.offset);
+  const sentenceSubject=new Map();
+  for(const claim of claims){
+    const prev=sentenceSubject.get(claim.context);
+    if(prev===undefined) sentenceSubject.set(claim.context,subjectOf(claim));
+  }
   const generic=new Set();
   for(const side of sides){
     const subjects=new Set();
     for(const claim of claims){
-      if(sideStart(claim,side)>=0)subjects.add(subjectOf(claim));
+      if(sideStart(claim,side)>=0)subjects.add(sentenceSubject.get(claim.context)??subjectOf(claim));
     }
     if(subjects.size>1)generic.add(side);
   }
   const covered=(claim,side)=>{
     if(generic.has(side))return false;
-    if(sideStart(claim,side)<0)return false;
-    // Explicit negation conflict: the claim's subject carries a negation marker that
-    // the registered phrasing does not (or the reverse).
-    const claimNeg=NEGATION_RE.test(subjectOf(claim));
+    const needle=normalizeClaim(claim.text);
+    // A bare numeric token (e.g. "29%") is never coverage; a complete English phrase
+    // ("300 million uses") that happens to equal the token is. Contextual wording is a
+    // side that is longer than the token OR contains non-numeric words.
+    if(side.length<=needle.length&&/^[0-9.,%]*(?:个百分点|万|亿|千|百|PB|TB|GB|MB|KB|倍|家|人|名|个|台|次|年|月|天|周|个月|小时|分钟|秒)?$/u.test(side))return false;
+    const at=sideStart(claim,side);
+    if(at<0)return false;
+    // Direction sign: if a sign immediately precedes the claim token in the sentence, the
+    // side must include that sign with the token (a positive phrase cannot cover -29%).
+    const beforeChar=claim.context[claim.offset-1];
+    if(beforeChar&&/[-−+]/u.test(beforeChar)){
+      if(!side.includes(beforeChar+needle))return false;
+    }
+    // Range: a side that covers one endpoint must cover the whole range.
+    const range=rangeSpanFor(claim);
+    if(range){
+      const [start,end]=range;
+      if(at>start||at+side.length<end)return false;
+    }
+    // Explicit negation conflict: the sentence's polarity must match the side's polarity.
+    const sentenceNeg=NEGATION_RE.test(claim.context);
     const sideNeg=NEGATION_RE.test(side);
-    if(claimNeg!==sideNeg)return false;
+    if(sentenceNeg!==sideNeg)return false;
     return true;
   };
   const seen=new Map();

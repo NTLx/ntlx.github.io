@@ -138,6 +138,19 @@ if (existsSync(materialsPath)) {
   }
 }
 
+// An authorized in-place update must keep the target's original date and primary source set.
+const updateIdentity = loadState(slug).update_existing ?? null;
+if (updateIdentity) {
+  const draftSources = normalizeSourceUrlSet(primarySourceUrls);
+  const authorizedSources = normalizeSourceUrlSet(updateIdentity.primary_source_urls ?? []);
+  if (JSON.stringify(draftSources) !== JSON.stringify(authorizedSources)) {
+    fail(2, "draft.md primarySourceUrls differ from the authorized update target's primary sources; this is a different source, not an in-place revision");
+  }
+  if (updateIdentity.original_date && date !== updateIdentity.original_date) {
+    fail(2, `frontmatter.date (${date}) differs from the authorized update target's original date (${updateIdentity.original_date}); an in-place revision keeps the original date`);
+  }
+}
+
 // 2. Full-body word count for state consumers.
 const body = extractBody(content);
 try { assertTextOnlyDraft(content); } catch (error) { fail(4, error.message); }

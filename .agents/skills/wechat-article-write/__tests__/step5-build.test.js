@@ -721,3 +721,45 @@ describe("step5-build", () => {
     expect(step5Lib).not.toContain("wrap_preview");
   });
 });
+
+test("R5: layout recovery never offers a retry command when repair is not allowed", () => {
+  const fx=makeFixture({"00-infographic-core-summary.png":"https://cdn.example.test/00-infographic-core-summary.png"});
+  try {
+  writeFileSync(join(fx.repoRoot,".agents/skills/gzh-design/SKILL.md"),"# Fixture Skill\n");
+  expect(run(fx,"--prepare-only").status).toBe(0);
+  const native=writeNativeGzh(fx,'<section><h2>机制</h2><p>内容缺失。</p></section>');
+  const ctrl=(...args)=>{
+    const r=spawnSync("bun",["run",resolve(import.meta.dir,"../scripts/advance.mjs"),fx.slug,...args],{
+      cwd:fx.repoRoot,env:{...process.env,PIPELINE_POSTS_ROOT:fx.postsRoot,PIPELINE_REPO_ROOT:fx.repoRoot},encoding:"utf8"
+    });
+    return JSON.parse(r.stdout);
+  };
+  const first=ctrl("--through","build");
+  // First failure allowing repair must carry a retry command.
+  const failure=ctrl("--through","build","--complete",first.action.token,"--validator-passed");
+  expect(failure.status).toBe("BLOCKED");
+  expect(failure.repair_allowed).toBe(true);
+  expect(failure.retryable).toBe(true);
+  expect(failure.retry_command).toContain("--repair build.layout");
+  // Exhaust the budget.
+  const sp=join(fx.postDir,".pipeline-state.json");
+  const st=JSON.parse(readFileSync(sp,"utf8"));
+  st.workflow_cursor.recovery.total_repairs=3;
+  writeFileSync(sp,JSON.stringify(st));
+  writeFileSync(native.cleanPath,'<section><img src="imgs/00-infographic-core-summary.png"><h2>机制</h2><p>内容缺失。</p></section>');
+  const exhausted=ctrl("--through","build");
+  expect(exhausted.repair_allowed).toBe(false);
+  expect(exhausted.retryable).toBe(false);
+  expect(exhausted.retry_command).toBeUndefined();
+  // Frozen source changed -> upstream freshness, retryable must be false, no retry_command.
+  const st2=JSON.parse(readFileSync(sp,"utf8"));
+  st2.workflow_cursor.recovery.total_repairs=1;
+  writeFileSync(sp,JSON.stringify(st2));
+  writeFileSync(join(fx.postDir,"article-wechat-source.md"),"篡改后的冻结来源\n");
+  const upstream=ctrl("--through","build");
+  expect(upstream.freshness).toBe("UPSTREAM_FROZEN_INPUT_CHANGED");
+  expect(upstream.repair_allowed).toBe(false);
+  expect(upstream.retryable).toBe(false);
+  expect(upstream.retry_command).toBeUndefined();
+  } finally { rmSync(fx.root,{recursive:true,force:true}); }
+});

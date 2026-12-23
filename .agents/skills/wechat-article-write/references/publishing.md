@@ -79,3 +79,14 @@ the target path, the original target digest and the authorized `blog` channel be
 backs up the existing file under `posts/.backups/`, and makes a single-file commit. A revision
 whose rendered content is byte-identical to the live article is not re-committed and does not
 refresh the date. The default create path never auto-overwrites.
+
+## Failure classification and bounded retry
+
+Pre-write preflight failures are classified in the output as
+`publish-blog: preflight [<code>]: ...` where `<code>` is `remote_read_transient`,
+`auth_failure`, `worktree_conflict`, `existing_commit`, `upstream_changed` or `unknown`.
+Only a confirmed-safe remote read (`fetchMain`) retries once on a transient network error;
+no commit or push is retried. A verify failure after an authorized update write is resumed
+on the next run from the saved target/content hash (not misread as third-party drift). An
+update whose rendered content is byte-identical to the live article records the existing
+commit and does not create a new commit.
