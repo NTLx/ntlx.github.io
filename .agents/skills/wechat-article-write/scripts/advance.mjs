@@ -291,7 +291,7 @@ function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
     task:action.task,inputs:(action.inputs??[]).map(p=>resolve(base,p)),outputs:action.outputs??[],
     ...(action.id==="humanization.humanize"?{editable_body:humanizerBodyPath(base,cursor.pending.token),inputs:[humanizerBodyPath(base,cursor.pending.token),resolve(base,"understanding-brief.md")],outputs:[basename(humanizerBodyPath(base,cursor.pending.token))]}:{}),
     references:[...(action.references??[]),...((action.strategy??stage.strategy)?["references/strategy-"+state.strategy+".md"]:[])].map(p=>resolve(skillDir,p)),
-    ...(action.id==="visuals.illustrate"&&existsSync(resolve(base,"visual-draft.md"))?{existing_visuals:collectVisualImages(extractBody(readFileSync(resolve(base,"visual-draft.md"),"utf8"))).map(image=>({src:image.src,role:/^imgs\\/00-infographic-core-summary\\./iu.test(image.src)?"lead-excluded-from-illustrator":"body"}))}:{}),
+    ...(action.id==="visuals.illustrate"&&existsSync(resolve(base,"visual-draft.md"))?{existing_visuals:collectVisualImages(extractBody(readFileSync(resolve(base,"visual-draft.md"),"utf8"))).map(image=>({src:image.src,role:/^imgs\/00-infographic-core-summary\./iu.test(image.src)?"lead-excluded-from-illustrator":"body"}))}:{}),
     ...(action.capsule?{capsule:action.capsule}:{}),...(action.when?{when:action.when}:{}),
     ...(handoff?{handoff}:{}),
     ...(action.id==="build.layout"?{registered_themes:registeredGzhThemes(),completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>."}:{}),
