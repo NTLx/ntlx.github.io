@@ -59,7 +59,7 @@ FROZEN。Main 重新打开最终封面并通过 Step 4，再运行 prepare（复
 
 ### 外部副作用恢复
 
-Controller 持有待执行任务 token，不在调用之间持锁。同一文章只允许一个活跃执行者；不同 Harness 可顺序接手，不能并发操作同一篇文章。微信任务首次派发后若中断，后续不自动重新派发；检查原生草稿箱，确认既有成功才用 `--complete <token>` 携带 media ID 或 `--confirmed-draft`。只有取得未创建的证据才用 `--retry <token>`。`native-result-reported` 是原生结果经执行者转达，不等于 controller 独立访问微信核验。
+Controller 持有待执行任务 token，不在调用之间持锁。同一文章只允许一个活跃执行者；不同 Harness 可顺序接手，不能并发操作同一篇文章。微信任务首次派发后若中断，后续不自动重新派发；优先检查已有原生成功回执，必要时由用户确认既有草稿，确认既有成功才用 `--complete <token>` 携带 media ID 或 `--confirmed-draft`。只有取得未创建的证据才用 `--retry <token>`。若原生前置条件失败且尚未尝试创建草稿，使用 `--fail <token> --failure-class native-prerequisite --diagnostic <evidence>` 记录未尝试状态，再修复并重试。`native-result-reported` 是原生结果经执行者转达，不等于 controller 独立访问微信核验。
 
 博客 commit/push 中断时核对仓库路径、提交与远端，不覆盖已有文章，不重跑原发布脚本来重新 commit。若确实未写入且不存在冲突文件，`--retry <token>` 可恢复；若已存在 commit，则手动恢复该 commit 的推送，使用已验证的 commit 运行 reconciliation 恢复业务状态；若 push 后在 Step 6 检查点写入前中断，Step 5 状态下允许 `reconcile-blog-deploy.mjs <slug> --commit <verified-sha> --wait`，失败证据不推进状态。已授权的博客状态仍需部署证据。
 
