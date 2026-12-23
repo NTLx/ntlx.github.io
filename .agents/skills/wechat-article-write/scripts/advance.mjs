@@ -355,7 +355,7 @@ function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
   const boundary=!resumed&&!state?.failed_step?handoffBoundary(stage,state):null;
   const handoff=boundary&&action.id===firstAction&&handoffReadyCursor(state,stage,firstAction)?boundary:null;
   return {status:"ACTION_REQUIRED",stage:stage.id,action:{
-    id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
+    id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),workdir:repoRoot(),controller:resolve(skillDir,"scripts","advance.mjs"),skill_dir:skillDir,kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
     task:action.task,inputs:(action.inputs??[]).map(p=>resolve(base,p)),outputs:action.outputs??[],
     ...(action.id==="humanization.humanize"?{editable_body:humanizerBodyPath(base,cursor.pending.token),inputs:[humanizerBodyPath(base,cursor.pending.token),resolve(base,"understanding-brief.md")],outputs:[basename(humanizerBodyPath(base,cursor.pending.token))]}:{}),
     references:[...(action.references??[]),...((action.strategy??stage.strategy)?["references/strategy-"+state.strategy+".md"]:[])].map(p=>resolve(skillDir,p)),
@@ -425,8 +425,9 @@ async function main(o){
           if(state.workflow_cursor)saveCursor(o.slug,null);
           return emit({status:"HANDOFF_READY",stage:"visuals",slug:o.slug,project_root:repoRoot(),post_dir:base,
             frozen_draft:resolve(base,"draft.md"),draft_sha256:state.step3_draft_sha256,
+            ...(state.update_existing?{update_existing:state.update_existing}:{}),
             channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
-            instruction:"Optional native fresh-context handoff after freeze. Preserve the actual user authorization and explicit visual/platform requirements; transfer this capsule, not full history. The receiving context resumes the same controller; read relevant source evidence only as needed. No external effect has been authorized by this capsule itself."});
+            instruction:"Optional native fresh-context handoff after freeze. Preserve the actual user authorization, revision identity and explicit visual/platform requirements; transfer this capsule, not full history. The receiving context resumes the same controller; read relevant source evidence only as needed. No external effect has been authorized by this capsule itself. This return does not by itself clear model history."});
         }
       }
       if(o.handoffVisuals&&step===5&&state.last_complete_step===4&&!state.failed_step){
@@ -439,8 +440,9 @@ async function main(o){
           if(state.workflow_cursor)saveCursor(o.slug,null);
           return emit({status:"HANDOFF_READY",stage:"build",slug:o.slug,project_root:repoRoot(),post_dir:base,
             visual_draft:resolve(base,"visual-draft.md"),visual_identity:state.step4_visual_identity,
+            ...(state.update_existing?{update_existing:state.update_existing}:{}),
             channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
-            instruction:"Optional native fresh-context handoff after verified visuals. Preserve actual user authorization and requirements. Resume without the handoff flag; do not regenerate verified visuals. No external effect is authorized by this capsule itself."});
+            instruction:"Optional native fresh-context handoff after verified visuals. Preserve actual user authorization, revision identity and requirements. Resume without the handoff flag; do not regenerate verified visuals. No external effect is authorized by this capsule itself. This return does not by itself clear model history."});
         }
       }
       if(step==="done"){if(request)throw Error("no pending action");if(state.workflow_cursor)saveCursor(o.slug,null);return emit({status:"DONE",publish:state.publish});}

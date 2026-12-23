@@ -164,3 +164,11 @@ understanding Gate：`markStepDone` 会把 `last_complete_step` 置为 1，而 `
 - 与 B 相比，产品 A 的指标达到其 6 倍 ← fact:F01
 
 第二行是 Main 对具体中文表述完成语义复核后的精确覆盖关联，不是模糊匹配。ID 唯一，引用只能指向直接证据行，不可指向 rhetoric 或其他 alias。修改措辞时仅为受影响的事实登记新表述；主体、单位、否定、范围、归因变化必须重新核验，不能沿用不等价证据。最终 Gate 仍扫描全文；不得用事实 ID 伪造语义真实性。
+
+## Long sources and reading states
+
+Long PDFs and interviews are read in spans with an index (pages, paragraphs, timestamps, figures,
+speakers) while the complete original stays on disk. Record whether each span was acquired,
+directly read, skimmed or left unverified; a summary never substitutes for a required full read.
+Reuse existing transcripts and metadata. Keep source/location/excerpt in `materials.md` and
+judgement in the brief; back-reference instead of copying the same long quotation repeatedly.

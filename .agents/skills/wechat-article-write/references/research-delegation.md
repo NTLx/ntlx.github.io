@@ -78,3 +78,27 @@ own primary-source model, writes or updates `materials.md`, and runs the Step 1 
 If the Gate later shows that a specific external fact is missing or conflicting, Main may ask the
 same research child for a targeted supplement. Research remains transient runtime information and
 does not add fields to `.pipeline-state.json` or create receipts, registries, or token telemetry.
+
+## Long primary sources: PDFs and interviews
+
+For a long PDF or recorded interview, keep the complete original on disk and build a navigable
+index before reading: page numbers, paragraph indices, timestamps, figure/table captions and speaker
+labels. Read it in bounded spans (page range, paragraph range, timestamp range), keeping the full
+text on disk; never replace direct reading with a summary when the article depends on a full read.
+Mark each span by state — acquired / directly read / skimmed / unverified — so later claims can
+trace back to what was actually read. Reuse an already saved transcript and metadata instead of
+re-fetching the same media. The transcript's speaker attribution remains uncertain unless the
+source declares it.
+
+## Materials vs brief
+
+`materials.md` keeps the source, location and necessary excerpt; `understanding-brief.md` carries
+judgement, evidence and reusable aliases. Back-reference the excerpt by location instead of copying
+the same long quotation three times; no standing summary file is required. Main reads the primary
+source directly; background research supplements it.
+
+## Retrieval failures
+
+Handle network timeout, empty shell response and access refusal separately. Once a fetch is
+identifiably invalid, switch to another extraction method or an authoritative alternative source;
+do not permanently blacklist a domain after a single failure.
