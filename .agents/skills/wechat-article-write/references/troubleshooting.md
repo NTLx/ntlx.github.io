@@ -31,7 +31,9 @@ owner，不能让 gzh-design 或其它 Skill 代修。
 | native validator 失败 | `--fail TOKEN --failure-class native-validator/<class> --diagnostic <summary>`；仅在 `repair_allowed: true` 时执行 `--repair build.layout`；成功后 `--complete TOKEN --validator-passed` |
 | owner-local repair 仍失败 | 缺陷集合不变（`progress: none`）或引入回归（`progress: regressed`）即 BLOCKED；缺陷减少（`progress: improved`）则允许下一次局部修复，直到总修复预算耗尽；不自动整页重做，不切换主题 |
 | 图床网络失败 | Main 重试 `github-image-hosting` → Step 5A Gate |
-| primary source already published | 按 originality-policy 更新已有文章或停止；多来源任务仅在实际移除已覆盖写作对象后重跑，不能改 provenance 绕过去重 |
+| primary source already published | 按 originality-policy 更新已有文章或停止；多来源任务仅在实际移除已覆盖写作对象后重跑，不能改 provenance 绕过去重。经用户明确授权时用 `advance.mjs <date-slug> --update-existing <blog-slug>`；其他同源文章仍阻断，目标被改/移动/来源不符也阻断，渠道分别授权 |
+| layout 诊断的 `freshness: FILE_CHANGED_NOT_REVALIDATED` | clean HTML 已变、上次诊断尚未重验；用 `retry_command`（`--repair build.layout`）重新派发并重跑原生 validator/preview → `--complete TOKEN --validator-passed` |
+| layout 诊断的 `freshness: UPSTREAM_FROZEN_INPUT_CHANGED` / `TARGET_REMOTE_DRIFT` | 冻结输入或目标文章已被改动，交还上游 owner / 重新核对目标；不在本处局部修复 |
 | specialist artifact 需要修改 | 回到原 Skill owner，以 frozen input 重做 → 原 Gate |
 | 发布失败 | Main 运行 `advance.mjs <date-slug> --channels <authorized>` → 只恢复失败的 blog/WeChat 子状态 |
 

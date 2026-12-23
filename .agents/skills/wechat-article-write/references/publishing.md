@@ -70,3 +70,12 @@ Controller 持有待执行任务 token，不在调用之间持锁。同一文章
 升级提示：workflow revision 变更前完成旧版尚未确认的任务；旧游标存在待执行外部副作用时，先按旧版本核实并恢复，不删除 token 或重发。rebase 后若完整 verify 未通过，修复并重新验证该 commit 后才允许恢复推送。已确认的部署不允许被不同 commit 的 reconciliation 覆写。
 
 The common-dir lock uses the same process-owner lifecycle as the article controller; a catchable termination releases its owned lock only if child activity is settled; forced kill or uncertain child activity requires explicit reconciliation. Locks are not distributed coordination or permission to replay external writes.
+
+## Authorized update
+
+When `advance.mjs` was started with `--update-existing <blog-slug>` (an explicitly authorized
+in-place revision), `publish-blog.mjs` may overwrite only the recorded target path: it validates
+the target path, the original target digest and the authorized `blog` channel before any write,
+backs up the existing file under `posts/.backups/`, and makes a single-file commit. A revision
+whose rendered content is byte-identical to the live article is not re-committed and does not
+refresh the date. The default create path never auto-overwrites.
