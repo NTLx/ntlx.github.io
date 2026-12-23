@@ -16,11 +16,46 @@ export const LEDGER_HEADINGS = /账本|允许援引|可援引|援引清单|ledge
  * claim 类与抽取正则。类标签只用于把失败输出分组，不改变判定。
  * 反事实基线（例：一个团队半年）没有词汇标记，只能靠「从一个 X 压缩到 Y」这类
  * 句式捕捉；这是本 Gate 已知的召回边界，不要假装它完备。
+ *
+ * v5.8.0 数值口径（必须先于 score 归一化识别，原文坐标由 maskNoise 保持）：
+ * - 数字 = 合法千分位分组（`\d{1,3}(?:,\d{3})+`）或普通十进制（`\d+(?:\.\d+)?`）；
+ *   千分位只承认三位一组，`2,5` / `1,23` / `1,2,3` 不当作千分位（避免误吞列表分隔）。
+ * - 单位包含 `个百分点` 这类多字单位，必须放在 `个` 之前，否则会被截成 `19.3 个`。
+ * - 年限 `1.28 年` 属于时长（denominated duration），不是 `year`；`year` 只匹配四位年份
+ *   并且排除带小数的数（`1.28 年` 不是年份）。
+ * - 英文量纲（million/billion/thousand/percent）同样进入 quantity。
+ * - 分数、比值等无单位裸数字不进 quantity；`\b` 英文边界避免把 `1000 万` 之外截断。
  */
+const QTY_NUMBER = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
+// 时间单位归 duration 类；quantity 只保留量纲/计数单位，避免同一段文本被两个类重复计数。
+// `个` 后紧跟 `月`/`季度` 时属于 duration，不算 quantity。
+const QTY_UNIT = String.raw`(?:个百分点|%|％|万|亿|千|百|PB|TB|GB|MB|KB|倍|家|人|名|个(?!\s*[月季])|台|次)`;
+const EN_NUMBER = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
+const EN_SCALE = String.raw`(?:million|billion|thousand|M|B|K)`;
 const CLAIM_PATTERNS = [
-  { cls: "quantity", source: String.raw`\d+(?:\.\d+)?\s*(?:%|％|万|亿|千|百|PB|TB|GB|MB|倍|个|名|人|台|次)` },
-  { cls: "duration", source: String.raw`[几数半][周月年天日]|\d+\s*(?:周|月|天|小时|分钟|秒|个?季度)` },
-  { cls: "year", source: String.raw`\d{4}\s*年` },
+  {
+    cls: "quantity",
+    source: String.raw`${QTY_NUMBER}\s*${QTY_UNIT}`,
+  },
+  {
+    // 英文量纲：`300 million uses`、`1.5 billion users`、`50 percent`。
+    cls: "quantity",
+    source: String.raw`${EN_NUMBER}\s+${EN_SCALE}(?:\s+(?:uses?|users?|people|persons?|dollars?|yields?|tokens?|hours?|days?|weeks?|months?|years?))?\b`,
+  },
+  {
+    cls: "quantity",
+    source: String.raw`${EN_NUMBER}\s+percent\b`,
+  },
+  {
+    // 时长：`1.28 年`、`10 个月`、`12 个月`。四位整数年份（2024 年）由 year 类负责；
+    // `3 个月` 必须整体匹配，不能先被 quantity 的 `个` 吃掉。
+    cls: "duration",
+    source: String.raw`[几数半][周月年天日]|\d+(?:\.\d+)?\s*(?:周|个月|月|天|小时|分钟|秒|个?季度)|\d+\.\d+\s*年|(?<![\d.])(?!(?:1[89]|2\d)\d{2}\s*年)\d+\s*年`,
+  },
+  {
+    cls: "year",
+    source: String.raw`(?<![\d.])(?:1[89]|2\d)\d{2}\s*年`,
+  },
   {
     cls: "state",
     source: String.raw`都[^，。；\n]{0,8}了|已经[^，。；\n]{0,10}(?:还清|完成|下线|弃用|上线|发布)|即将|尚未|仍未|全部|唯一|首个|首次`,
@@ -36,6 +71,9 @@ const CLAIM_PATTERNS = [
 export function normalizeClaim(text) {
   return text
     .replace(/[！-～]/gu, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    // 仅合法三位分组（5,414）可等价于 5414；`1,2` / `1,23` / `1,2,3` 的逗号不是千分位，
+    // 保留为分隔符，不视为同一数值。
+    .replace(/(\d),(?=\d{3}(?!\d))/gu, "$1")
     .replace(/\s+/gu, "");
 }
 
@@ -85,38 +123,79 @@ export function extractLedgerRows(briefText) {
   if (!section) return { found: false, rows: [], malformed: [] };
   const rows = [];
   const malformed = [];
+  const errors = [];
   const facts = new Map();
-  for (const line of section.body.split(/\r?\n/u)) {
+  // Line numbers are 1-based within the ledger section body so Main can jump to the row.
+  const lines = section.body.split(/\r?\n/u);
+  const bad = (raw, line, code, fix) => {
+    malformed.push(raw);
+    errors.push({ line, code, raw, fix });
+  };
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    const lineNo = index + 1;
     const item = /^\s*[-*]\s+(.*\S)\s*$/u.exec(line);
     if (!item) continue;
     const raw = item[1];
     const arrow = /←|<-/u.exec(raw);
-    if (!arrow || !raw.slice(0,arrow.index).trim() || !raw.slice(arrow.index+arrow[0].length).trim() || /^(?:derived|rhetoric)\s*:?\s*$/iu.test(raw.slice(arrow.index+arrow[0].length).trim())) {
-      malformed.push(raw);
+    if (!arrow || !raw.slice(0, arrow.index).trim() || !raw.slice(arrow.index + arrow[0].length).trim() || /^(?:derived|rhetoric)\s*:?\s*$/iu.test(raw.slice(arrow.index + arrow[0].length).trim())) {
+      bad(raw, lineNo, "MISSING_SOURCE", "每一行必须是 `<说法> ← <来源原文片段>（<来源>）` / `← derived: 推导式` / `← rhetoric: 标记`；缺来源或来源为空都会被拒绝。");
       continue;
     }
-    const left=raw.slice(0,arrow.index).trim(), source=raw.slice(arrow.index+arrow[0].length).trim();
-    const identified=/^\[(F[0-9]+)\]\s+(.+)$/u.exec(left);
-    const alias=/^fact:(F[0-9]+)$/u.exec(source);
-    if ((left.startsWith("[F")&&!identified)||(source.startsWith("fact:")&&!alias)||(identified&&(alias||/^rhetoric\b/iu.test(source)||facts.has(identified[1])))){
-      malformed.push(raw);continue;
+    const left = raw.slice(0, arrow.index).trim();
+    const source = raw.slice(arrow.index + arrow[0].length).trim();
+    // Inline ID must be uppercase `[F<digits>]`. Any `[F...]`-shaped prefix that is not
+    // exactly that form is an invalid ID, reported separately from generic parse errors.
+    const idShaped = /^\[F[^\]]*\]/u.exec(left);
+    const identified = /^\[(F[0-9]+)\]\s+(.+)$/u.exec(left);
+    const alias = /^fact:(F[0-9]+)$/u.exec(source);
+    if (idShaped && !identified) {
+      bad(raw, lineNo, "INVALID_ID", "事实 ID 必须是大写 F 加数字（如 [F31]），不能带后缀或小写；例如 `[F31b]`、`[f31]` 应写为 `[F31]`。");
+      continue;
     }
-    const claimText=identified?identified[2]:left;
+    if (left.startsWith("[f") || /^\[[A-Za-z]+\]/.test(left) && !identified) {
+      bad(raw, lineNo, "INVALID_ID", "事实 ID 必须是大写 F 加数字（如 [F31]）；小写 f 或其它前缀不被识别。");
+      continue;
+    }
+    if (source.startsWith("fact:") && !alias) {
+      bad(raw, lineNo, "INVALID_ALIAS", "`fact:` 别名必须精确指向 `fact:F<数字>`（如 fact:F31）；未知 ID 或带后缀的引用都会被拒绝。");
+      continue;
+    }
+    if (identified && alias) {
+      bad(raw, lineNo, "SELF_ALIAS", "直接证据行 `[F..]` 不能再作为 `fact:` 别名；别名行不能同时带 `[F..]` ID。");
+      continue;
+    }
+    if (identified && /^rhetoric\b/iu.test(source)) {
+      bad(raw, lineNo, "ID_ON_RHETORIC", "rhetoric 行不能注册事实 ID；只有来源证据行可以使用 `[F..]`。");
+      continue;
+    }
+    if (identified && facts.has(identified[1])) {
+      bad(raw, lineNo, "DUPLICATE_ID", "事实 ID 必须全局唯一；同一 ID 已被另一行注册，请改为新 ID 或改用 `fact:` 引用。");
+      continue;
+    }
+    const claimText = identified ? identified[2] : left;
     // `|` splits equivalent phrasings; an empty segment is a malformed row, not a pass.
-    const alternatives=claimText.split(/\s*\|\s*/u).map(part=>part.trim());
-    if (alternatives.some(part=>!part) || claimText.includes("|") && alternatives.length===1) { malformed.push(raw); continue; }
-    const row={claim:claimText,alternatives,source,raw,...(identified?{id:identified[1]}:{}),...(alias?{fact:alias[1]}:{})};
-    if(identified)facts.set(identified[1],row);
+    const alternatives = claimText.split(/\s*\|\s*/u).map(part => part.trim());
+    if (alternatives.some(part => !part) || claimText.includes("|") && alternatives.length === 1) {
+      bad(raw, lineNo, "EMPTY_ALTERNATIVE", "`|` 并列别名不能有空项；每个替换写法都必须非空。");
+      continue;
+    }
+    const row = { claim: claimText, alternatives, source, raw, ...(identified ? { id: identified[1] } : {}), ...(alias ? { fact: alias[1] } : {}) };
+    if (identified) facts.set(identified[1], row);
     rows.push(row);
   }
-  const resolved=rows.filter(row=>{
-    if(!row.fact)return true;
-    const fact=facts.get(row.fact);
-    if(!fact){malformed.push(row.raw);return false;}
-    row.source=fact.source; // same evidence; never a rhetoric exemption
+  const resolved = rows.filter(row => {
+    if (!row.fact) return true;
+    const fact = facts.get(row.fact);
+    if (!fact) {
+      const lineNo = lines.findIndex(line => line.includes(row.raw)) + 1;
+      bad(row.raw, lineNo, "UNKNOWN_REFERENCE", `\`fact:${row.fact}\` 引用了不存在的事实 ID；请先登记 \`[${row.fact}] 说法 ← 来源\` 直接证据行。`);
+      return false;
+    }
+    row.source = fact.source; // same evidence; never a rhetoric exemption
     return true;
   });
-  return { found: true, rows:resolved, malformed };
+  return { found: true, rows: resolved, malformed, errors };
 }
 
 /**
@@ -195,7 +274,13 @@ function maskNoise(text) {
     .replace(/\[([^\]]*)\]\([^)]*\)/gu,(s,label)=>" "+label+mask(s.slice(label.length+1)));
 }
 
+/** Fold full-width digits/percent/latin to half-width 1:1 so text length and offsets stay stable. */
+function foldWidth(text) {
+  return text.replace(/[０-９Ａ-Ｚａ-ｚ％．，]/gu, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+}
+
 function occurrences(scanned) {
+  scanned = foldWidth(scanned);
   const claims=[];
   for (const {cls,source} of CLAIM_PATTERNS) {
     for (const m of scanned.matchAll(new RegExp(source,"gu"))) {
@@ -216,16 +301,19 @@ export function extractClaims(text) {
   return occurrences(maskNoise(text));
 }
 
-function coversOccurrence(claim,side) {
+// Negation markers that, when they appear in the claim's surrounding subject and are
+// missing from the registered phrasing (or vice versa), indicate a polarity conflict.
+const NEGATION_RE = /没有|没|未|不|无|并非|并非|绝不|never|not\b|no\b|without|doesn['’]t|don['’]t|didn['’]t|isn['’]t|aren['’]t|won['’]t|can['’]t/iu;
+
+function sideStart(claim,side) {
   const needle=normalizeClaim(claim.text);
-  // Require contextual wording at this occurrence, never a global marker allowlist.
-  if(side.length<=needle.length)return false;
+  if(side.length<needle.length)return -1;
   let at=claim.context.indexOf(side);
   while(at>=0){
-    if(at<=claim.offset&&at+side.length>=claim.offset+needle.length)return true;
+    if(at<=claim.offset&&at+side.length>=claim.offset+needle.length)return at;
     at=claim.context.indexOf(side,at+1);
   }
-  return false;
+  return -1;
 }
 
 export function uncoveredClaims(draftText, rows) {
@@ -244,9 +332,32 @@ export function uncoveredClaims(draftText, rows) {
       }
     }
   }
+  const claims=occurrences(scanned);
+  // A side that matches multiple occurrences with different subjects is a generic
+  // phrase (e.g. "增长29%" covering both "甲增长29%" and "乙增长29%"). It cannot be
+  // accepted as coverage for any of them; register the full contextual wording instead.
+  const subjectOf=claim=>claim.context.slice(0,claim.offset);
+  const generic=new Set();
+  for(const side of sides){
+    const subjects=new Set();
+    for(const claim of claims){
+      if(sideStart(claim,side)>=0)subjects.add(subjectOf(claim));
+    }
+    if(subjects.size>1)generic.add(side);
+  }
+  const covered=(claim,side)=>{
+    if(generic.has(side))return false;
+    if(sideStart(claim,side)<0)return false;
+    // Explicit negation conflict: the claim's subject carries a negation marker that
+    // the registered phrasing does not (or the reverse).
+    const claimNeg=NEGATION_RE.test(subjectOf(claim));
+    const sideNeg=NEGATION_RE.test(side);
+    if(claimNeg!==sideNeg)return false;
+    return true;
+  };
   const seen=new Map();
-  for(const claim of occurrences(scanned)){
-    if(sides.some(side=>coversOccurrence(claim,side)))continue;
+  for(const claim of claims){
+    if(sides.some(side=>covered(claim,side)))continue;
     const {context,offset,...issue}=claim;
     const key=JSON.stringify([claim.cls,claim.text,context]);
     if(!seen.has(key))seen.set(key,issue);
@@ -256,21 +367,85 @@ export function uncoveredClaims(draftText, rows) {
 /** One deterministic coverage decision, shared by diagnostic and atomic freeze.
  * Coverage is not evidence of truth or of an actual native Skill invocation.
  */
-export function checkClaimCoverage(draft, brief, {all=false}={}) {
+// Pull the numeric value and its unit (`5,414 家`, `19.3 个百分点`, `300 million uses`).
+function numericCore(text) {
+  const t = normalizeClaim(text);
+  const m = /^(\d+(?:\.\d+)?)([a-zA-Z%\u4e00-\u9fff]*)/u.exec(t);
+  return m ? m[1] + m[2] : t;
+}
+function candidatesFor(claim, rows) {
+  const core = numericCore(claim.text);
+  const out = [];
+  const value = /^\d+(?:\.\d+)?/u.exec(core)?.[0] ?? core;
+  const valueRe = new RegExp(`(?<![\\d.])${value.replace(/\./g, "\\.")}(?![\\d.])`, "u");
+  for (const row of rows) {
+    if (/^rhetoric\b/iu.test(row.source)) continue;
+    for (const alt of row.alternatives ?? [row.claim]) {
+      const a = normalizeClaim(alt);
+      // Same numeric value and unit in different context is a candidate to inspect,
+      // not an automatic match: a candidate never auto-covers.
+      if (valueRe.test(a) && a.includes(core.slice(value.length))) {
+        // A candidate that omits the claim's surrounding subject is only a lead, not a
+        // same-fact suggestion: the caller must re-check the source before registering
+        // an alias. Flag that ambiguity so --suggest never silently recommends reuse.
+        const candidateSubject = a.slice(0, Math.max(0, a.indexOf(core))).trim();
+        const normalizedSentence = normalizeClaim(claim.sentence ?? "");
+        const claimSubject = normalizedSentence.slice(0, Math.max(0, normalizedSentence.indexOf(normalizeClaim(claim.text)))).trim();
+        const differentSubject = Boolean(claimSubject) && Boolean(candidateSubject) && candidateSubject !== claimSubject;
+        out.push({ id: row.id ?? null, claim: alt, source: row.source, reason: differentSubject ? "same numeric value but different subject context; re-check before reuse" : "same numeric value in different context", ambiguous: differentSubject });
+      }
+    }
+  }
+  return out;
+}
+export function checkClaimCoverage(draft, brief, {all = false, suggest = false} = {}) {
   const ledger = extractLedgerRows(brief);
-  const fail = (message, extra={}) => ({ok:false,errors:[message],...extra});
+  const fail = (message, extra = {}) => ({ ok: false, errors: [message], ...extra });
   if (!ledger.found) return fail("understanding-brief.md has no 允许援引的事实 ledger section");
-  if (ledger.malformed.length) return fail("ledger row missing source span / derived / rhetoric: " + ledger.malformed[0]);
-  const uncovered = uncoveredClaims(draft, ledger.rows);
-  const byClass = {};
-  for (const {cls} of uncovered) byClass[cls] = (byClass[cls] ?? 0) + 1;
-  if (uncovered.length) {
-    const summary=Object.entries(byClass).map(([cls,count])=>cls+" "+count).join(", ");
-    return fail(uncovered.length+" claim(s) not covered by the ledger ("+summary+")", {
-      uncovered:(all?uncovered:uncovered.slice(0,5)).map(c=>c.cls+": "+c.text),
-      issues:all?uncovered:uncovered.slice(0,5),
-      uncovered_count:uncovered.length,by_class:byClass,ledger_rows:ledger.rows.length
+  if (ledger.malformed.length) {
+    const first = ledger.errors?.[0];
+    const detail = first ? ` (line ${first.line}, ${first.code}: ${first.raw}; fix: ${first.fix})` : " " + ledger.malformed[0];
+    return fail("ledger row missing source span / derived / rhetoric:" + detail, {
+      ledger_errors: ledger.errors ?? [],
     });
   }
-  return {ok:true,ledger_rows:ledger.rows.length,scanned_claims:extractClaims(draft).length};
+  const uncovered = uncoveredClaims(draft, ledger.rows);
+  const byClass = {};
+  for (const { cls } of uncovered) byClass[cls] = (byClass[cls] ?? 0) + 1;
+  if (uncovered.length) {
+    const summary = Object.entries(byClass).map(([cls, count]) => cls + " " + count).join(", ");
+    const issues = uncovered.map(claim => {
+      const candidates = candidatesFor(claim, ledger.rows);
+      return {
+        ...claim,
+        reason: candidates.length ? "ledger has same numeric value in different context" : "no matching ledger row",
+        candidates: candidates.slice(0, 6),
+        ambiguous: candidates.some(c => c.ambiguous) || candidates.length > 1,
+      };
+    });
+    const groups = groupIssues(issues);
+    return fail(uncovered.length + " claim(s) not covered by the ledger (" + summary + ")", {
+      uncovered: (all ? uncovered : uncovered.slice(0, 5)).map(c => c.cls + ": " + c.text),
+      issues: all ? issues : issues.slice(0, 5),
+      groups: suggest ? groups : groups.slice(0, 5),
+      uncovered_count: uncovered.length,
+      by_class: byClass,
+      ledger_rows: ledger.rows.length,
+    });
+  }
+  return { ok: true, ledger_rows: ledger.rows.length, scanned_claims: extractClaims(draft).length };
+}
+function groupIssues(issues) {
+  const map = new Map();
+  for (const issue of issues) {
+    const key = numericCore(issue.text) + "|" + issue.cls;
+    if (!map.has(key)) map.set(key, { value: issue.text, cls: issue.cls, issues: [], candidates: [], ambiguous: false });
+    const group = map.get(key);
+    group.issues.push({ line: issue.line, column: issue.column, sentence: issue.sentence, text: issue.text });
+    if (issue.candidates?.length) {
+      for (const c of issue.candidates) if (!group.candidates.some(x => x.claim === c.claim)) group.candidates.push(c);
+    }
+    if (issue.ambiguous) group.ambiguous = true;
+  }
+  return [...map.values()];
 }

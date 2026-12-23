@@ -80,11 +80,13 @@ function runCommand(action,args=action.args) {
 function diagnostic(r){return [r.error,r.stderr,r.stdout].filter(Boolean).join("\n").trim().slice(-2400)||"command failed: "+r.code;}
 // Small errors are complete; large ones are preserved locally, with a bounded first page.
 function claimDiagnostic(base,coverage) {
-  const result={code:"CLAIM_EVIDENCE_MISSING",owner:"draft",error:coverage.errors[0],issues:coverage.issues??[],uncovered_count:coverage.uncovered_count??0,by_class:coverage.by_class??{}};
+  const groups=(coverage.groups??[]).slice(0,6).map(g=>({value:g.value,cls:g.cls,issues:(g.issues??[]).slice(0,3).map(i=>({line:i.line,column:i.column,sentence:(i.sentence??"").slice(0,160)})),candidates:(g.candidates??[]).slice(0,3).map(c=>({id:c.id,claim:c.claim})),ambiguous:Boolean(g.ambiguous)}));
+  const result={code:"CLAIM_EVIDENCE_MISSING",owner:"draft",error:coverage.errors[0],issues:coverage.issues??[],groups,uncovered_count:coverage.uncovered_count??0,by_class:coverage.by_class??{},...(coverage.ledger_errors?{ledger_errors:coverage.ledger_errors}:{})};
   if(JSON.stringify(result).length>10000){
     const path=resolve(base,".claim-diagnostic.json");
     writeFileSync(path,JSON.stringify(result,null,2)+"\n",{mode:0o600});
     result.issues=result.issues.slice(0,12).map(i=>({...i,sentence:i.sentence.slice(0,280)}));
+    result.groups=result.groups.slice(0,8);
     result.details_file=path;
   }
   return result;

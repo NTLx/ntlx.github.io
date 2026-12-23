@@ -171,7 +171,7 @@ describe("claim coverage Gate", () => {
     expect(result.stderr).toMatch(/usage: validate-claims/);
   });
 });
-import { checkClaimCoverage, checkSpeakerContract, extractLedgerRows, multiSpeakerSourceTypes } from "../scripts/claim-ledger-lib.mjs";
+import { checkClaimCoverage, checkSpeakerContract, extractClaims, extractLedgerRows, multiSpeakerSourceTypes } from "../scripts/claim-ledger-lib.mjs";
 test("contextual evidence cannot authorize another subject or a numeric suffix",()=>{
   const result=checkClaimCoverage("产品 A 提升了 26 倍。产品 B 提升了 26 倍。产品 A 提升了 6 倍。",ledger('- 产品 A 提升了 26 倍 ← "source"'),{all:true});
   expect(result.ok).toBe(false);expect(result.issues.map(x=>x.sentence)).toEqual(["产品 B 提升了 26 倍","产品 A 提升了 6 倍"]);
@@ -215,4 +215,93 @@ test("speaker contract warns only when a multi-speaker source attributes a claim
   expect(checkSpeakerContract(attributed,[]).ok).toBe(true);
   expect(multiSpeakerSourceTypes("## 原始来源\n- 类型：播客单集（80 min）\n")).toContain("播客");
   expect(multiSpeakerSourceTypes("## 原始来源\n- url: https://example.com/article\n")).toEqual([]);
+});
+
+test("v5.8.0 extracts full numeric values with units and coordinates (no truncation)",()=>{
+  const cases=[["5,414 家","5,414 家"],["8,000 人","8,000 人"],["1.28 年","1.28 年"],["19.3 个百分点","19.3 个百分点"],["300 million uses","300 million uses"],["1.5 billion users","1.5 billion users"]];
+  for(const [input,expected] of cases){
+    const claims=extractClaims(input);
+    expect(claims.length,input).toBeGreaterThan(0);
+    expect(claims.map(c=>c.text)).toContain(expected);
+  }
+  // Coordinates point back to the original text.
+  const body="企业样本覆盖 5,414 家。";
+  const claim=extractClaims(body).find(c=>c.text==="5,414 家");
+  expect(claim.line).toBe(1);
+  expect(body.slice(claim.column-1,claim.column-1+claim.text.length)).toBe("5,414 家");
+});
+
+test("v5.8.0 full-width digits are folded and never silently pass",()=>{
+  expect(extractClaims("７２％").map(c=>c.text)).toContain("72%");
+  expect(checkClaimCoverage("样本覆盖 72 %",ledger('- 样本覆盖７２％ ← "source"')).ok).toBe(true);
+  // Previously: zero extractions -> pass. Now: extracted and blocked on unrelated ledger.
+  expect(extractClaims("样本覆盖７２％").length).toBeGreaterThan(0);
+  expect(checkClaimCoverage("样本覆盖７２％",ledger('- 无关登记 ← "x"')).ok).toBe(false);
+});
+
+test("v5.8.0 thousand separators are equivalent only for valid three-digit grouping",()=>{
+  expect(checkClaimCoverage("样本共5,414人",ledger('- 样本共5414人 ← "x"')).ok).toBe(true);
+  expect(checkClaimCoverage("样本共5414人",ledger('- 样本共5,414人 ← "x"')).ok).toBe(true);
+  // Malformed grouping is a different value, not equal.
+  expect(checkClaimCoverage("样本共5,41人",ledger('- 样本共541人 ← "x"')).ok).toBe(false);
+  expect(checkClaimCoverage("样本共1,2,3人",ledger('- 样本共123人 ← "x"')).ok).toBe(false);
+});
+
+test("v5.8.0 rejects cross-subject reuse and explicit negation conflicts",()=>{
+  const genericLedger=ledger('- 增长29% ← 测试占位来源');
+  const both=checkClaimCoverage("甲增长29%。乙增长29%。",genericLedger,{all:true});
+  expect(both.ok).toBe(false);
+  expect(checkClaimCoverage("甲没有增长29%。",genericLedger,{all:true}).ok).toBe(false);
+  // Full contextual wording passes each subject independently.
+  expect(checkClaimCoverage("甲增长29%。",ledger('- 甲增长29% ← 测试占位来源')).ok).toBe(true);
+  expect(checkClaimCoverage("乙增长29%。",ledger('- 乙增长29% ← 测试占位来源')).ok).toBe(true);
+  expect(checkClaimCoverage("甲没有增长29%。",ledger('- 甲没有增长29% ← 测试占位来源')).ok).toBe(true);
+  // A negated phrasing does not cover an affirmative claim and vice versa.
+  expect(checkClaimCoverage("甲增长29%。",ledger('- 甲没有增长29% ← 测试占位来源')).ok).toBe(false);
+});
+
+test("v5.8.0 English quantity extraction is non-empty and contextual",()=>{
+  const rows=ledger('- 300 million uses | 该产品累计使用量达到 3 亿次 ← "300 million uses"（原始博客）');
+  expect(extractClaims("英文原文说 300 million uses。").length).toBeGreaterThan(0);
+  expect(checkClaimCoverage("英文原文说 300 million uses。",rows).ok).toBe(true);
+  // Cross-subject reuse of the bare phrase in the same draft is rejected.
+  expect(checkClaimCoverage("英文原文说 300 million uses。另一款产品有 300 million uses。",rows,{all:true}).ok).toBe(false);
+});
+
+test("v5.8.0 classifies invalid IDs with line numbers and a fix",()=>{
+  const cases=[
+    ['- [F31b] 说法 ← "x"',"INVALID_ID"],
+    ['- [f31] 说法 ← "x"',"INVALID_ID"],
+    ['- [F31] 说法 ← fact:F31',"SELF_ALIAS"],
+    ['- [F31] 说法 ← "x"\n- [F31] 另一个 ← "y"',"DUPLICATE_ID"],
+    ['- 别名 ← fact:F99',"UNKNOWN_REFERENCE"],
+    ['- [F31] 说法 ← rhetoric: 不承载事实',"ID_ON_RHETORIC"],
+    ['- [F31] 说法 |  ← "x"',"EMPTY_ALTERNATIVE"],
+    ['- 无来源说法',"MISSING_SOURCE"],
+  ];
+  for(const [row,code] of cases){
+    const r=extractLedgerRows(ledger(row));
+    expect(r.errors.map(e=>e.code),row).toContain(code);
+    const err=r.errors.find(e=>e.code===code);
+    expect(err.line).toBeGreaterThan(0);
+    expect(err.fix.length).toBeGreaterThan(0);
+  }
+  // Valid alias and parallel aliases still work.
+  const okRows=extractLedgerRows(ledger('- [F31] 甲增长29% ← "x"\n- 甲增长29% | 甲的增幅为29% ← fact:F31'));
+  expect(okRows.errors).toEqual([]);
+  expect(okRows.rows.flatMap(r=>r.alternatives)).toContain("甲的增幅为29%");
+});
+
+test("v5.8.0 --suggest returns grouped diagnostics with bounded candidates",()=>{
+  const draft="产品 A 提升了 26 倍。产品 B 提升了 26 倍。产品 A 提升了 6 倍。";
+  const r=checkClaimCoverage(draft,ledger('- 产品 A 提升了 26 倍 ← "source"'),{all:true,suggest:true});
+  expect(r.ok).toBe(false);
+  expect(r.groups.length).toBeGreaterThan(0);
+  const g26=r.groups.find(g=>g.value==="26 倍");
+  expect(g26).toBeTruthy();
+  expect(g26.candidates.some(c=>c.claim==="产品 A 提升了 26 倍")).toBe(true);
+  // Ambiguous candidate is marked as needing re-check, never auto-suggested as same fact.
+  expect(g26.candidates.every(c=>typeof c.reason==="string")).toBe(true);
+  const g6=r.groups.find(g=>g.value==="6 倍");
+  expect(g6.candidates).toEqual([]);
 });

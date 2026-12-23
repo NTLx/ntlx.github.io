@@ -20,9 +20,15 @@ const args = process.argv.slice(2);
 const slug = args.find((arg) => !arg.startsWith("--"));
 const json = args.includes("--json");
 const all = args.includes("--all");
+const suggest = args.includes("--suggest");
+const unknownFlags = args.filter((arg) => arg.startsWith("--") && !["--json", "--all", "--suggest"].includes(arg));
+if (unknownFlags.length) {
+  process.stderr.write(`validate-claims: unknown flag ${unknownFlags[0]}\n`);
+  process.exit(1);
+}
 
 if (!slug) {
-  process.stderr.write("usage: validate-claims.mjs <date-slug> [--json] [--all]\n");
+  process.stderr.write("usage: validate-claims.mjs <date-slug> [--json] [--all] [--suggest]\n");
   process.exit(1);
 }
 
@@ -39,7 +45,7 @@ function fail(message, extra = {}) {
 if (!existsSync(draftPath)) fail(`draft.md missing: ${draftPath}`);
 if (!existsSync(briefPath)) fail(`understanding-brief.md missing: ${briefPath}`);
 
-const result = {slug,...checkClaimCoverage(readFileSync(draftPath,"utf8"),readFileSync(briefPath,"utf8"),{all})};
+const result = {slug,...checkClaimCoverage(readFileSync(draftPath,"utf8"),readFileSync(briefPath,"utf8"),{all,suggest})};
 if (!result.ok) {
   const {slug:_,ok,errors,...extra}=result;
   fail(errors[0],extra);
