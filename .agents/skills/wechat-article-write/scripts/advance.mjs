@@ -13,6 +13,7 @@ import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "
 import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
 import { validateLeadPlacement, validateIllustratorCompletion, collectVisualImages, assertUsableRaster } from "./visual-draft-lib.mjs";
 import { extractBody } from "./frontmatter-lib.mjs";
+import { registeredGzhThemes } from "./gzh-fidelity-lib.mjs";
 import { assertCoverPixelAspect } from "./image-asset-lib.mjs";
 import { syncCompressionResults } from "./visual-asset-sync.mjs";
 import { acquireProcessLock,lockedSpawnSync as spawnSync } from "./process-lock-lib.mjs";
@@ -55,7 +56,7 @@ function parse(argv) {
   if(o.mediaId&&(!/^[A-Za-z0-9_-]{1,256}$/u.test(o.mediaId)))throw Error("invalid media id");
   if(o.failureClass&&!o.fail)throw Error("--failure-class requires --fail");
   if(o.diagnostic&&!o.fail)throw Error("--diagnostic requires --fail");
-  if(o.fail&&o.failureClass!=="native-prerequisite"&&!NATIVE_FAILURE_CLASSES.has(o.failureClass))throw Error("--fail requires a canonical native-validator failure class");
+  if(o.fail&&o.failureClass!=="native-prerequisite"&&!NATIVE_FAILURE_CLASSES.has(o.failureClass))throw Error("--fail requires native-prerequisite or a canonical native-validator failure class");
   return o;
 }
 const emit = (result, code=0) => {console.log(JSON.stringify(result,null,2));process.exitCode=code;return result;};
@@ -291,7 +292,7 @@ function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
     ...(action.id==="visuals.illustrate"&&existsSync(resolve(base,"visual-draft.md"))?{existing_visuals:collectVisualImages(extractBody(readFileSync(resolve(base,"visual-draft.md"),"utf8"))).map(image=>({src:image.src,role:/^imgs\\/00-infographic-core-summary\\./iu.test(image.src)?"lead-excluded-from-illustrator":"body"}))}:{}),
     ...(action.capsule?{capsule:action.capsule}:{}),...(action.when?{when:action.when}:{}),
     ...(handoff?{handoff}:{}),
-    ...(action.id==="build.layout"?{completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>."}:{}),
+    ...(action.id==="build.layout"?{registered_themes:registeredGzhThemes(),completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>."}:{}),
     ...(action.id==="build.layout"&&cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts,total_repairs:cursor.recovery.total_repairs,progress:cursor.recovery.progress,repair_allowed:cursor.recovery.repair_allowed,issues:cursor.recovery.active?.issues??[],diagnostic:cursor.recovery.history.find(x=>x.failure_class===cursor.recovery.failure_class)?.diagnostic}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
     ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft only for a native mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
@@ -470,6 +471,7 @@ async function main(o){
           }
           if(a.id==="visuals.compress") syncCompressionResults(base);
           if(a.id==="publish.wechat"){
+            if(o.mediaId&&o.confirmed)throw Error("choose exactly one native draft confirmation");
             if(!o.mediaId&&!o.confirmed)throw Error("actual native draft success must be confirmed; do not infer it from HTML");
             assertFinalizedArtifactFreshness(base);
             if(c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("publication manifest changed after dispatch; reconcile existing draft");
