@@ -23,7 +23,7 @@ const FAILURE_CLASSES = new Set(["native-validator/content","native-validator/st
 const NATIVE_FAILURE_CLASSES = new Set([...FAILURE_CLASSES].filter(value => value.startsWith("native-validator/")));
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
@@ -37,10 +37,11 @@ function parse(argv) {
     if(k==="--handoff-after-freeze"){o.handoff=true;continue;}
     if(k==="--handoff-after-visuals"){o.handoffVisuals=true;continue;}
     if(k==="--validator-passed"){o.validatorPassed=true;continue;}
-    if(!["--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id"].includes(k)) throw Error("unknown option: "+k);
+    if(!["--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id","--native-mode"].includes(k)) throw Error("unknown option: "+k);
     const v=rest.shift();if(!v||v.startsWith("--"))throw Error("missing value for "+k);
     if(k==="--channels")o.channels=v.split(",").sort();
     else if(k==="--media-id")o.mediaId=v;
+    else if(k==="--native-mode")o.nativeMode=v;
     else if(k==="--failure-class")o.failureClass=v;
     else if(k==="--diagnostic")o.diagnostic=v.replace(/\s+/gu," ").trim().slice(0,1000);
     else o[k.slice(2)]=v;
@@ -52,7 +53,8 @@ function parse(argv) {
   if(o.through&&(o.handoff||o.handoffVisuals))throw Error("--through and handoff flags are mutually exclusive");
   if(o.handoff&&o.handoffVisuals)throw Error("choose one handoff boundary per call");
   if([o.complete,o.fail,o.skip,o.repair,o.retry].filter(Boolean).length>1)throw Error("choose exactly one acknowledgement, failure report or repair");
-  if((o.mediaId||o.confirmed||o.validatorPassed)&&!o.complete)throw Error("completion confirmation requires --complete");
+  if(o.nativeMode&&!["api","remote-api","browser"].includes(o.nativeMode))throw Error("invalid native publication mode");
+  if((o.mediaId||o.confirmed||o.validatorPassed||o.nativeMode)&&!o.complete)throw Error("completion confirmation requires --complete");
   if(o.mediaId&&(!/^[A-Za-z0-9_-]{1,256}$/u.test(o.mediaId)))throw Error("invalid media id");
   if(o.failureClass&&!o.fail)throw Error("--failure-class requires --fail");
   if(o.diagnostic&&!o.fail)throw Error("--diagnostic requires --fail");
@@ -295,7 +297,7 @@ function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
     ...(action.id==="build.layout"?{registered_themes:registeredGzhThemes(),completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>."}:{}),
     ...(action.id==="build.layout"&&cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts,total_repairs:cursor.recovery.total_repairs,progress:cursor.recovery.progress,repair_allowed:cursor.recovery.repair_allowed,issues:cursor.recovery.active?.issues??[],diagnostic:cursor.recovery.history.find(x=>x.failure_class===cursor.recovery.failure_class)?.diagnostic}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
-    ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft only for a native mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
+    ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft --native-mode browser only for browser mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
     ...(resumed?{resume:"Existing task was already dispatched. Inspect existing output; reuse it if valid. Do not repeat an uncertain external effect. For WeChat, reconcile the existing draft before acknowledgement; if creation cannot be ruled out, stop."}:{}),
     evidence:"Task acknowledgement records control progress only; it does not prove native invocation or semantic quality."
   }};
@@ -439,7 +441,7 @@ async function main(o){
         if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion, permitted skip, or a supported failure report");
         if((o.complete??o.skip)!==c.pending.token)throw Error("stale or mismatched task token");
         if(request==="skip"&&!a.skippable)throw Error("mandatory task cannot be skipped");
-        if((o.mediaId||o.confirmed)&&a.id!=="publish.wechat")throw Error("draft confirmation is only valid for WeChat");
+        if((o.mediaId||o.confirmed||o.nativeMode)&&a.id!=="publish.wechat")throw Error("draft confirmation is only valid for WeChat");
         if(o.validatorPassed&&a.id!=="build.layout")throw Error("--validator-passed is only valid when completing build.layout");
         if(request==="complete"&&a.id==="build.layout"&&!o.validatorPassed)throw Error("native gzh-design validator success must be explicitly reported with --validator-passed before completing build.layout");
         if(request==="complete"){
@@ -472,6 +474,8 @@ async function main(o){
           if(a.id==="visuals.compress") syncCompressionResults(base);
           if(a.id==="publish.wechat"){
             if(o.mediaId&&o.confirmed)throw Error("choose exactly one native draft confirmation");
+            if(o.confirmed&&o.nativeMode!=="browser")throw Error("ID-less confirmation requires --native-mode browser");
+            if(c.pending.notAttempted)throw Error("pre-write failure was reported; retry before reporting success");
             if(!o.mediaId&&!o.confirmed)throw Error("actual native draft success must be confirmed; do not infer it from HTML");
             assertFinalizedArtifactFreshness(base);
             if(c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("publication manifest changed after dispatch; reconcile existing draft");
