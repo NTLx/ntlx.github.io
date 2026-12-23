@@ -11,11 +11,35 @@ import {collectVisualImages} from "./visual-draft-lib.mjs";
 
 const hash=b=>createHash("sha256").update(b).digest("hex");
 function inside(base,path){const rel=relative(base,path);return rel!==""&&!isAbsolute(rel)&&rel!==".."&&!rel.startsWith(".."+sep);}
+const HELP=`review-image.mjs — bounded evidence/final-raster inspection (read-only; never modifies source bytes)
+
+usage:
+  review-image.mjs <date-slug> <post-relative-image> [--width 320..1200 | --crop left,top,width,height]
+  review-image.mjs <date-slug> --files <post-relative-image>... [--width N] [--contact-sheet]
+  review-image.mjs <date-slug> --all-final [--width N] [--contact-sheet]
+  review-image.mjs <date-slug> <image|--files ...> --meta
+  review-image.mjs --help
+
+Options:
+  --width <N>         preview max width 320..1200 (default 768)
+  --crop l,t,w,h      original-size crop (l,t>=0; 1..1600 px)
+  --contact-sheet     L1 whole-set contact sheet (requires --all-final or --files)
+  --meta              list only metadata (format, size, dimensions, sha256); writes NO preview and
+                      is NOT visual acceptance
+  --help              show this help and exit
+
+Common order mistakes:
+  x review-image.mjs photo.png <slug>           # slug must be first
+  x review-image.mjs <slug> imgs/photo.png --contact-sheet   # contact sheet needs --all-final or --files
+  x review-image.mjs <slug> imgs/photo.png --crop ... --width 768   # crop and width are exclusive
+Run from the project root: bun run .agents/skills/wechat-article-write/scripts/review-image.mjs <slug> <image>
+`;
 async function main(argv){
   assertProjectCwd();
+  if(argv.includes("--help")||argv[0]==="--help"){process.stdout.write(HELP);return;}
   const [slug,image,...rest]=argv;
-  if(!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug??"")||!image||isAbsolute(image))throw Error("usage: review-image.mjs <date-slug> <post-relative-image|--all-final|--files <post-relative-image>...> [--width 320..1200 | --crop left,top,width,height] [--contact-sheet]");
-  let width=768,crop=null,seen=new Set(),explicit=[],contactSheet=false;
+  if(!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug??"")||!image||isAbsolute(image))throw Error(HELP.split("\n").find(line=>line.includes("usage"))??"usage: review-image.mjs <date-slug> <post-relative-image>");
+  let width=768,crop=null,seen=new Set(),explicit=[],contactSheet=false,metaOnly=false;
   if(image==="--files"){
     while(rest.length&&!rest[0].startsWith("--"))explicit.push(rest.shift());
     if(!explicit.length||explicit.some(name=>isAbsolute(name)))throw Error("--files requires post-relative image paths");
@@ -23,6 +47,7 @@ async function main(argv){
   while(rest.length){
     const flag=rest.shift();
     if(flag==="--contact-sheet"){if(seen.has(flag))throw Error("duplicate option: "+flag);seen.add(flag);contactSheet=true;continue;}
+    if(flag==="--meta"){if(seen.has(flag))throw Error("duplicate option: "+flag);seen.add(flag);metaOnly=true;continue;}
     const value=rest.shift();
     if(seen.has(flag)||!value)throw Error("invalid option: "+flag);seen.add(flag);
     if(flag==="--width"){width=Number(value);if(!Number.isInteger(width)||width<320||width>1200)throw Error("width must be 320..1200");}
@@ -36,6 +61,11 @@ async function main(argv){
   if(contactSheet&&crop)throw Error("contact sheet does not support crop");
   if(contactSheet&&image!=="--all-final"&&image!=="--files")throw Error("contact sheet requires --all-final or --files");
   const base=realpathSync(postDir(slug));
+  if(metaOnly){
+    const names=image==="--files"?[...new Set(explicit)]:image==="--all-final"?await allFinalNames(base):[image];
+    const rows=[];for(const name of names)rows.push(await metadata(base,name));
+    console.log(JSON.stringify({metadata:rows,notice:"Metadata only; this is NOT visual acceptance. A byte change requires re-review."}));return;
+  }
   if(image==="--files"){
     if(crop)throw Error("batch review does not support crop");
     const previews=[];for(const name of new Set(explicit))previews.push(await preview(base,name,width,null));
@@ -44,15 +74,27 @@ async function main(argv){
   }
   if(image==="--all-final"){
     if(crop)throw Error("batch review does not support crop");
-    const covers=["cover.png","cover.jpg"].filter(name=>existsSync(resolve(base,name)));
-    if(covers.length!==1)throw Error("expected exactly one final root cover");
-    const body=collectVisualImages(readFileSync(resolve(base,"visual-draft.md"),"utf8")).map(x=>x.src);
-    if(body.some(name=>!/^imgs\/[^/\\]+\.(?:png|jpe?g|webp|gif)$/iu.test(name)))throw Error("invalid final raster reference");
-    const previews=[];for(const name of new Set([...covers,...body]))previews.push(await preview(base,name,width,null));
+    const names=await allFinalNames(base);
+    const previews=[];for(const name of new Set(names))previews.push(await preview(base,name,width,null));
     if(contactSheet)return outputContactSheet(base,previews);
     console.log(JSON.stringify({previews,review:"Open every exact-byte preview; inspect original detail when necessary. No semantic review performed."}));return;
   }
   console.log(JSON.stringify(await preview(base,image,width,crop)));
+}
+async function allFinalNames(base){
+  const covers=["cover.png","cover.jpg"].filter(name=>existsSync(resolve(base,name)));
+  if(covers.length!==1)throw Error("expected exactly one final root cover");
+  const body=collectVisualImages(readFileSync(resolve(base,"visual-draft.md"),"utf8")).map(x=>x.src);
+  if(body.some(name=>!/^imgs\/[^/\\]+\.(?:png|jpe?g|webp|gif)$/iu.test(name)))throw Error("invalid final raster reference");
+  return [...covers,...body];
+}
+async function metadata(base,image){
+  const source=resolve(base,image);
+  if(!inside(base,source)||!inside(base,realpathSync(source))||!lstatSync(source).isFile())throw Error("image must be a regular file inside the post");
+  const bytes=readFileSync(source);
+  const pipeline=sharp(bytes,{limitInputPixels:80000000,failOn:"error"});
+  const meta=await pipeline.metadata();
+  return {source,format:meta.format??null,width:meta.width??null,height:meta.height??null,pages:meta.pages??1,size_bytes:bytes.length,sha256:hash(bytes)};
 }
 
 /**

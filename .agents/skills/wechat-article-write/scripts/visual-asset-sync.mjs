@@ -33,11 +33,25 @@ export function syncCompressionResults(base){
     if(existsSync(target)||[...moves.values()].includes(target))throw Error("candidate collision: "+target);
     moves.set(path,target);
   }
+  const skipped=[];
   for(const row of rows){
     const a=checkedPath(row?.input),b=checkedPath(row?.output);
     if(dirname(a.path)!==dirname(b.path)||outputs.has(b.rel)||mapping.has(a.rel))throw Error("ambiguous compression mapping");
-    outputs.add(b.rel);mapping.set(a.rel,b.rel);
     if(!existsSync(b.path)||!imageMime(b.path)||statSync(b.path).size!==row.outputSize)throw Error("compression output does not match native result: "+b.rel);
+    // Pure shrink requires the real output to be smaller than the input. Same-format
+    // output that is not smaller has no benefit -> keep the original, do not switch.
+    const inputSize=existsSync(a.path)?statSync(a.path).size:null, outputSize=statSync(b.path).size;
+    const sameExt=extname(a.path).toLowerCase()===extname(b.path).toLowerCase();
+    if(inputSize!==null&&sameExt&&outputSize>=inputSize){
+      skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original retained"});
+      continue;
+    }
+    if(inputSize!==null&&!sameExt&&outputSize>=inputSize){
+      // Format compatibility may require a larger output; accept only when the caller
+      // recorded an explicit reason and it will be re-reviewed (not silent).
+      if(!row.formatCompatReason)throw Error("format change increases size without an explicit reason; keep original or supply formatCompatReason: "+b.rel);
+    }
+    outputs.add(b.rel);mapping.set(a.rel,b.rel);
     if(a.rel.startsWith("imgs/")){
       if(!images.some(i=>i.src===a.rel||i.src===b.rel))throw Error("compression mapping is not a referenced image: "+a.rel);
       if(a.rel!==b.rel&&images.some(i=>i.src===a.rel)&&images.some(i=>i.src===b.rel))throw Error("compression would merge distinct referenced images");
@@ -64,5 +78,5 @@ export function syncCompressionResults(base){
   for(const [from,to] of moves)renameSync(from,to);
   if(next!==visual)writeFileSync(visualPath,next);
   if(outline!==previousOutline)writeFileSync(outlinePath,outline);
-  return {changed:moves.size+Number(next!==visual)+Number(outline!==previousOutline)};
+  return {changed:moves.size+Number(next!==visual)+Number(outline!==previousOutline),...(skipped.length?{skipped}:{})};
 }

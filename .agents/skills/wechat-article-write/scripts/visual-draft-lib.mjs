@@ -166,7 +166,15 @@ export function validateIllustratorCompletion(visual, base) {
   // Filename order only constrains the prefix the outline actually records; an outline that
   // lags the body (or omits filenames initially) cannot describe images it never planned.
   if (filenames.length > 0 && JSON.stringify(filenames) !== JSON.stringify(actual.slice(0, filenames.length))) {
-    throw new Error(`illustrator outline/body image mismatch: outline=${filenames.join(", ") || "(none)"}; visual-draft=${actual.join(", ") || "(none)"}`);
+    // Pinpoint the first difference and the expected order instead of a set comparison.
+    const compared = actual.slice(0, filenames.length);
+    let firstDiff = -1;
+    for (let i = 0; i < Math.max(filenames.length, compared.length); i += 1) {
+      if (filenames[i] !== compared[i]) { firstDiff = i; break; }
+    }
+    const expected = filenames[firstDiff] ?? "(none)";
+    const found = compared[firstDiff] ?? "(none)";
+    throw new Error(`illustrator image order mismatch at position ${firstDiff + 1}: expected ${expected}, found ${found}. Expected order: ${filenames.join(" -> ")}; visual-draft order: ${compared.join(" -> ")}`);
   }
 
   const sectionCount = substantiveSections(body).length;
