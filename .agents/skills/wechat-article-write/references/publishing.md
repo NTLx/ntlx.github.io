@@ -37,7 +37,9 @@ remote commit 已存在，不代表 GitHub Pages 已 deploy，也不得把 blog 
 `author`、`cover`、`source_url`。Main 调用 `baoyu-post-to-wechat` 时必须把这整个 capsule 作为冻结输入
 显式交给 Skill，不能只传 HTML 路径并依赖它从 HTML 重新推断标题等元数据。该 Skill 仍读取自己的
 `SKILL.md` 与项目 `EXTEND.md`，选择 API/browser/remote-api，获取 token，上传图片和 cover，并创建草稿。
-Main 不调用其内部 API script；Skill 失败时重试该 Skill，创建草稿不等于群发。
+有原生 Skill 调用工具时优先使用；否则 Main 加载已安装的 SKILL.md 并完整执行其原生流程，包括其明确记录的发布入口命令。不得脱离原生流程自行拼装内部命令；父级生产脚本不得依赖第三方实现路径。原生前置条件无法满足时 BLOCKED，不尝试外部写入。以原生真实成功回执为草稿创建依据，API 模式须有 Media ID；不强制登录后台二次核验。创建草稿不等于群发。发布前检查完整 capsule、图片引用与原生上传诊断；发现图片上传失败不得把交付描述为完整。若草稿已创建，不因核验不足重复创建。
+
+原生发布前按冻结 HTML 核对正文图片顺序、数量、可读性及封面。若原生流程发生转码或压缩，优先检查实际转换产物（若可访问），尤其是文字密集图；不可访问则明确记录未核验，不把原图检查冒充转码检查。原生回执与上传日志中若有图片失败、遗漏或数量不一致，即使返回 Media ID，也仅报告草稿已创建、内容完整性存在缺陷；不得重新创建草稿来修复。无上传诊断时完整性为未独立核验，不推断全部图片成功。报告分别列出草稿创建、图片完整性、最终视觉核验和未群发。
 
 失败时重新运行 `advance.mjs <date-slug> --channels <authorized>`，只恢复需要的博客部署确认或微信子状态。博客 commit 已 push 时不得重新
 发布文章来“碰碰运气”；直接重跑 reconciliation。`publish_result.blog.site_deployed` 为 `true` 才代表
@@ -59,7 +61,7 @@ FROZEN。Main 重新打开最终封面并通过 Step 4，再运行 prepare（复
 
 ### 外部副作用恢复
 
-Controller 持有待执行任务 token，不在调用之间持锁。同一文章只允许一个活跃执行者；不同 Harness 可顺序接手，不能并发操作同一篇文章。微信任务首次派发后若中断，后续不自动重新派发；检查原生草稿箱，确认既有成功才用 `--complete <token>` 携带 media ID 或 `--confirmed-draft`。只有取得未创建的证据才用 `--retry <token>`。`native-result-reported` 是原生结果经执行者转达，不等于 controller 独立访问微信核验。
+Controller 持有待执行任务 token，不在调用之间持锁。同一文章只允许一个活跃执行者；不同 Harness 可顺序接手，不能并发操作同一篇文章。微信任务首次派发后若中断，后续不自动重新派发；优先检查已有原生成功回执，必要时由用户确认既有草稿，确认既有成功才用 `--complete <token>` 携带 media ID 或浏览器模式的 `--confirmed-draft --native-mode browser`。只有取得未创建的证据才用 `--retry <token>`。若原生前置条件失败且尚未尝试创建草稿，使用 `--fail <token> --failure-class native-prerequisite --diagnostic <evidence>` 记录未尝试状态，再修复并重试。`native-result-reported` 是原生结果经执行者转达，不等于 controller 独立访问微信核验。
 
 博客 commit/push 中断时核对仓库路径、提交与远端，不覆盖已有文章，不重跑原发布脚本来重新 commit。若确实未写入且不存在冲突文件，`--retry <token>` 可恢复；若已存在 commit，则手动恢复该 commit 的推送，使用已验证的 commit 运行 reconciliation 恢复业务状态；若 push 后在 Step 6 检查点写入前中断，Step 5 状态下允许 `reconcile-blog-deploy.mjs <slug> --commit <verified-sha> --wait`，失败证据不推进状态。已授权的博客状态仍需部署证据。
 

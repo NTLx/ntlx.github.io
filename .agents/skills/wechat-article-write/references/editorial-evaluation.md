@@ -77,3 +77,5 @@ Reject or revise the change when it only increases procedural compliance, test c
 ## Production review
 
 For a normal article run, Main still makes an editorial judgement before freezing and publishing. This reference does not require a new persistent artifact or another blocking Gate for every article. Create a comparison note only when investigating a quality problem or evaluating a pipeline change.
+
+For reader value, distinguish the source's own judgement from the author's additional reasoning; test alternative explanations and boundary conditions where material. Each major section should add a new insight or necessary evidence, rather than restate the thesis. For visuals, inspect arrow semantics, unsupported causal relationships and coherence across generated figures; preserve original evidence images. Distinguish structural validation from actual rendered-page review. When available, inspect the final mobile-width preview (e.g. 390 CSS px); otherwise disclose that visual page review was not performed. Do not invent media consumption or personal experience.

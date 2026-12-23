@@ -11,6 +11,10 @@ import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STR
 import { assertFinalizedArtifactFreshness, assertStep4Freshness, sha256File } from "./artifact-integrity-lib.mjs";
 import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "./humanizer-body-lib.mjs";
 import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
+import { validateLeadPlacement, validateIllustratorCompletion, collectVisualImages, assertUsableRaster } from "./visual-draft-lib.mjs";
+import { extractBody } from "./frontmatter-lib.mjs";
+import { registeredGzhThemes } from "./gzh-fidelity-lib.mjs";
+import { assertCoverPixelAspect } from "./image-asset-lib.mjs";
 import { syncCompressionResults } from "./visual-asset-sync.mjs";
 import { acquireProcessLock,lockedSpawnSync as spawnSync } from "./process-lock-lib.mjs";
 
@@ -19,7 +23,7 @@ const FAILURE_CLASSES = new Set(["native-validator/content","native-validator/st
 const NATIVE_FAILURE_CLASSES = new Set([...FAILURE_CLASSES].filter(value => value.startsWith("native-validator/")));
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
@@ -33,10 +37,11 @@ function parse(argv) {
     if(k==="--handoff-after-freeze"){o.handoff=true;continue;}
     if(k==="--handoff-after-visuals"){o.handoffVisuals=true;continue;}
     if(k==="--validator-passed"){o.validatorPassed=true;continue;}
-    if(!["--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id"].includes(k)) throw Error("unknown option: "+k);
+    if(!["--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id","--native-mode"].includes(k)) throw Error("unknown option: "+k);
     const v=rest.shift();if(!v||v.startsWith("--"))throw Error("missing value for "+k);
     if(k==="--channels")o.channels=v.split(",").sort();
     else if(k==="--media-id")o.mediaId=v;
+    else if(k==="--native-mode")o.nativeMode=v;
     else if(k==="--failure-class")o.failureClass=v;
     else if(k==="--diagnostic")o.diagnostic=v.replace(/\s+/gu," ").trim().slice(0,1000);
     else o[k.slice(2)]=v;
@@ -48,11 +53,12 @@ function parse(argv) {
   if(o.through&&(o.handoff||o.handoffVisuals))throw Error("--through and handoff flags are mutually exclusive");
   if(o.handoff&&o.handoffVisuals)throw Error("choose one handoff boundary per call");
   if([o.complete,o.fail,o.skip,o.repair,o.retry].filter(Boolean).length>1)throw Error("choose exactly one acknowledgement, failure report or repair");
-  if((o.mediaId||o.confirmed||o.validatorPassed)&&!o.complete)throw Error("completion confirmation requires --complete");
+  if(o.nativeMode&&!["api","remote-api","browser"].includes(o.nativeMode))throw Error("invalid native publication mode");
+  if((o.mediaId||o.confirmed||o.validatorPassed||o.nativeMode)&&!o.complete)throw Error("completion confirmation requires --complete");
   if(o.mediaId&&(!/^[A-Za-z0-9_-]{1,256}$/u.test(o.mediaId)))throw Error("invalid media id");
   if(o.failureClass&&!o.fail)throw Error("--failure-class requires --fail");
   if(o.diagnostic&&!o.fail)throw Error("--diagnostic requires --fail");
-  if(o.fail&&!NATIVE_FAILURE_CLASSES.has(o.failureClass))throw Error("--fail requires a canonical native-validator failure class");
+  if(o.fail&&o.failureClass!=="native-prerequisite"&&!NATIVE_FAILURE_CLASSES.has(o.failureClass))throw Error("--fail requires native-prerequisite or a canonical native-validator failure class");
   return o;
 }
 const emit = (result, code=0) => {console.log(JSON.stringify(result,null,2));process.exitCode=code;return result;};
@@ -285,17 +291,18 @@ function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
     task:action.task,inputs:(action.inputs??[]).map(p=>resolve(base,p)),outputs:action.outputs??[],
     ...(action.id==="humanization.humanize"?{editable_body:humanizerBodyPath(base,cursor.pending.token),inputs:[humanizerBodyPath(base,cursor.pending.token),resolve(base,"understanding-brief.md")],outputs:[basename(humanizerBodyPath(base,cursor.pending.token))]}:{}),
     references:[...(action.references??[]),...((action.strategy??stage.strategy)?["references/strategy-"+state.strategy+".md"]:[])].map(p=>resolve(skillDir,p)),
+    ...(action.id==="visuals.illustrate"&&existsSync(resolve(base,"visual-draft.md"))?{existing_visuals:collectVisualImages(extractBody(readFileSync(resolve(base,"visual-draft.md"),"utf8"))).map(image=>({src:image.src,role:/^imgs\/00-infographic-core-summary\./iu.test(image.src)?"lead-excluded-from-illustrator":"body"}))}:{}),
     ...(action.capsule?{capsule:action.capsule}:{}),...(action.when?{when:action.when}:{}),
     ...(handoff?{handoff}:{}),
-    ...(action.id==="build.layout"?{completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>."}:{}),
+    ...(action.id==="build.layout"?{registered_themes:registeredGzhThemes(),completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>."}:{}),
     ...(action.id==="build.layout"&&cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts,total_repairs:cursor.recovery.total_repairs,progress:cursor.recovery.progress,repair_allowed:cursor.recovery.repair_allowed,issues:cursor.recovery.active?.issues??[],diagnostic:cursor.recovery.history.find(x=>x.failure_class===cursor.recovery.failure_class)?.diagnostic}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
-    ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft if the native mode has no id."}:{}),
+    ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft --native-mode browser only for browser mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
     ...(resumed?{resume:"Existing task was already dispatched. Inspect existing output; reuse it if valid. Do not repeat an uncertain external effect. For WeChat, reconcile the existing draft before acknowledgement; if creation cannot be ruled out, stop."}:{}),
     evidence:"Task acknowledgement records control progress only; it does not prove native invocation or semantic quality."
   }};
 }
-function main(o){
+async function main(o){
   assertProjectCwd();
   const errors=validateWorkflow();if(errors.length)throw Error(errors.join("; "));
   const base=postDir(o.slug);mkdirSync(base,{recursive:true});
@@ -405,6 +412,13 @@ function main(o){
           return blocked(stage.id,"pending task no longer matches current artifact or publication conditions; reconcile its existing output before resuming");
         }
         if(request==="fail"){
+          if(a.id==="publish.wechat"&&o.failureClass==="native-prerequisite"){
+            if(o.fail!==c.pending.token)throw Error("stale failure-report token");
+            if(!o.diagnostic)throw Error("native prerequisite failure requires evidence that no draft creation was attempted");
+            c.pending.notAttempted=true;saveCursor(o.slug,c);
+            return blocked(stage.id,"Native prerequisite failed before draft creation; resolve it and retry the same task.",{action:a.id,token:c.pending.token,external_effect:"not_attempted",retryable:true,retry_args:["--retry",c.pending.token]});
+          }
+          if(!NATIVE_FAILURE_CLASSES.has(o.failureClass))throw Error("unsupported failure class for this action");
           if(c.pending.kind!=="semantic"||a?.id!=="build.layout")throw Error("--fail is supported only for a pending build.layout Specialist action");
           if(o.fail!==c.pending.token)throw Error("stale or mismatched failure-report token");
           const recovery=recordLayoutFailure(c,o.failureClass,o.diagnostic??"");
@@ -421,12 +435,13 @@ function main(o){
           if(c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("publication manifest changed; reconcile existing draft before any retry");
           delete c.pending;saveCursor(o.slug,c);request=null;continue;
         }
-        if(a.id==="publish.wechat"&&!request)return blocked(stage.id,"WeChat draft creation outcome is unknown. Inspect the native draft box; acknowledge actual existing success with --complete TOKEN and media id/confirmed draft, or --retry TOKEN only after independently establishing no draft was created.",{action:a.id,token:c.pending.token});
+        if(a.id==="publish.wechat"&&!request&&c.pending.notAttempted===true)return blocked(stage.id,"Native prerequisite failed before draft creation; resolve it before retry.",{action:a.id,token:c.pending.token,external_effect:"not_attempted",retryable:true,retry_args:["--retry",c.pending.token]});
+        if(a.id==="publish.wechat"&&!request)return blocked(stage.id,"WeChat draft creation outcome is unknown. Inspect existing native receipts first; acknowledge actual existing success with --complete TOKEN and media id/confirmed draft, or --retry TOKEN only after independently establishing no draft was created.",{action:a.id,token:c.pending.token});
         if(!request){const result=taskPayload(stage,a,base,c,true,state,firstSemanticAction(route));return emit(result,result.status==="BLOCKED"?2:0);}
         if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion, permitted skip, or a supported failure report");
         if((o.complete??o.skip)!==c.pending.token)throw Error("stale or mismatched task token");
         if(request==="skip"&&!a.skippable)throw Error("mandatory task cannot be skipped");
-        if((o.mediaId||o.confirmed)&&a.id!=="publish.wechat")throw Error("draft confirmation is only valid for WeChat");
+        if((o.mediaId||o.confirmed||o.nativeMode)&&a.id!=="publish.wechat")throw Error("draft confirmation is only valid for WeChat");
         if(o.validatorPassed&&a.id!=="build.layout")throw Error("--validator-passed is only valid when completing build.layout");
         if(request==="complete"&&a.id==="build.layout"&&!o.validatorPassed)throw Error("native gzh-design validator success must be explicitly reported with --validator-passed before completing build.layout");
         if(request==="complete"){
@@ -440,8 +455,27 @@ function main(o){
             if(!coverage.ok){const d=claimDiagnostic(base,coverage);return blocked(stage.id,d.error,{action:a.id,token:c.pending.token,diagnostic:d});}
           }
           if(a.id==="humanization.humanize") completeHumanizerBody(base,c.pending.token,c.pending.original_sha256);
+          if(["visuals.cover","visuals.infographic","visuals.illustrate"].includes(a.id)){
+            try{
+              if(a.id==="visuals.cover"){
+                const covers=["cover.png","cover.jpg"].filter(name=>existsSync(resolve(base,name)));
+                if(covers.length!==1)throw Error("expected exactly one root cover");
+                await assertUsableRaster(resolve(base,covers[0]));
+                assertCoverPixelAspect(resolve(base,covers[0]));
+              }else{
+                const visual=readFileSync(resolve(base,"visual-draft.md"),"utf8");
+                validateLeadPlacement(readFileSync(resolve(base,"draft.md"),"utf8"),visual);
+                if(a.id==="visuals.illustrate")validateIllustratorCompletion(visual,base);
+              }
+            }catch(error){
+              return blocked(stage.id,error.message,{action:a.id,token:c.pending.token,diagnostic:{owner:a.id,code:"VISUAL_COMPLETION_INVALID"},repair_allowed:true,completion_args:["--complete",c.pending.token]});
+            }
+          }
           if(a.id==="visuals.compress") syncCompressionResults(base);
           if(a.id==="publish.wechat"){
+            if(o.mediaId&&o.confirmed)throw Error("choose exactly one native draft confirmation");
+            if(o.confirmed&&o.nativeMode!=="browser")throw Error("ID-less confirmation requires --native-mode browser");
+            if(c.pending.notAttempted)throw Error("pre-write failure was reported; retry before reporting success");
             if(!o.mediaId&&!o.confirmed)throw Error("actual native draft success must be confirmed; do not infer it from HTML");
             assertFinalizedArtifactFreshness(base);
             if(c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("publication manifest changed after dispatch; reconcile existing draft");
@@ -527,5 +561,5 @@ function main(o){
     throw Error("controller progress bound exceeded");
   }finally{lock.release();}
 }
-try{if(process.argv[2]==="--help")console.log(usage);else main(parse(process.argv.slice(2)));}
+try{if(process.argv[2]==="--help")console.log(usage);else await main(parse(process.argv.slice(2)));}
 catch(error){blocked(null,error.message);}

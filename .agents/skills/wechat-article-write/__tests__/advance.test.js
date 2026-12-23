@@ -149,7 +149,7 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(next.action.id).toBe("research.understand");
     expect(JSON.parse(readFileSync(join(f.dir,"blog-memory.json"),"utf8")).materials_sha256).toBe(hash(materials+"补充证据。\n"));
   },15000);
-  test("visual owners are serial, optional compression only is skippable, repair returns to failed Gate",async()=>{
+  test("visual owners are serial, invalid outline blocks early, optional compression is skippable",async()=>{
     const f=fixture(3);
     const cover=action(f.run("--through","visuals"),"visuals.cover");
     expect(readFileSync(join(f.dir,"visual-draft.md"),"utf8")).toBe(draft);
@@ -159,15 +159,17 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     f.write("visual-draft.md",draft.replace("## 机制","![导读](imgs/00-infographic-core-summary.png)\n\n## 机制"));
     const illustrate=action(f.ack(lead),"visuals.illustrate");
     f.write("imgs/outline.md","bad outline");
-    const compress=action(f.ack(illustrate),"visuals.compress");
-    expect(compress.action.skippable).toBe(true);
-    const failure=blocked(f.run("--skip",compress.action.token,"--through","visuals"));
-    expect(failure.failed_action).toBe("visuals.validate-visuals");
-    const repair=action(f.run("--repair","visuals.illustrate"),"visuals.illustrate");
+    const failure=blocked(f.ack(illustrate));
+    expect(failure.diagnostic.owner).toBe("visuals.illustrate");
+    expect(failure.token).toBe(illustrate.action.token);
+    blocked(f.run("--repair","visuals.illustrate"));
+    const repair=illustrate;
     await raster(f.dir,"imgs/mechanism.png");
     f.write("visual-draft.md",readFileSync(join(f.dir,"visual-draft.md"),"utf8")+"\n![机制](imgs/mechanism.png)\n");
     f.write("imgs/outline.md","---\ntype: flowchart\ndensity: minimal\nstyle: notion\npalette: macaron\nimage_count: 1\n---\n\n## Illustration 1\n**Position**: 机制\n**Purpose**: explain\n**Visual Content**: mechanism\n**Filename**: mechanism.png\n");
-    const stop=f.ack(repair,"--through","visuals");expect(stop.status,JSON.stringify(stop)).toBe("STOPPED");
+    const compress=action(f.ack(repair),"visuals.compress");
+    expect(compress.action.skippable).toBe(true);
+    const stop=f.run("--skip",compress.action.token,"--through","visuals");expect(stop.status,JSON.stringify(stop)).toBe("STOPPED");
     expect(f.readState().last_complete_step).toBe(4);
     expect(f.readState().step4_visual_identity.outline_sha256).toHaveLength(64);
     const original=readFileSync(join(f.dir,"imgs/outline.md"),"utf8");
