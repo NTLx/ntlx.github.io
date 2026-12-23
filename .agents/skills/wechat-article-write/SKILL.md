@@ -63,11 +63,11 @@ Group consecutive non-semantic operations; see action references.
   For `build.layout`, add `--validator-passed` only after the native validator reports zero ERRORs and the matching preview exists. Report native failures with `--fail <token> --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <summary>`; do not acknowledge a failed task. Follow the returned `repair_allowed` flag.
   For a conditional task explicitly marked skippable, use `--skip <token>` only when unnecessary.
   For actual WeChat draft success, pass the returned media id with `--media-id <id>`, or
-  `--confirmed-draft` when the native mode has no id. Never infer remote success from local files.
+  `--confirmed-draft --native-mode browser` when browser mode has no id. Never infer remote success from local files.
 - BLOCKED: inspect the actual diagnostic and references/troubleshooting.md, repair the owning input
   and rerun the controller. Use `--repair <action-id>` for a failed Gate that needs its earlier
   semantic owner, or a reported `build.layout` failure when repair is allowed. Do not resubmit uncertain remote writes. Use `--retry <token>` only after
-  verifying no external side effect occurred. Stop on unresolved ambiguity.
+  verifying no external side effect occurred. For a native prerequisite failure before any draft creation attempt, report `--fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE` before retrying. Stop on unresolved ambiguity.
 - DONE / STOPPED / READY_FOR_PUBLICATION: report confirmed results and stop at the requested boundary.
 
 `workflow.json` defines the actions; `pipeline.mjs <date-slug>` is read-only diagnostics, not the
