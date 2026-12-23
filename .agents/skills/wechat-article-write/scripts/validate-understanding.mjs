@@ -14,6 +14,7 @@ import { contentSections, LEDGER_HEADINGS, checkSpeakerContract, extractLedgerRo
 import { spawnSync } from "node:child_process";
 import { sha256File } from "./artifact-integrity-lib.mjs";
 import { extractPrimarySourceUrlsFromMaterials, sameNormalizedSourceSet } from "./source-provenance-lib.mjs";
+import { classifySourceMatches } from "./same-source-lib.mjs";
 
 const args = process.argv.slice(2);
 const slug = args.find((arg) => !arg.startsWith("--"));
@@ -64,7 +65,12 @@ if(!existsSync(memoryPath)||!existsSync(resolve(base,"blog-memory.md")))fail("bl
 let memory;
 try {memory=JSON.parse(readFileSync(memoryPath,"utf8"));} catch(error){fail("invalid blog-memory.json: "+error.message);}
 if(memory.materials_sha256!==sha256File(materialsPath)||!Array.isArray(memory.primary_source_urls)||!sameNormalizedSourceSet(memory.primary_source_urls,extractPrimarySourceUrlsFromMaterials(readFileSync(materialsPath,"utf8"))))fail("blog memory stale; rerun select-related-articles for current materials");
-if(!Array.isArray(memory.same_source_matches)||memory.same_source_matches.length)fail("source uniqueness unresolved; review blog-memory.md");
+if(!Array.isArray(memory.same_source_matches))fail("source uniqueness unresolved; review blog-memory.md");
+// Authorized in-place update: only the explicitly authorized target's own match is exempt;
+// any other same-source article is still unresolved.
+const updateIdentity=loadState(slug)?.update_existing??null;
+const conflicts=updateIdentity?classifySourceMatches(memory.same_source_matches,updateIdentity).conflicts:memory.same_source_matches;
+if(conflicts.length)fail("source uniqueness unresolved; review blog-memory.md");
 
 // Conditional speaker contract: a podcast/interview/panel source attributes statements to
 // speakers, so quote rows that name a speaker must declare it through `speaker:`. This is

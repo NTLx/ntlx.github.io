@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { postsRoot, repoRoot } from "./path-resolver.mjs";
 import { parseFrontmatter, extractBody } from "./frontmatter-lib.mjs";
+import { loadState } from "./state-lib.mjs";
+import { classifySourceMatches } from "./same-source-lib.mjs";
 import {
   extractPrimarySourceUrlsFromMaterials,
   findSameSourceMatches,
@@ -216,7 +218,7 @@ function scoreArticle(query, terms, idf) {
   return { score: Math.round(relevance * 1000) / 10, matches };
 }
 
-export function selectRelated({ materials, articles, limit = DEFAULT_LIMIT }) {
+export function selectRelated({ materials, articles, limit = DEFAULT_LIMIT, updateIdentity = undefined }) {
   const primarySourceUrls = extractPrimarySourceUrlsFromMaterials(materials);
   const indexed = articles.map((article) => ({ article, terms: articleTerms(article) }));
   const frequencies = new Map();
@@ -257,6 +259,7 @@ export function selectRelated({ materials, articles, limit = DEFAULT_LIMIT }) {
     candidates,
     primarySourceUrls,
     sameSourceMatches: findSameSourceMatches(primarySourceUrls, articles),
+    ...(updateIdentity !== undefined ? { updateIdentity } : {}),
     recentArticles: recentEditorialContext(articles),
   };
 }
@@ -324,13 +327,19 @@ if (import.meta.main) {
 
   const materials = readFileSync(materialsPath, "utf8");
   const articles = loadPublishedArticles(repoRoot());
-  const selected = selectRelated({ materials, articles, limit: opts.limit });
+  // An authorized update target lets same-source matches against that exact article be
+  // exempted; every other match is still a conflict.
+  const state = loadState(opts.slug);
+  const updateIdentity = state?.update_existing ?? null;
+  const selected = selectRelated({ materials, articles, limit: opts.limit, updateIdentity });
+  const classification = classifySourceMatches(selected.sameSourceMatches, updateIdentity);
   const data = {
     slug: opts.slug,
     generated_at: new Date().toISOString(),
     materials_sha256: createHash("sha256").update(materials,"utf8").digest("hex"),
     primary_source_urls: selected.primarySourceUrls,
     same_source_matches: selected.sameSourceMatches,
+    ...(updateIdentity ? { authorized_update_target: classification.authorized_target, source_conflicts: classification.conflicts } : {}),
     query_terms: selected.queryTokens.slice(0, 20),
     candidates: selected.candidates,
     recent_articles: selected.recentArticles,
@@ -343,16 +352,18 @@ if (import.meta.main) {
     slug: opts.slug,
     primary_source_urls: data.primary_source_urls.length,
     same_source_matches: data.same_source_matches.length,
+    conflicts: classification.conflicts.length,
+    authorized_target: classification.authorized_target?.target_blog_slug ?? classification.authorized_target?.slug ?? null,
     candidates: data.candidates.length,
     high_confidence: data.candidates.filter((c) => c.high_confidence).length,
     blog_memory_json: "blog-memory.json",
     blog_memory_md: "blog-memory.md",
   }) + "\n");
-  if (data.same_source_matches.length > 0) {
+  if (classification.conflicts.length > 0) {
     process.stderr.write(
       "select-related-articles: BLOCKED - primary source already has published article(s); do not create another article. Review blog-memory.md.\n",
     );
-    for (const item of data.same_source_matches) {
+    for (const item of classification.conflicts) {
       process.stderr.write(`  - 《${item.title}》: ${item.url} (${item.provenance})\n`);
     }
     process.exit(4);

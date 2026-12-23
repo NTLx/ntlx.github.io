@@ -304,6 +304,10 @@ function assertSafeTarget(){
   }
 }
 let resumedPrepare=false;
+const updateIdentity=current.update_existing??null;
+const authorizedUpdateTarget=Boolean(updateIdentity&&targetRel===updateIdentity.target_path);
+if(updateIdentity&&!authorizedUpdateTarget){process.stderr.write("publish-blog: update authorization targets "+updateIdentity.target_path+", not "+targetRel+"\n");process.exit(7);}
+if(updateIdentity&&updateIdentity.original_target_sha256&&existsSync(targetPath)&&digest(readFileSync(targetPath))!==updateIdentity.original_target_sha256){process.stderr.write("publish-blog: target article drifted since update authorization; reconcile before overwriting\n");process.exit(7);}
 try{
   assertSafeTarget();
   if(!opts.noPush){
@@ -311,8 +315,8 @@ try{
     assertTargetNotIgnored(targetPath);
     if(current.commit||current.last_complete_step>=6)throw Error("existing publication checkpoint; recover its commit instead of creating another");
     resumedPrepare=existsSync(targetPath)&&current.blog_target===targetRel&&current.blog_content_sha256===contentHash&&digest(readFileSync(targetPath))===contentHash;
-    if(existsSync(targetPath)&&!resumedPrepare&&!opts.overwrite)throw Error("target already exists; resolve existing publication instead of overwriting");
-    if(resumedPrepare&&git(repoRoot(),["ls-files","--error-unmatch","--",targetRel]).ok&&!opts.overwrite)throw Error("target already tracked; verify the existing commit instead of recreating");
+    if(existsSync(targetPath)&&!resumedPrepare&&!opts.overwrite&&!authorizedUpdateTarget)throw Error("target already exists; resolve existing publication instead of overwriting");
+    if(resumedPrepare&&git(repoRoot(),["ls-files","--error-unmatch","--",targetRel]).ok&&!opts.overwrite&&!authorizedUpdateTarget)throw Error("target already tracked; verify the existing commit instead of recreating");
     for(const moved of migrateBackups(repoRoot()))process.stdout.write("moved private backup: "+moved+"\n");
     requireClean(repoRoot(),resumedPrepare?targetRel:null);
     const head=gitText(repoRoot(),["rev-parse","HEAD"]), remote=fetchMain(repoRoot());
@@ -324,13 +328,21 @@ try{
       requireClean(repoRoot(),resumedPrepare?targetRel:null);
     }
     baseCommit=gitText(repoRoot(),["rev-parse","HEAD"]);
-    if(existsSync(targetPath)&&!opts.overwrite&&(!resumedPrepare||git(repoRoot(),["ls-files","--error-unmatch","--",targetRel]).ok))throw Error("target appeared upstream; reconcile existing publication");
+    if(existsSync(targetPath)&&!opts.overwrite&&!authorizedUpdateTarget&&(!resumedPrepare||git(repoRoot(),["ls-files","--error-unmatch","--",targetRel]).ok))throw Error("target appeared upstream; reconcile existing publication");
+    // The authorized update target itself is the only article allowed to be overwritten;
+    // any other same-source article still blocks publication.
     assertNoDuplicateSource(repoRoot(),targetPath,sourceUrls);
     saveState(dateSlug,{...readState(dateSlug),blog_target:targetRel,blog_content_sha256:contentHash,blog_base_commit:baseCommit});
   }
 }catch(error){preflightError(error);}
 
-if (existsSync(targetPath) && !opts.overwrite && !resumedPrepare) {
+// No content change: never refresh the date or create another commit.
+if (authorizedUpdateTarget && existsSync(targetPath) && digest(readFileSync(targetPath)) === digest(blogContent)) {
+  process.stdout.write(JSON.stringify({ slug, target: targetPath, unchanged: true, commit: null, pushed: false, blog_state: "unchanged", next_action: null }) + "\n");
+  process.exit(0);
+}
+
+if (existsSync(targetPath) && !opts.overwrite && !resumedPrepare && !authorizedUpdateTarget) {
   process.stderr.write(`publish-blog: ${targetPath} 已存在（使用 --overwrite 强制覆盖）\n`);
   process.exit(5);
 }
@@ -339,7 +351,7 @@ if (existsSync(targetPath) && !opts.overwrite && !resumedPrepare) {
 // 备份放在 posts/.backups/（gitignore 的管线中间产物区），
 // 避免落在 src/content/docs/ 里被 Starlight 当作页面渲染。
 let backupPath = null;
-if (existsSync(targetPath) && opts.overwrite && !resumedPrepare) {
+if (existsSync(targetPath) && (opts.overwrite || authorizedUpdateTarget) && !resumedPrepare) {
   const ts = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "").replace("T", "T");
   const backupsRoot = resolve(repoRoot(), "posts/.backups");
   mkdirSync(backupsRoot, { recursive: true });

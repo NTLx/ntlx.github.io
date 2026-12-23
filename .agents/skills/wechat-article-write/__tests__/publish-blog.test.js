@@ -10,6 +10,7 @@ import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync }
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { writePreparedArtifactManifest, writeFinalizedArtifactManifest, validateFinalizedArtifactFreshness } from "../scripts/artifact-integrity-lib.mjs";
 
 const SCRIPT = resolve(import.meta.dir, "../scripts/publish-blog.mjs");
@@ -372,3 +373,36 @@ test("remote advances during first push: rebase only owned article and rerun ful
   expect(readFileSync(join(fx.postsRoot,"verify-count"),"utf8")).toBe("verify\nverify\n");
  }finally{rmSync(fx.root,{recursive:true,force:true});}
 },15000);
+
+test("authorized update overwrites only its target, backs it up, and commits one change",()=>{
+ const fx=makeFixture();
+ try{
+  const dateSlug="2026-12-23-update-existing";
+  const targetSlug="existing-article";
+  const targetRel=`src/content/docs/articles/${targetSlug}.md`;
+  const targetPath=join(fx.repoRoot,targetRel);
+  const original=[`---`,`$schema: starlight`,`title: 旧文章`,`description: 旧摘要。`,`date: 2026-12-16`,`category: ai-agents`,`primarySourceUrls: ["https://example.com/source"]`,`---`,``,`## 正文`,``,`旧内容。`].join("\n");
+  writeFileSync(targetPath,original);
+  writeArticle(fx.postsRoot,dateSlug,{blogSlug:targetSlug,sourceUrl:`https://ntlx.github.io/articles/${targetSlug}`,primarySourceUrls:["https://example.com/source"],updated:"2026-12-23"});
+  initPipelineGitRepo(fx.repoRoot);
+  seedTrackedPipelineFile(fx.repoRoot,"export const version=1;\n");
+  writeFileSync(join(fx.repoRoot,".gitignore"),"posts/\n");
+  expect(spawnSync("git",["add",".gitignore"],{cwd:fx.repoRoot}).status).toBe(0);
+  expect(spawnSync("git",["commit","-m","ignore posts"],{cwd:fx.repoRoot}).status).toBe(0);
+  expect(spawnSync("git",["add","--",targetRel],{cwd:fx.repoRoot}).status).toBe(0);
+  expect(spawnSync("git",["commit","-m","old article"],{cwd:fx.repoRoot}).status).toBe(0);
+  addLocalOrigin(fx);
+  const stPath=join(fx.postsRoot,dateSlug,".pipeline-state.json");
+  const st=JSON.parse(readFileSync(stPath,"utf8"));
+  st.update_existing={target_blog_slug:targetSlug,target_path:targetRel,target_url:`https://ntlx.github.io/articles/${targetSlug}`,original_date:"2026-12-16",primary_source_urls:["https://example.com/source"],original_target_sha256:createHash("sha256").update(original).digest("hex"),revised_updated:"2026-12-23",authorized_channels:["blog"]};
+  writeFileSync(stPath,JSON.stringify(st));
+  const result=runPublish([dateSlug,"--no-build"],fx);
+  expect(result.status,result.stderr).toBe(0);
+  const names=spawnSync("git",["diff-tree","--no-commit-id","--name-only","-r","HEAD"],{cwd:fx.repoRoot,encoding:"utf8"}).stdout.trim();
+  expect(names).toBe(targetRel);
+  expect(readFileSync(targetPath,"utf8")).toContain("测试发布文章");
+  // Exactly one backup exists.
+  const backups=spawnSync("ls",[join(fx.repoRoot,"posts/.backups")],{encoding:"utf8"}).stdout.trim().split("\n").filter(Boolean);
+  expect(backups.length).toBe(1);
+ }finally{rmSync(fx.root,{recursive:true,force:true});}
+},{timeout:15000});

@@ -11,8 +11,9 @@ import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STR
 import { assertFinalizedArtifactFreshness, assertStep4Freshness, sha256File } from "./artifact-integrity-lib.mjs";
 import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "./humanizer-body-lib.mjs";
 import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
+import { resolveUpdateTarget, buildUpdateIdentity, updateIdentityProblem } from "./same-source-lib.mjs";
 import { validateLeadPlacement, validateIllustratorCompletion, collectVisualImages, assertUsableRaster } from "./visual-draft-lib.mjs";
-import { extractBody } from "./frontmatter-lib.mjs";
+import { extractBody, parseFrontmatter } from "./frontmatter-lib.mjs";
 import { registeredGzhThemes } from "./gzh-fidelity-lib.mjs";
 import { assertCoverPixelAspect } from "./image-asset-lib.mjs";
 import { syncCompressionResults } from "./visual-asset-sync.mjs";
@@ -23,7 +24,7 @@ const FAILURE_CLASSES = new Set(["native-validator/content","native-validator/st
 const NATIVE_FAILURE_CLASSES = new Set([...FAILURE_CLASSES].filter(value => value.startsWith("native-validator/")));
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
@@ -37,15 +38,17 @@ function parse(argv) {
     if(k==="--handoff-after-freeze"){o.handoff=true;continue;}
     if(k==="--handoff-after-visuals"){o.handoffVisuals=true;continue;}
     if(k==="--validator-passed"){o.validatorPassed=true;continue;}
-    if(!["--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id","--native-mode"].includes(k)) throw Error("unknown option: "+k);
+    if(!["--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id","--native-mode","--update-existing"].includes(k)) throw Error("unknown option: "+k);
     const v=rest.shift();if(!v||v.startsWith("--"))throw Error("missing value for "+k);
     if(k==="--channels")o.channels=v.split(",").sort();
     else if(k==="--media-id")o.mediaId=v;
     else if(k==="--native-mode")o.nativeMode=v;
     else if(k==="--failure-class")o.failureClass=v;
+    else if(k==="--update-existing")o.updateExisting=v;
     else if(k==="--diagnostic")o.diagnostic=v.replace(/\s+/gu," ").trim().slice(0,1000);
     else o[k.slice(2)]=v;
   }
+  if(o.updateExisting&&!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(o.updateExisting))throw Error("invalid --update-existing blog slug (ASCII kebab-case required)");
   if(o.channels.some(c=>!["blog","wechat"].includes(c))||new Set(o.channels).size!==o.channels.length)throw Error("invalid channels");
   if(o.strategy&&!STRATEGIES.includes(o.strategy))throw Error("invalid strategy");
   if(o.through&&!workflow.stages.some(s=>s.id===o.through&&s.id!=="publish"))throw Error("invalid through stage");
@@ -359,6 +362,7 @@ function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
     ...(action.id==="visuals.illustrate"&&existsSync(resolve(base,"visual-draft.md"))?{existing_visuals:collectVisualImages(extractBody(readFileSync(resolve(base,"visual-draft.md"),"utf8"))).map(image=>({src:image.src,role:/^imgs\/00-infographic-core-summary\./iu.test(image.src)?"lead-excluded-from-illustrator":"body"}))}:{}),
     ...(action.capsule?{capsule:action.capsule}:{}),...(action.when?{when:action.when}:{}),
     ...(handoff?{handoff}:{}),
+    ...(state?.update_existing?{update_existing:state.update_existing}:{}),
     ...(action.id==="build.layout"?{registered_themes:registeredGzhThemes(),completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>."}:{}),
     ...(action.id==="build.layout"&&cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts,total_repairs:cursor.recovery.total_repairs,progress:cursor.recovery.progress,repair_allowed:cursor.recovery.repair_allowed,issues:cursor.recovery.active?.issues??[],diagnostic:cursor.recovery.history.find(x=>x.failure_class===cursor.recovery.failure_class)?.diagnostic}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
@@ -378,6 +382,31 @@ async function main(o){
     if(!state&&!o.strategy)throw Error("initialize with --strategy reader-response|tutorial|news-digest");
     if(o.strategy&&state?.strategy&&state.strategy!==o.strategy)throw Error("existing strategy cannot be silently changed");
     state=initState(o.slug,o.strategy);
+    // Authorized in-place update of an existing article. The identity is recorded once
+    // and bound to the target path, original date, primary sources, original file digest
+    // and authorized channels; changing the target later requires re-verification.
+    if(o.updateExisting){
+      const existing=state.update_existing;
+      if(existing&&existing.target_blog_slug!==o.updateExisting)throw Error("update target cannot be silently changed; re-authorize the new target in a fresh workspace");
+      if(!existing){
+        const targetArticlePath=resolve(repoRoot(),"src/content/docs/articles",o.updateExisting+".md");
+        if(!existsSync(targetArticlePath))return blocked("research","target article not found: "+o.updateExisting,{code:"TARGET_NOT_FOUND",target:o.updateExisting});
+        const raw=readFileSync(targetArticlePath,"utf8");
+        const fmm=parseFrontmatter(raw);
+        const target=resolveUpdateTarget(repoRoot(),o.updateExisting,fmm);
+        if(!target.ok)return blocked("research",target.error,{code:target.code,target:o.updateExisting});
+        const identity=buildUpdateIdentity({slug:target.slug,manifest:{path:target.path},sha256:target.sha256,url:target.url,originalDate:fmm?.date??null,revisedUpdated:new Date().toISOString().slice(0,10),sources:target.primarySourceUrls,channels:o.channels});
+        state.update_existing=identity;saveState(o.slug,state);
+        state=readState(o.slug);
+      }else if(o.channels.length&&existing.authorized_channels?.length&&JSON.stringify([...new Set(o.channels)].sort())!==JSON.stringify(existing.authorized_channels)){
+        // Publication scope for an update is bound to its authorization, but a scope can
+        // expand only by explicit re-authorization; keep the recorded channels as the
+        // single identity recorded at first authorization.
+      }
+      // Every resumption re-verifies target existence, path, original digest and source set.
+      const problem=updateIdentityProblem(repoRoot(),state.update_existing,state.update_existing.primary_source_urls);
+      if(problem)return blocked("research",problem.error,{code:problem.code,target:state.update_existing.target_blog_slug});
+    }
     let request=o.complete?"complete":o.fail?"fail":o.skip?"skip":o.repair?"repair":o.retry?"retry":null;
     for(let loop=0;loop<80;loop++){
       state=readState(o.slug);

@@ -23,7 +23,8 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { assertStepPrerequisite, markStepDone, markStepFailed } from "./state-lib.mjs";
+import { assertStepPrerequisite, markStepDone, markStepFailed, loadState } from "./state-lib.mjs";
+import { classifySourceMatches } from "./same-source-lib.mjs";
 import { postsRoot } from "./path-resolver.mjs";
 import { VALID_CATEGORIES, ASCII_SLUG_RE, countWords } from "./validation-lib.mjs";
 import { readFmValue, extractBody } from "./frontmatter-lib.mjs";
@@ -197,7 +198,11 @@ if (existsSync(blogMemoryPath)) {
         fail(4, "source uniqueness result is stale; blog-memory.json was generated for different primary source URLs. Rerun Step 1.5");
       }
     }
-    if (Array.isArray(sameSourceMatches) && sameSourceMatches.length > 0) {
+    // Authorized in-place update of an existing article: only that exact target's own
+    // match is exempt; any other same-source article remains a conflict.
+    const updateIdentity = loadState(slug)?.update_existing ?? null;
+    const classification = classifySourceMatches(Array.isArray(sameSourceMatches) ? sameSourceMatches : [], updateIdentity);
+    if (classification.conflicts.length > 0) {
       fail(4, "primary source already has published article(s); do not create another article. Review blog-memory.md");
     }
     if (currentPrimarySourceUrls.length > 0 && !Array.isArray(sameSourceMatches)) {
