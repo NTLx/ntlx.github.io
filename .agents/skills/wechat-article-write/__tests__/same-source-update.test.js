@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -270,4 +270,25 @@ describe("R2/R3-B: post-hoc authorization and self-written resume", () => {
     const payload = JSON.parse(result.stdout);
     expect(payload.status).toBe("BLOCKED");
   });
+});
+
+test("R2 round-3: existingArtifactMismatch rejects missing source, wrong url/slug", async () => {
+  const { existingArtifactMismatch } = await import("../scripts/same-source-lib.mjs");
+  const { parseFrontmatter } = await import("../scripts/frontmatter-lib.mjs");
+  const { parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet } = await import("../scripts/source-provenance-lib.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "art-mismatch-"));
+  try {
+    const identity = { target_blog_slug: "existing", target_url: "https://ntlx.github.io/articles/existing", target_path: "src/content/docs/articles/existing.md", original_date: "2026-12-16", primary_source_urls: ["https://example.com/source"], revised_updated: "2026-12-24", authorized_channels: ["blog"] };
+    const base = { title: "t", date: "2026-12-16", summary: "s", category: "ai-coding", blogSlug: "existing", coverImage: "cover.png", sourceUrl: "https://ntlx.github.io/articles/existing", primarySourceUrls: '["https://example.com/source"]' };
+    const writeDraft = (fm) => writeFileSync(join(dir, "article.md"), "---\n" + Object.entries(fm).map(([k, v]) => k + ": " + v).join("\n") + "\n---\n\n正文\n");
+    writeDraft(base);
+    expect(existingArtifactMismatch(dir, identity, parseFrontmatter, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet)).toBeNull();
+    const noSource = { ...base }; delete noSource.primarySourceUrls;
+    writeDraft(noSource);
+    expect(existingArtifactMismatch(dir, identity, parseFrontmatter, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet).code).toBe("UPDATE_ARTIFACT_SOURCE_MISSING");
+    writeDraft({ ...base, blogSlug: "other" });
+    expect(existingArtifactMismatch(dir, identity, parseFrontmatter, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet).code).toBe("UPDATE_ARTIFACT_SLUG_MISMATCH");
+    writeDraft({ ...base, sourceUrl: "https://ntlx.github.io/articles/other" });
+    expect(existingArtifactMismatch(dir, identity, parseFrontmatter, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet).code).toBe("UPDATE_ARTIFACT_URL_MISMATCH");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

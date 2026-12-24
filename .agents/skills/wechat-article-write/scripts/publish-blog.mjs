@@ -283,6 +283,13 @@ if (!customTargetPath) {
 
 const preReadState=readState(dateSlug);
 const updateIdentityForFm=preReadState?.update_existing??null;
+if(updateIdentityForFm){
+  // An authorized update is bound to one article identity: the write path, blog slug and
+  // canonical URL must all match. A custom targetPath cannot redirect the deployment URL.
+  if(updateIdentityForFm.target_path&&targetRel!==updateIdentityForFm.target_path){process.stderr.write("publish-blog: update authorization targets "+updateIdentityForFm.target_path+", not "+targetRel+"\n");process.exit(7);}
+  if(updateIdentityForFm.target_blog_slug&&slug!==updateIdentityForFm.target_blog_slug){process.stderr.write("publish-blog: update authorization slug is "+updateIdentityForFm.target_blog_slug+", not "+slug+"\n");process.exit(7);}
+  if(updateIdentityForFm.target_url&&(typeof fm.sourceUrl!=="string"||fm.sourceUrl.replace(/\/+$/,"")!==updateIdentityForFm.target_url.replace(/\/+$/,""))){process.stderr.write("publish-blog: update authorization URL is "+updateIdentityForFm.target_url+", not "+(fm.sourceUrl||"(missing)")+"\n");process.exit(7);}
+}
 if(updateIdentityForFm&&updateIdentityForFm.revised_updated){
   // An authorized update's revision date is managed by the controller identity, not the
   // draft frontmatter: set it to the recorded revision date when the content changes.
@@ -367,7 +374,15 @@ try{
 // prepared bytes (e.g. byte-identical article). A working-tree file that matches because an
 // earlier verify-failed attempt wrote it is a recovery, not "unchanged": it must still be
 // verified, committed and pushed.
-const stripUpdatedLine=(text)=>String(text).replace(/^updated:.*(?:\r?\n|$)/mu,"");
+// Strip the managed `updated:` field only inside the frontmatter block (never a body line
+// that happens to start with `updated:`).
+const stripUpdatedLine=(text)=>{
+  const source=String(text);
+  const m=/^---\r?\n([\s\S]*?)\r?\n---(?=\r?\n|$)/u.exec(source);
+  if(!m)return source;
+  const front=m[1].split(/\r?\n/u).filter(line=>!/^updated\s*:/u.test(line)).join("\n");
+  return "---\n"+front+"\n---"+source.slice(m[0].length);
+};
 const headBlob=git(repoRoot(),["show","HEAD:"+targetRel]);
 const headMatchesContent=headBlob.ok&&digest(headBlob.stdout)===contentHash;
 // Substantive equality ignores the managed `updated` line: a revision that only changes
@@ -378,13 +393,17 @@ if (authorizedUpdateTarget && (headMatchesContent||headSubstantivelyMatches) && 
   if(!existingCommit)throw Error("no existing commit for unchanged target: "+targetRel);
   let pushed=false;
   try{const remote=fetchMain(repoRoot());pushed=gitAncestor(repoRoot(),existingCommit,remote);}catch{/* leave pushed=false */}
+  // Save the digest of the ACTUAL committed blob (which may carry an older/missing
+  // `updated` field), not the candidate content — deployment reconciliation checks the
+  // strict byte identity against this commit.
+  const committedBlobSha=digest(headBlob.stdout);
   markBlogPushed(dateSlug,{
     commit:existingCommit,
     blog_slug:slug,
     pushed,
     unchanged:true,
     blog_target:targetRel,
-    blog_content_sha256:contentHash,
+    blog_content_sha256:committedBlobSha,
     blog_base_commit:existingCommit,
     publish_result:{blog:{verify_passed:null,build_passed:null,commit_created:false,remote_pushed:pushed,site_deployed:null,unchanged:true}},
   });

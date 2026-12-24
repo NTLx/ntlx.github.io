@@ -164,15 +164,26 @@ export function existingArtifactMismatch(postDir, identity, parseFrontmatter, pa
     if (!existsSync(p)) continue;
     const fm = parseFrontmatter(readFileSync(p, "utf8"));
     if (!fm) continue;
-    if (identity.original_date && fm.date && fm.date !== identity.original_date) {
-      return { code: "UPDATE_ARTIFACT_DATE_MISMATCH", error: `${name} date (${fm.date}) differs from the authorized update target's original date (${identity.original_date}); fix the artifact before revising` };
+    if (identity.original_date && fm.date !== identity.original_date) {
+      return { code: "UPDATE_ARTIFACT_DATE_MISMATCH", error: `${name} date (${fm.date ?? "missing"}) differs from the authorized update target's original date (${identity.original_date}); fix the artifact before revising` };
     }
-    if (Object.prototype.hasOwnProperty.call(fm, "primarySourceUrls")) {
-      let urls = [];
-      try { urls = parsePrimarySourceUrlsFrontmatter(fm.primarySourceUrls); } catch { return { code: "UPDATE_ARTIFACT_SOURCE_INVALID", error: `${name} has invalid primarySourceUrls` }; }
-      if (JSON.stringify(normalizeSourceUrlSetFn(urls)) !== JSON.stringify(authorized)) {
-        return { code: "UPDATE_ARTIFACT_SOURCE_MISMATCH", error: `${name} primarySourceUrls differ from the authorized update target's primary sources` };
-      }
+    // A frozen prepared artifact must declare a verifiable primary source; a missing field
+    // would otherwise drop the target article's original source.
+    if (!Object.prototype.hasOwnProperty.call(fm, "primarySourceUrls")) {
+      return { code: "UPDATE_ARTIFACT_SOURCE_MISSING", error: `${name} has no primarySourceUrls; an authorized update requires the target's declared primary sources` };
+    }
+    let urls = [];
+    try { urls = parsePrimarySourceUrlsFrontmatter(fm.primarySourceUrls); } catch { return { code: "UPDATE_ARTIFACT_SOURCE_INVALID", error: `${name} has invalid primarySourceUrls` }; }
+    if (JSON.stringify(normalizeSourceUrlSetFn(urls)) !== JSON.stringify(authorized)) {
+      return { code: "UPDATE_ARTIFACT_SOURCE_MISMATCH", error: `${name} primarySourceUrls differ from the authorized update target's primary sources` };
+    }
+    // Target identity: the artifact must address this exact authorized article (slug and
+    // canonical URL); a custom targetPath cannot redirect the deployment URL elsewhere.
+    if (identity.target_blog_slug && fm.blogSlug !== undefined && fm.blogSlug !== identity.target_blog_slug) {
+      return { code: "UPDATE_ARTIFACT_SLUG_MISMATCH", error: `${name} blogSlug (${fm.blogSlug}) differs from the authorized update target slug (${identity.target_blog_slug})` };
+    }
+    if (identity.target_url && typeof fm.sourceUrl === "string" && fm.sourceUrl.replace(/\/+$/, "") !== identity.target_url.replace(/\/+$/, "")) {
+      return { code: "UPDATE_ARTIFACT_URL_MISMATCH", error: `${name} sourceUrl (${fm.sourceUrl}) differs from the authorized update target URL (${identity.target_url})` };
     }
   }
   return null;

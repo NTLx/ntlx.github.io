@@ -67,3 +67,22 @@ test("wait-for-artifact: no file at all times out and never re-dispatches", asyn
     expect(timedOut.redispatch).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("wait-for-artifact: an old image under a fresh task id is not accepted as new output", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wait-artifact-"));
+  try {
+    const target = join(dir, "cover.png");
+    writeFileSync(target, PNG);
+    writeFileSync(target + ".task-id", "new");
+    const result = await waitForArtifact({ target, taskId: "new", timeoutMs: 200, pollMs: 20 });
+    expect(result.status).not.toBe("ready");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("wait-for-artifact: requires a task id", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wait-artifact-"));
+  try {
+    const target = join(dir, "cover.png");
+    await expect(waitForArtifact({ target })).rejects.toThrow(/taskId is required/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

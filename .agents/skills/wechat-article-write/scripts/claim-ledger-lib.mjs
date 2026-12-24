@@ -352,22 +352,37 @@ function rangeSpanFor(claim) {
   return null;
 }
 
-// Comma/semicolon/colon-delimited local clause that owns a claim occurrence. A clause is
-// the scope for subject identity and negation: `甲增长29%，乙没有增长` has two clauses,
-// so the second clause's negation does not taint the first claim.
-const CLAUSE_BOUNDARY = /[，,；;：:]/u;
+// Punctuation and coordination connectors delimit a local clause. A clause is the scope
+// for subject identity and negation: `甲增长29%，乙没有增长` has two clauses, so the
+// second clause's negation does not taint the first claim; `甲增长29%而乙增长29%` is two
+// coordinated clauses with different subjects.
+const CLAUSE_PUNCT = /[，,；;：:、]/u;
+const CONNECTOR_RE = /并且|而且|但是|不过|同时|随后|然后|接着|之后|后来|另外|以及|还有|而|却|又|再|也/gu;
 function clauseOf(claim) {
   const context = claim.context;
+  const boundaryAt = (index) => CLAUSE_PUNCT.test(context[index]) || context[index] === " " || context[index] === "\t";
   let start = claim.offset;
-  while (start > 0 && !CLAUSE_BOUNDARY.test(context[start - 1])) start -= 1;
+  while (start > 0 && !boundaryAt(start - 1)) start -= 1;
   let end = claim.offset;
-  while (end < context.length && !CLAUSE_BOUNDARY.test(context[end])) end += 1;
-  return { start, end, text: context.slice(start, end) };
+  while (end < context.length && !boundaryAt(end)) end += 1;
+  // Split the punctuation-bounded segment further at coordination connector words.
+  let subStart = start;
+  let subEnd = end;
+  const scan = context.slice(start, end);
+  CONNECTOR_RE.lastIndex = 0;
+  for (const m of scan.matchAll(CONNECTOR_RE)) {
+    const absStart = start + m.index;
+    const absEnd = absStart + m[0].length;
+    if (absStart >= claim.offset) { subEnd = Math.min(subEnd, absStart); break; }
+    if (absEnd <= claim.offset) subStart = Math.max(subStart, absEnd);
+  }
+  return { start: subStart, end: subEnd, text: context.slice(subStart, subEnd) };
 }
 
-// Approximation qualifiers immediately before a claim token: `约29%` is not the same
-// claim as `29%`.
+// Approximation qualifiers immediately before a claim token (`约29%`) and approximations
+// immediately after it (`29%左右`) must both be preserved by a covering side.
 const APPROX_RE = /(?:大约|约|将近|近|超过|不到|逾|不少于|不多于|至多|至少|左右|≈|~|≥|≤|>|<)/u;
+const APPROX_POSTFIX_RE = /^(?:左右|上下|前后|以上|以下|以内|以外|之外|出头|开外|余|多|来)/u;
 
 export function uncoveredClaims(draftText, rows) {
   let scanned=maskNoise(draftText);
@@ -386,21 +401,32 @@ export function uncoveredClaims(draftText, rows) {
     }
   }
   const claims=occurrences(scanned);
-  // A side that matches claims in multiple different clauses is a generic phrase
-  // (e.g. "增长29%" covering both "甲增长29%，乙增长29%" or the two separate sentences).
-  // It cannot be accepted as coverage for any of them. Multiple numbers inside the same
-  // clause (e.g. "用户从10人增至20人") do not make a side generic.
-  const clauseKey = (claim, clause) => claim.sentence + ":" + clause.start + ":" + clause.end;
+  // A side that matches claims in different clauses with DIFFERENT subjects is a generic
+  // phrase (e.g. "增长29%" covering both "甲增长29%" and "乙增长29%" whether separated by
+  // 、 而 ， or a sentence end). It cannot cover any of them. Multiple numbers in the same
+  // clause (e.g. "用户从10人增至20人") share one clause subject and are not generic, and a
+  // full subject+claim phrase repeated on the same subject (e.g. "甲增长29%，随后甲增长29%")
+  // has the same clause subject and remains valid.
+  const clauseByClaim = new Map();
+  for (const claim of claims) clauseByClaim.set(claim, clauseOf(claim));
+  // The clause subject is the clause text before the first claim token in that clause
+  // (all claims sharing the same context and clause boundaries share its subject).
+  const clauseSubject = (claim) => {
+    const clause = clauseByClaim.get(claim);
+    const first = claims.find((c) => {
+      if (c.context !== claim.context) return false;
+      const other = clauseByClaim.get(c);
+      return other.start === clause.start && other.end === clause.end && c.offset <= claim.offset;
+    });
+    return clause.text.slice(0, (first ?? claim).offset - clause.start);
+  };
   const generic=new Set();
   for(const side of sides){
-    const clauses=new Set();
+    const subjects=new Set();
     for(const claim of claims){
-      if(sideStart(claim,side)>=0){const cl=clauseOf(claim);clauses.add(clauseKey(claim,cl));}
+      if(sideStart(claim,side)>=0) subjects.add(clauseSubject(claim));
     }
-    // A side that spans the clause boundary (e.g. the full sentence) legitimately covers
-    // several clauses; a short side without any boundary char that matches claims in
-    // several clauses is a generic phrase and cannot cover any of them.
-    if(clauses.size>1&&!CLAUSE_BOUNDARY.test(side))generic.add(side);
+    if(subjects.size>1&&!CLAUSE_PUNCT.test(side))generic.add(side);
   }
   const covered=(claim,side)=>{
     if(generic.has(side))return false;
@@ -417,11 +443,14 @@ export function uncoveredClaims(draftText, rows) {
     if(beforeChar&&/[-−+]/u.test(beforeChar)){
       if(!side.includes(beforeChar+needle))return false;
     }
-    // Approximation qualifier immediately before the token must be preserved.
-    const clause=clauseOf(claim);
+    // Approximation qualifier immediately before or after the token must be preserved.
+    const clause=clauseByClaim.get(claim);
     const clauseBeforeToken=clause.text.slice(0,claim.offset-clause.start);
     const approx=APPROX_RE.test(clauseBeforeToken);
     if(approx&&!APPROX_RE.test(side))return false;
+    const afterToken=clause.text.slice(claim.offset-clause.start+needle.length);
+    const postfix=APPROX_POSTFIX_RE.exec(afterToken);
+    if(postfix&&!side.includes(postfix[0]))return false;
     // Range: a side that covers one endpoint must cover the whole range.
     const range=rangeSpanFor(claim);
     if(range){

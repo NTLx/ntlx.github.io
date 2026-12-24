@@ -343,3 +343,15 @@ test("R4 round-2: same-sentence cross-subject, local negation, approximation qua
   // Same-clause multiple numbers and a full sentence still pass.
   expect(checkClaimCoverage("用户从10人增至20人",L('- 用户从10人增至20人 ← x')).ok).toBe(true);
 });
+
+test("R4 round-3: connector-delimited cross-subject, postfix approximation and same-subject reuse",()=>{
+  const L = (rows) => ledger(rows);
+  expect(checkClaimCoverage("甲增长29%、乙增长29%",L('- 增长29% ← x'),{all:true}).ok).toBe(false);
+  expect(checkClaimCoverage("甲增长29%而乙增长29%",L('- 增长29% ← x'),{all:true}).ok).toBe(false);
+  expect(checkClaimCoverage("甲增长29%左右",L('- 甲增长29% ← x')).ok).toBe(false);
+  expect(checkClaimCoverage("甲增长29%左右",L('- 甲增长29%左右 ← x')).ok).toBe(true);
+  // The same full subject+claim phrase repeated on the same subject remains valid.
+  expect(checkClaimCoverage("甲增长29%，随后甲增长29%",L('- 甲增长29% ← x'),{all:true}).ok).toBe(true);
+  // Multiple numbers in one clause still pass.
+  expect(checkClaimCoverage("用户从10人增至20人",L('- 用户从10人增至20人 ← x')).ok).toBe(true);
+});

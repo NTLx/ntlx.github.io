@@ -46,7 +46,13 @@ export async function waitForArtifact({
   isComplete = null,
 } = {}) {
   if (!target) throw Error("waitForArtifact: target is required");
+  if (!taskId) throw Error("waitForArtifact: taskId is required (completion is bound to the task identity)");
   const deadline = Date.now() + Math.max(0, timeoutMs);
+  // Signature of whatever file already sits at the target when we start waiting. A task is
+  // only "ready" when this task writes NEW bytes (the signature must change after we begin
+  // waiting); an old image left at the same path under a fresh task id is not our output.
+  let initialSignature = null;
+  try { if (existsSync(target)) { const st = statSync(target); initialSignature = st.size + ":" + st.mtimeMs; } } catch { initialSignature = null; }
   let lastSignature = null;
   let stable = 0;
   let lastReason = null;
@@ -55,15 +61,19 @@ export async function waitForArtifact({
   while (true) {
     if (existsSync(target)) {
       const identity = artifactTaskId(target);
-      if (taskId) {
-        if (identity !== taskId) {
-          // Missing or stale identity from an older task: ignore this notification and
-          // keep waiting for our own task's output until the deadline.
-          lastReason = identity ? `stale-identity:${identity}` : "missing-identity";
+      if (identity !== taskId) {
+        // Missing or stale identity from an older task: ignore this notification and keep
+        // waiting for our own task's output until the deadline.
+        lastReason = identity ? `stale-identity:${identity}` : "missing-identity";
+        lastSignature = null; stable = 0;
+      } else {
+        let sig = null;
+        try { const st = statSync(target); sig = st.size + ":" + st.mtimeMs; } catch { sig = null; }
+        if (sig !== null && sig === initialSignature) {
+          // The file this task id points at is still the pre-existing old output.
+          lastReason = "pre-existing-output-not-replaced";
           lastSignature = null; stable = 0;
         } else {
-          let sig = null;
-          try { const st = statSync(target); sig = st.size + ":" + st.mtimeMs; } catch { sig = null; }
           let valid = false;
           try { valid = sig !== null && (await Promise.resolve(checkComplete(target))); } catch { valid = false; }
           if (valid) {
@@ -76,25 +86,13 @@ export async function waitForArtifact({
             lastSignature = sig; stable = 0;
           }
         }
-      } else {
-        let sig = null;
-        try { const st = statSync(target); sig = st.size + ":" + st.mtimeMs; } catch { sig = null; }
-        let valid = false;
-        try { valid = sig !== null && (await Promise.resolve(checkComplete(target))); } catch { valid = false; }
-        if (valid) {
-          if (sig === lastSignature) stable += 1; else stable = 0;
-          lastSignature = sig;
-          if (stable >= 1) return { status: "ready", target, taskId: identity ?? null };
-        } else {
-          lastSignature = sig; stable = 0;
-        }
       }
     } else {
       lastReason = "missing";
     }
     if (Date.now() >= deadline) {
       return {
-        status: existsSync(target) && lastReason !== "missing" && lastReason !== "invalid-or-partial" && !String(lastReason ?? "").startsWith("stale-identity") && lastReason !== "missing-identity" ? "partial" : "timeout",
+        status: existsSync(target) && lastReason !== "missing" && lastReason !== "invalid-or-partial" && lastReason !== "pre-existing-output-not-replaced" && !String(lastReason ?? "").startsWith("stale-identity") && lastReason !== "missing-identity" ? "partial" : "timeout",
         target,
         taskId: artifactTaskId(target) ?? taskId ?? null,
         reason: lastReason,
@@ -117,7 +115,8 @@ function parseArgs(argv) {
     else if (!o.target) o.target = a;
     else throw Error("unexpected argument: " + a);
   }
-  if (!o.target) throw Error("usage: wait-for-artifact.mjs <target> [--task-id ID] [--timeout-ms N] [--poll-ms N]");
+  if (!o.target) throw Error("usage: wait-for-artifact.mjs <target> --task-id ID [--timeout-ms N] [--poll-ms N]");
+  if (!o.taskId) throw Error("--task-id is required: completion must be bound to the task identity");
   return o;
 }
 

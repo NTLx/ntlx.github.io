@@ -110,8 +110,11 @@ function loadContext(slug) {
   const state=readState(slug);
   // An authorized update binds its channel scope: WeChat draft creation for an update is
   // a separate authorization from the blog revision.
-  if(state?.update_existing&&Array.isArray(state.update_existing.authorized_channels)&&!state.update_existing.authorized_channels.includes("wechat")){
-    throw new Error("wechat channel is not in the authorized update scope ("+(state.update_existing.authorized_channels.join(",")||"none")+")");
+  if(state?.update_existing){
+    if(!Array.isArray(state.update_existing.authorized_channels))throw new Error("update identity has no valid authorized_channels; re-authorize before WeChat draft delegation");
+    if(!state.update_existing.authorized_channels.includes("wechat")){
+      throw new Error("wechat channel is not in the authorized update scope ("+(state.update_existing.authorized_channels.join(",")||"none")+")");
+    }
   }
   const blog=getPublishState(slug).blog;
   if (!state||state.last_complete_step < 5 || !(blog==="blocked"||blog==="done"&&state.publish_result?.blog?.site_deployed===true)) {

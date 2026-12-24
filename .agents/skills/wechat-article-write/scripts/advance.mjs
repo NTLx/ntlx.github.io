@@ -436,7 +436,12 @@ async function main(o){
     // (e.g. authorizing blog-only then requesting blog,wechat). Deny on mismatch even
     // when --update-existing is not repeated on this call, and treat an empty authorized
     // scope as denying every channel.
-    if(o.channels.length&&state.update_existing&&Array.isArray(state.update_existing.authorized_channels)){
+    if(o.channels.length&&state.update_existing){
+      // A missing or malformed authorized_channels field on an update identity is an
+      // incomplete authorization: deny every channel rather than treating it as open.
+      if(!Array.isArray(state.update_existing.authorized_channels)){
+        return blocked("research","update identity has no valid authorized_channels; stop and re-authorize in a fresh workspace",{code:"UPDATE_CHANNEL_SCOPE",target:state.update_existing.target_blog_slug});
+      }
       const requested=[...new Set(o.channels)].sort();
       const authorized=state.update_existing.authorized_channels;
       if(requested.some(ch=>!authorized.includes(ch))){
