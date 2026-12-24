@@ -68,3 +68,29 @@ describe("P1-1 wechat content blocks", () => {
     expect(result.diagnostic.failure_class).toBe("structural-parity/missing");
   });
 });
+
+test("P1-1 round-2: heading and body share section_index; table rows keep 2D structure", () => {
+  const md = [
+    "## 第一节",
+    "",
+    "第一节正文。",
+    "",
+    "## 第二节",
+    "",
+    "| 名称 | 数值 |",
+    "|---|---|",
+    "| 甲 | 1 |",
+    "| 乙 | 2 |",
+    "",
+  ].join("\n");
+  const { blocks } = buildWechatContentBlocks(md);
+  const h1 = blocks.find((b) => b.type === "heading" && b.text === "第一节");
+  const p1 = blocks.find((b) => b.type === "paragraph" && b.text.includes("第一节正文"));
+  const h2 = blocks.find((b) => b.type === "heading" && b.text === "第二节");
+  const table = blocks.find((b) => b.type === "table");
+  expect(h1.section_index).toBe(0);
+  expect(p1.section_index).toBe(0);
+  expect(h2.section_index).toBe(1);
+  expect(table.section_index).toBe(1);
+  expect(table.rows).toEqual([["名称", "数值"], ["甲", "1"], ["乙", "2"]]);
+});

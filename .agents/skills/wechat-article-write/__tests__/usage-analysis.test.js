@@ -131,3 +131,44 @@ test("P2 optional observations are reported only when logs carry those fields", 
   const without = runAnalyzer([{ input: 100, cached: 50, output: 10, phase: "draft" }]);
   expect(without.observations).toBeUndefined();
 });
+
+test("P2 round-2: interleaved cumulative snapshots with missing ids total the final snapshot", () => {
+  const r1 = runAnalyzer([
+    { id: "a", input: 100, cached: 0, output: 0 },
+    { input: 150, cached: 0, output: 0 },
+    { id: "b", input: 200, cached: 0, output: 0 },
+  ], ["--cumulative"]);
+  expect(r1.total.input).toBe(200);
+  expect(r1.declarations.cumulative_anomalies).toBe(0);
+  expect(r1.dedupe.unverifiable_records).toBe(1);
+  const r2 = runAnalyzer([
+    { id: "a", input: 100, cached: 0, output: 0 },
+    { id: "b", input: 150, cached: 0, output: 0 },
+    { id: "a", input: 200, cached: 0, output: 0 },
+  ], ["--cumulative"]);
+  expect(r2.total.input).toBe(200);
+  expect(r2.declarations.cumulative_anomalies).toBe(0);
+});
+
+test("P2 round-2: external total provided but mismatched is not independently verified", () => {
+  const r = runAnalyzer([
+    { input: 100, cached: 50, output: 10, phase: "draft" },
+    { input: 200, cached: 100, output: 20, phase: "visuals" },
+  ], ["--expected-input", "350"]);
+  expect(r.alignment.external_total_provided).toBe(true);
+  expect(r.alignment.external_matched).toBe(false);
+  expect(r.alignment.independently_verified).toBe(false);
+  expect(r.alignment.input_delta).toBe(-50);
+  expect(r.alignment.savings_ratio).toContain("unavailable");
+});
+
+test("P2 round-2: excludes-cached percentile uses total input per record", () => {
+  const r = runAnalyzer([
+    { input: 500, cached: 2000, output: 10, phase: "draft" },
+  ], ["--input-excludes-cached"]);
+  expect(r.total.uncached).toBe(500);
+  expect(r.total.cached).toBe(2000);
+  expect(r.total.input).toBe(2500);
+  expect(r.total.input_max).toBe(2500);
+  expect(r.total.input_p50).toBe(2500);
+});

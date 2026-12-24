@@ -329,3 +329,17 @@ test("R4 regression: bare tokens, signs, malformed grouping and ranges are not s
   expect(checkClaimCoverage("甲增长29%。乙增长29%。",L('- 增长29% ← s'),{all:true}).ok).toBe(false);
   expect(checkClaimCoverage("甲增长29%。",L('- 甲增长29% ← s')).ok).toBe(true);
 });
+
+test("R4 round-2: same-sentence cross-subject, local negation, approximation qualifier",()=>{
+  const L = (rows) => ledger(rows);
+  // Same-sentence (comma) cross-subject generic phrase must not cover.
+  expect(checkClaimCoverage("甲增长29%，乙增长29%",L('- 增长29% ← x'),{all:true}).ok).toBe(false);
+  expect(checkClaimCoverage("甲覆盖29人，乙覆盖29人",L('- 覆盖29人 ← x'),{all:true}).ok).toBe(false);
+  // Local negation in a later clause must not taint the earlier claim.
+  expect(checkClaimCoverage("甲增长29%，乙没有增长",L('- 甲增长29% ← x'),{all:true}).ok).toBe(true);
+  // Approximation qualifier must be preserved.
+  expect(checkClaimCoverage("约29%的人",L('- 29%的人 ← x')).ok).toBe(false);
+  expect(checkClaimCoverage("约29%的人",L('- 约29%的人 ← x')).ok).toBe(true);
+  // Same-clause multiple numbers and a full sentence still pass.
+  expect(checkClaimCoverage("用户从10人增至20人",L('- 用户从10人增至20人 ← x')).ok).toBe(true);
+});

@@ -54,28 +54,28 @@ let rawRows = readFileSync(file, "utf8").split(/\r?\n/u).filter((line) => line.t
   return r;
 });
 
-// 1) Identity merge / streaming snapshots: same id keeps the final record.
+// 1) Identity merge / streaming snapshots: same id keeps the FINAL record, positioned at
+// the index of that final record. Records without an id keep their position and are
+// marked unverifiable. The merged sequence is then ordered by final record index so
+// cumulative differencing follows the actual snapshot order.
 let unverifiable = 0;
-const order = [];
-const byId = new Map();
+const indexed = rawRows.map((r, index) => ({ r, index }));
+const finalByKey = new Map();
 const noId = [];
-for (const r of rawRows) {
+for (const { r, index } of indexed) {
   const hasId = r.id !== undefined && r.id !== null && String(r.id).trim() !== "";
   if (hasId) {
-    const key = String(r.id);
-    if (!byId.has(key)) order.push(key);
-    byId.set(key, r);
-  } else if (r.stream === true) {
-    unverifiable += 1;
-    noId.push(r);
+    finalByKey.set(String(r.id), { r, index });
   } else {
-    noId.push(r);
+    unverifiable += 1;
+    noId.push({ r, index });
   }
 }
-let rows = [...order.map((k) => byId.get(k)), ...noId];
+let merged = [...finalByKey.values(), ...noId].sort((a, b) => a.index - b.index).map((x) => x.r);
+let rows = merged;
 const duplicateIds = rawRows.length - rows.length;
 
-// 2) Cumulative snapshots: differencing AFTER identity merge, per counter.
+// 2) Cumulative snapshots: differencing AFTER identity merge, over the final-record order.
 let cumulativeAnomalies = 0;
 if (declarations.cumulative) {
   const prev = { input: 0, cached: 0, output: 0 };
@@ -95,7 +95,9 @@ const production = rows.filter((r) => r.kind !== "retrospective");
 const retrospective = rows.filter((r) => r.kind === "retrospective");
 
 function summarize(records) {
-  const inputs = records.map((r) => r.input).sort((a, b) => a - b);
+  // Per-record total input, consistent with the `.input` total below: under the
+  // excludes-cached declaration, a record's total input is input + cached.
+  const inputs = records.map((r) => (inputExcludesCached ? r.input + r.cached : r.input)).sort((a, b) => a - b);
   const percentile = (p) => (inputs.length ? inputs[Math.ceil(p * inputs.length) - 1] : null);
   const input = records.reduce((n, r) => n + r.input, 0);
   const cached = records.reduce((n, r) => n + r.cached, 0);
@@ -129,9 +131,14 @@ const expected = {
   output: values["--expected-output"] !== undefined ? Number(values["--expected-output"]) : null,
 };
 const hasExternal = Object.values(expected).some((v) => v !== null);
+const coveredFields = Object.entries(expected).filter(([, v]) => v !== null).map(([k]) => k);
+const externalMatches = hasExternal && coveredFields.every((k) => expected[k] === total[k]);
 const alignment = {
   internal_consistent: internalConsistent,
-  independently_verified: hasExternal,
+  external_total_provided: hasExternal,
+  external_covered_fields: coveredFields,
+  external_matched: hasExternal ? externalMatches : null,
+  independently_verified: hasExternal && externalMatches,
   ...(hasExternal ? { source: "external-window-total" } : { source: "internal-sums-only", note: "no independent window total supplied; total is only internally summed" }),
   ...(hasExternal ? {
     requests_delta: expected.requests === null ? null : total.requests - expected.requests,
@@ -145,12 +152,7 @@ if (!internalConsistent) {
   // Phase sums cannot be produced from the same records and disagree; treat as unaligned.
   alignment.internal_consistent = false;
   alignment.savings_ratio = "unavailable: phase sums do not reconcile to window total";
-} else if (hasExternal && [expected.requests, expected.input, expected.cached, expected.output].some((v) => v !== null && v !== undefined) && (
-  (expected.requests !== null && expected.requests !== total.requests) ||
-  (expected.input !== null && expected.input !== total.input) ||
-  (expected.cached !== null && expected.cached !== total.cached) ||
-  (expected.output !== null && expected.output !== total.output)
-)) {
+} else if (hasExternal && !externalMatches) {
   alignment.savings_ratio = "unavailable: window total does not match external expected total";
 }
 

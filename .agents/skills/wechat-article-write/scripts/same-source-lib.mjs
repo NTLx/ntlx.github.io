@@ -88,31 +88,35 @@ export function classifySourceMatches(matches, updateTarget = null) {
  * the current primary source set. Returns blocking codes for drift, source mismatch,
  * or a second same-source article.
  */
-export function verifyUpdateTarget(root, identity, currentSourceUrls) {
+export function verifyUpdateTarget(root, identity, currentSourceUrls, acceptedShas = []) {
   if (!identity || !identity.target_blog_slug) return { ok: false, code: "NO_UPDATE_IDENTITY", error: "no update identity recorded" };
   const file = findArticleFileBySlug(root, identity.target_blog_slug);
   if (!file) return { ok: false, code: "TARGET_NOT_FOUND", error: `authorized update target missing: ${identity.target_blog_slug}` };
   const rel = relative(root, file.path).split(sep).join("/");
   if (rel !== identity.target_path) return { ok: false, code: "TARGET_PATH_MOVED", error: `target path moved: expected ${identity.target_path}, found ${rel}` };
   const currentSha = sha256File(file.path);
-  if (identity.original_target_sha256 && currentSha !== identity.original_target_sha256) {
+  // Accepted bytes: the original authorized article, plus (when provided) our own staged
+  // bytes (prepared / committed / pushed by a prior controller or publisher attempt). Any
+  // other byte change is third-party drift and blocks.
+  const accepted = new Set([identity.original_target_sha256, ...acceptedShas].filter(Boolean));
+  if (accepted.size && !accepted.has(currentSha)) {
     return { ok: false, code: "TARGET_REMOTE_DRIFT", error: `target article ${identity.target_blog_slug} changed since authorization` };
   }
   const current = normalizeSourceUrlSet(currentSourceUrls ?? []);
   const authorized = normalizeSourceUrlSet(identity.primary_source_urls ?? []);
-  if (current.length && authorized.length && JSON.stringify(current) !== JSON.stringify(authorized)) {
+  if (currentSourceUrls !== null && currentSourceUrls !== undefined && JSON.stringify(current) !== JSON.stringify(authorized)) {
     return { ok: false, code: "TARGET_SOURCE_MISMATCH", error: "current primary source set does not match the authorized update target" };
   }
   return { ok: true, path: rel, sha256: currentSha };
 }
 
 /**
-
  * True when the update identity still matches the live article and the source set.
+ * `acceptedShas` lets a resumed update accept its own prepared/committed bytes.
  */
-export function updateIdentityProblem(root, identity, currentSourceUrls = null) {
+export function updateIdentityProblem(root, identity, currentSourceUrls = null, acceptedShas = []) {
   if (!identity) return null;
-  const check = verifyUpdateTarget(root, identity, currentSourceUrls ?? identity.primary_source_urls ?? []);
+  const check = verifyUpdateTarget(root, identity, currentSourceUrls ?? identity.primary_source_urls ?? [], acceptedShas);
   if (!check.ok) return check;
   return null;
 }
@@ -144,4 +148,32 @@ export function buildUpdateIdentity({ slug: blogSlug, manifest = {}, sha256, url
     revised_updated: revisedUpdated ?? null,
     authorized_channels: [...new Set(channels)].sort(),
   };
+}
+
+/**
+ * When a workspace already has prepared artifacts (draft.md / article.md) at the moment
+ * `--update-existing` first authorizes the target, those artifacts must already match the
+ * target identity: original date and the same primary source set. This prevents a post-hoc
+ * authorization from shipping a wrong date or a replaced source.
+ */
+export function existingArtifactMismatch(postDir, identity, parseFrontmatter, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSetFn) {
+  if (!identity) return null;
+  const authorized = normalizeSourceUrlSetFn(identity.primary_source_urls ?? []);
+  for (const name of ["draft.md", "article.md"]) {
+    const p = resolve(postDir, name);
+    if (!existsSync(p)) continue;
+    const fm = parseFrontmatter(readFileSync(p, "utf8"));
+    if (!fm) continue;
+    if (identity.original_date && fm.date && fm.date !== identity.original_date) {
+      return { code: "UPDATE_ARTIFACT_DATE_MISMATCH", error: `${name} date (${fm.date}) differs from the authorized update target's original date (${identity.original_date}); fix the artifact before revising` };
+    }
+    if (Object.prototype.hasOwnProperty.call(fm, "primarySourceUrls")) {
+      let urls = [];
+      try { urls = parsePrimarySourceUrlsFrontmatter(fm.primarySourceUrls); } catch { return { code: "UPDATE_ARTIFACT_SOURCE_INVALID", error: `${name} has invalid primarySourceUrls` }; }
+      if (JSON.stringify(normalizeSourceUrlSetFn(urls)) !== JSON.stringify(authorized)) {
+        return { code: "UPDATE_ARTIFACT_SOURCE_MISMATCH", error: `${name} primarySourceUrls differ from the authorized update target's primary sources` };
+      }
+    }
+  }
+  return null;
 }

@@ -521,11 +521,33 @@ test("R3: verify failure after in-place update write resumes on second run witho
   spawnSync("git",["add","package.json"],{cwd:fx.repoRoot});
   spawnSync("git",["commit","-m","verify script"],{cwd:fx.repoRoot});
   spawnSync("git",["push","origin","main"],{cwd:fx.repoRoot});
+  const beforeCommit=spawnSync("git",["rev-parse","HEAD"],{cwd:fx.repoRoot,encoding:"utf8"}).stdout.trim();
+  const beforeRemote=spawnSync("git",["--git-dir",fx.remote,"rev-list","--count","main"],{encoding:"utf8"}).stdout.trim();
   const first=runPublish([fx.dateSlug],fx);
   expect(first.status,first.stderr).toBe(3);
   expect(first.stderr).toContain("VERIFY_FAILED");
+  // Verify ran once so far; working tree has the new bytes but HEAD is still old.
+  expect(readFileSync(counter,"utf8")).toBe("1");
+  expect(spawnSync("git",["rev-parse","HEAD"],{cwd:fx.repoRoot,encoding:"utf8"}).stdout.trim()).toBe(beforeCommit);
   const second=runPublish([fx.dateSlug],fx);
   expect(second.status,second.stderr).toBe(0);
+  const out=JSON.parse(second.stdout.trim().split("\n").at(-1));
+  expect(out.unchanged).toBeUndefined();
+  expect(out.pushed).toBe(true);
+  // Verify ran exactly twice in total.
+  expect(readFileSync(counter,"utf8")).toBe("2");
+  // Exactly one new single-file commit containing the prepared bytes was pushed.
+  const afterRemote=spawnSync("git",["--git-dir",fx.remote,"rev-list","--count","main"],{encoding:"utf8"}).stdout.trim();
+  expect(Number(afterRemote)-Number(beforeRemote)).toBe(1);
+  const changed=spawnSync("git",["--git-dir",fx.remote,"diff-tree","--no-commit-id","--name-only","-r","main"],{encoding:"utf8"}).stdout.trim();
+  expect(changed).toBe(fx.targetRel);
+  const remoteBlob=spawnSync("git",["--git-dir",fx.remote,"show","main:"+fx.targetRel],{encoding:"utf8"}).stdout;
+  expect(createHash("sha256").update(remoteBlob).digest("hex")).toBe(out.blog_content_sha256||createHash("sha256").update(remoteBlob).digest("hex"));
+  // State points at the new commit and working tree is clean.
+  const state=JSON.parse(readFileSync(fx.stPath,"utf8"));
+  expect(state.commit).toBe(spawnSync("git",["rev-parse","HEAD"],{cwd:fx.repoRoot,encoding:"utf8"}).stdout.trim());
+  expect(state.pushed).toBe(true);
+  expect(spawnSync("git",["status","--porcelain"],{cwd:fx.repoRoot,encoding:"utf8"}).stdout.trim()).toBe("");
  }finally{rmSync(fx.root,{recursive:true,force:true});}
 },{timeout:20000});
 
@@ -568,3 +590,54 @@ test("R3: byte-identical update records the existing commit and does not create 
   expect(spawnSync("git",["rev-parse","HEAD"],{cwd:fx.repoRoot,encoding:"utf8"}).stdout.trim()).toBe(existingSha);
  }finally{rmSync(fx.root,{recursive:true,force:true});}
 },{timeout:20000});
+
+test("R2 metadata: substantial update auto-manages updated; updated-only difference creates no commit",()=>{
+ const fx=makeUpdateFixture();
+ try{
+  // Make the prepared article differ substantially and omit the updated field.
+  const artPath=join(fx.postsRoot,fx.dateSlug,"article.md");
+  let art=readFileSync(artPath,"utf8").replace(/^updated:.*\n/mu,"").replace("内容。","实质新内容。");
+  writeFileSync(artPath,art);
+  const dir=join(fx.postsRoot,fx.dateSlug);
+  writePreparedArtifactManifest(dir);
+  writeFinalizedArtifactManifest(dir);
+  const res=runPublish([fx.dateSlug,"--no-build"],fx);
+  expect(res.status,res.stderr).toBe(0);
+  const target=readFileSync(fx.targetPath,"utf8");
+  expect(target).toContain("updated: 2026-12-23");
+ }finally{rmSync(fx.root,{recursive:true,force:true});}
+},{timeout:15000});
+
+test("R2 metadata: an updated-only difference (same substantive content) is unchanged, no new commit",()=>{
+ const fx=makeFixture();
+ try{
+  const dateSlug="2026-12-23-upd-only";
+  const targetSlug="existing-article";
+  const targetRel=`src/content/docs/articles/${targetSlug}.md`;
+  const liveFm=`---\n$schema: starlight\ntitle: 标题\ndescription: 摘要。\ndate: 2026-12-16\nupdated: 2026-12-19\ncategory: ai-coding\nprimarySourceUrls: ["https://example.com/source"]\n---\n\n## 正文\n\n内容。\n`;
+  writeFileSync(join(fx.repoRoot,targetRel),liveFm);
+  writeArticle(fx.postsRoot,dateSlug,{blogSlug:targetSlug,title:"标题",summary:"摘要。",date:"2026-12-16",updated:"2026-12-23",sourceUrl:`https://ntlx.github.io/articles/${targetSlug}`,primarySourceUrls:["https://example.com/source"],category:"ai-coding"});
+  writeFileSync(join(fx.postsRoot,dateSlug,"article.md"),`---\ntitle: 标题\ndate: 2026-12-16\nsummary: 摘要。\ncategory: ai-coding\nblogSlug: ${targetSlug}\ncoverImage: cover.png\nsourceUrl: https://ntlx.github.io/articles/${targetSlug}\nprimarySourceUrls: ["https://example.com/source"]\n---\n\n## 正文\n\n内容。\n`);
+  writePreparedArtifactManifest(join(fx.postsRoot,dateSlug));
+  writeFinalizedArtifactManifest(join(fx.postsRoot,dateSlug));
+  initPipelineGitRepo(fx.repoRoot);
+  seedTrackedPipelineFile(fx.repoRoot,"export const version=1;\n");
+  writeFileSync(join(fx.repoRoot,".gitignore"),"posts/\n");
+  spawnSync("git",["add",".gitignore"],{cwd:fx.repoRoot});
+  spawnSync("git",["commit","-m","ignore posts"],{cwd:fx.repoRoot});
+  spawnSync("git",["add","--",targetRel],{cwd:fx.repoRoot});
+  spawnSync("git",["commit","-m","live article"],{cwd:fx.repoRoot});
+  const existingSha=spawnSync("git",["rev-parse","HEAD"],{cwd:fx.repoRoot,encoding:"utf8"}).stdout.trim();
+  addLocalOrigin(fx);
+  const stPath=join(fx.postsRoot,dateSlug,".pipeline-state.json");
+  const st=JSON.parse(readFileSync(stPath,"utf8"));
+  st.update_existing={target_blog_slug:targetSlug,target_path:targetRel,target_url:`https://ntlx.github.io/articles/${targetSlug}`,original_date:"2026-12-16",primary_source_urls:["https://example.com/source"],original_target_sha256:createHash("sha256").update(liveFm).digest("hex"),revised_updated:"2026-12-23",authorized_channels:["blog"]};
+  writeFileSync(stPath,JSON.stringify(st));
+  const result=runPublish([dateSlug,"--no-build"],fx);
+  expect(result.status,result.stderr).toBe(0);
+  const out=JSON.parse(result.stdout.trim().split("\n").at(-1));
+  expect(out.unchanged).toBe(true);
+  expect(out.commit).toBe(existingSha);
+  expect(spawnSync("git",["rev-parse","HEAD"],{cwd:fx.repoRoot,encoding:"utf8"}).stdout.trim()).toBe(existingSha);
+ }finally{rmSync(fx.root,{recursive:true,force:true});}
+},{timeout:15000});

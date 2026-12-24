@@ -352,6 +352,23 @@ function rangeSpanFor(claim) {
   return null;
 }
 
+// Comma/semicolon/colon-delimited local clause that owns a claim occurrence. A clause is
+// the scope for subject identity and negation: `甲增长29%，乙没有增长` has two clauses,
+// so the second clause's negation does not taint the first claim.
+const CLAUSE_BOUNDARY = /[，,；;：:]/u;
+function clauseOf(claim) {
+  const context = claim.context;
+  let start = claim.offset;
+  while (start > 0 && !CLAUSE_BOUNDARY.test(context[start - 1])) start -= 1;
+  let end = claim.offset;
+  while (end < context.length && !CLAUSE_BOUNDARY.test(context[end])) end += 1;
+  return { start, end, text: context.slice(start, end) };
+}
+
+// Approximation qualifiers immediately before a claim token: `约29%` is not the same
+// claim as `29%`.
+const APPROX_RE = /(?:大约|约|将近|近|超过|不到|逾|不少于|不多于|至多|至少|左右|≈|~|≥|≤|>|<)/u;
+
 export function uncoveredClaims(draftText, rows) {
   let scanned=maskNoise(draftText);
   const sides=[];
@@ -369,23 +386,21 @@ export function uncoveredClaims(draftText, rows) {
     }
   }
   const claims=occurrences(scanned);
-  // A side that matches claims in multiple different sentences with different local
-  // subjects is a generic phrase (e.g. "增长29%" covering both "甲增长29%" and
-  // "乙增长29%"). It cannot be accepted as coverage for any of them. Two numbers in the
-  // same sentence (e.g. "用户从10人增至20人") do not make a side generic.
-  const subjectOf=claim=>claim.context.slice(0,claim.offset);
-  const sentenceSubject=new Map();
-  for(const claim of claims){
-    const prev=sentenceSubject.get(claim.context);
-    if(prev===undefined) sentenceSubject.set(claim.context,subjectOf(claim));
-  }
+  // A side that matches claims in multiple different clauses is a generic phrase
+  // (e.g. "增长29%" covering both "甲增长29%，乙增长29%" or the two separate sentences).
+  // It cannot be accepted as coverage for any of them. Multiple numbers inside the same
+  // clause (e.g. "用户从10人增至20人") do not make a side generic.
+  const clauseKey = (claim, clause) => claim.sentence + ":" + clause.start + ":" + clause.end;
   const generic=new Set();
   for(const side of sides){
-    const subjects=new Set();
+    const clauses=new Set();
     for(const claim of claims){
-      if(sideStart(claim,side)>=0)subjects.add(sentenceSubject.get(claim.context)??subjectOf(claim));
+      if(sideStart(claim,side)>=0){const cl=clauseOf(claim);clauses.add(clauseKey(claim,cl));}
     }
-    if(subjects.size>1)generic.add(side);
+    // A side that spans the clause boundary (e.g. the full sentence) legitimately covers
+    // several clauses; a short side without any boundary char that matches claims in
+    // several clauses is a generic phrase and cannot cover any of them.
+    if(clauses.size>1&&!CLAUSE_BOUNDARY.test(side))generic.add(side);
   }
   const covered=(claim,side)=>{
     if(generic.has(side))return false;
@@ -396,22 +411,30 @@ export function uncoveredClaims(draftText, rows) {
     if(side.length<=needle.length&&/^[0-9.,%]*(?:个百分点|万|亿|千|百|PB|TB|GB|MB|KB|倍|家|人|名|个|台|次|年|月|天|周|个月|小时|分钟|秒)?$/u.test(side))return false;
     const at=sideStart(claim,side);
     if(at<0)return false;
-    // Direction sign: if a sign immediately precedes the claim token in the sentence, the
-    // side must include that sign with the token (a positive phrase cannot cover -29%).
+    // Direction sign: if a sign immediately precedes the claim token, the side must include
+    // that sign with the token (a positive phrase cannot cover -29%).
     const beforeChar=claim.context[claim.offset-1];
     if(beforeChar&&/[-−+]/u.test(beforeChar)){
       if(!side.includes(beforeChar+needle))return false;
     }
+    // Approximation qualifier immediately before the token must be preserved.
+    const clause=clauseOf(claim);
+    const clauseBeforeToken=clause.text.slice(0,claim.offset-clause.start);
+    const approx=APPROX_RE.test(clauseBeforeToken);
+    if(approx&&!APPROX_RE.test(side))return false;
     // Range: a side that covers one endpoint must cover the whole range.
     const range=rangeSpanFor(claim);
     if(range){
       const [start,end]=range;
       if(at>start||at+side.length<end)return false;
     }
-    // Explicit negation conflict: the sentence's polarity must match the side's polarity.
-    const sentenceNeg=NEGATION_RE.test(claim.context);
-    const sideNeg=NEGATION_RE.test(side);
-    if(sentenceNeg!==sideNeg)return false;
+    // Explicit negation conflict: the local clause's polarity must match the polarity of
+    // the side's overlap with that clause (so an unrelated negation in another clause of
+    // a whole-sentence side neither taints nor masks the claim).
+    const clauseNeg=NEGATION_RE.test(clause.text);
+    const overlap=claim.context.slice(Math.max(at,clause.start),Math.min(at+side.length,clause.end));
+    const sideNeg=NEGATION_RE.test(overlap);
+    if(clauseNeg!==sideNeg)return false;
     return true;
   };
   const seen=new Map();

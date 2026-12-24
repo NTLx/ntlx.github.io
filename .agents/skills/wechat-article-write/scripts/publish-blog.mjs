@@ -29,6 +29,7 @@ import { postsRoot, repoRoot } from "./path-resolver.mjs";
 import { VALID_CATEGORIES, ASCII_SLUG_RE } from "./validation-lib.mjs";
 import { parseFrontmatter, extractBody } from "./frontmatter-lib.mjs";
 import { parsePrimarySourceUrlsFrontmatter } from "./source-provenance-lib.mjs";
+import { isAmbiguousArticleSlug } from "./same-source-lib.mjs";
 import { assertFinalizedArtifactFreshness } from "./artifact-integrity-lib.mjs";
 import { digest,git,gitText,gitAncestor,fetchMain,requireClean,lockRepo,migrateBackups,assertNoDuplicateSource,verifyRepo,classifyGitFailure } from "./blog-git-lib.mjs";
 
@@ -280,6 +281,13 @@ if (!customTargetPath) {
   validateSourceUrl(fm, slug);
 }
 
+const preReadState=readState(dateSlug);
+const updateIdentityForFm=preReadState?.update_existing??null;
+if(updateIdentityForFm&&updateIdentityForFm.revised_updated){
+  // An authorized update's revision date is managed by the controller identity, not the
+  // draft frontmatter: set it to the recorded revision date when the content changes.
+  fm.updated=updateIdentityForFm.revised_updated;
+}
 const blogFm = buildBlogFm(fm);
 const blogContent = blogFm + body;
 const contentHash=digest(blogContent), post=resolve(postsRoot(),dateSlug);
@@ -314,7 +322,7 @@ const authorizedUpdateTarget=Boolean(updateIdentity&&targetRel===updateIdentity.
 // the state records exactly this target + content hash. This is a resume, not drift.
 const selfWritten=existsSync(targetPath)&&current.blog_target===targetRel&&current.blog_content_sha256===contentHash&&digest(readFileSync(targetPath))===contentHash;
 if(updateIdentity&&!authorizedUpdateTarget){process.stderr.write("publish-blog: update authorization targets "+updateIdentity.target_path+", not "+targetRel+"\n");process.exit(7);}
-if(updateIdentity&&Array.isArray(updateIdentity.authorized_channels)&&!updateIdentity.authorized_channels.includes("blog")){process.stderr.write("publish-blog: blog channel is not in the authorized update scope ("+(updateIdentity.authorized_channels.join(",")||"none")+")\n");process.exit(7);}
+if(updateIdentity&&(!Array.isArray(updateIdentity.authorized_channels)||!updateIdentity.authorized_channels.includes("blog"))){process.stderr.write("publish-blog: blog channel is not in the authorized update scope ("+(Array.isArray(updateIdentity.authorized_channels)?(updateIdentity.authorized_channels.join(",")||"none"):"missing authorized_channels")+")\n");process.exit(7);}
 if(updateIdentity&&!selfWritten&&updateIdentity.original_target_sha256&&existsSync(targetPath)&&digest(readFileSync(targetPath))!==updateIdentity.original_target_sha256){process.stderr.write("publish-blog: target article drifted since update authorization; reconcile before overwriting\n");process.exit(7);}
 try{
   assertSafeTarget();
@@ -348,14 +356,24 @@ try{
     // The authorized update target itself is the only article allowed to be overwritten;
     // any other same-source article still blocks publication.
     assertNoDuplicateSource(repoRoot(),targetPath,sourceUrls);
+    // After syncing, the target slug must still be unique: an upstream-added sibling .mdx
+    // with the same slug is an ambiguity and blocks the overwrite.
+    if(authorizedUpdateTarget&&isAmbiguousArticleSlug(repoRoot(),slug))throw Error("target slug is now ambiguous (both .md and .mdx exist); re-check before revising: "+slug);
     saveState(dateSlug,{...readState(dateSlug),blog_target:targetRel,blog_content_sha256:contentHash,blog_base_commit:baseCommit});
   }
 }catch(error){preflightError(error);}
 
-// No content change: never refresh the date or create another commit. Bind the state to
-// the existing commit of the target so deployment reconciliation can verify the live
-// article without a duplicate commit or a fabricated deployment.
-if (authorizedUpdateTarget && existsSync(targetPath) && digest(readFileSync(targetPath)) === digest(blogContent)) {
+// No content change: only when the COMMITTED HEAD blob of the target already equals the
+// prepared bytes (e.g. byte-identical article). A working-tree file that matches because an
+// earlier verify-failed attempt wrote it is a recovery, not "unchanged": it must still be
+// verified, committed and pushed.
+const stripUpdatedLine=(text)=>String(text).replace(/^updated:.*(?:\r?\n|$)/mu,"");
+const headBlob=git(repoRoot(),["show","HEAD:"+targetRel]);
+const headMatchesContent=headBlob.ok&&digest(headBlob.stdout)===contentHash;
+// Substantive equality ignores the managed `updated` line: a revision that only changes
+// `updated` (e.g. auto revision date) is not a content change and must not create a commit.
+const headSubstantivelyMatches=headBlob.ok&&stripUpdatedLine(headBlob.stdout)===stripUpdatedLine(blogContent);
+if (authorizedUpdateTarget && (headMatchesContent||headSubstantivelyMatches) && existsSync(targetPath) && (digest(readFileSync(targetPath)) === digest(blogContent) || (headSubstantivelyMatches&&stripUpdatedLine(readFileSync(targetPath,"utf8"))===stripUpdatedLine(blogContent)))) {
   const existingCommit=gitText(repoRoot(),["log","-1","--format=%H","--",targetRel]).trim();
   if(!existingCommit)throw Error("no existing commit for unchanged target: "+targetRel);
   let pushed=false;

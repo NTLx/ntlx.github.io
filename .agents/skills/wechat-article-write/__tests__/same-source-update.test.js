@@ -209,3 +209,65 @@ test("P0-2 channel scope is bound: requesting a wider channel set than authorize
   expect(payload.status).toBe("BLOCKED");
   expect(payload.code).toBe("UPDATE_CHANNEL_SCOPE");
 });
+
+describe("R2/R3-B: post-hoc authorization and self-written resume", () => {
+  function wsWithArtifacts({articleDate="2026-12-16", articleSources=["https://example.com/source"]}={}) {
+    const repo = makeArticleRepo();
+    const postsRoot = join(repo.root, "posts");
+    const slug = "2026-12-23-update-existing";
+    const postDir = join(postsRoot, slug);
+    mkdirSync(postDir, { recursive: true });
+    writeFileSync(join(postDir, "materials.md"), ["## 原始来源", "", "- url: https://example.com/source", "", "## 背景调研", "", "- https://example.com/x", ""].join("\n"));
+    writeFileSync(join(postDir, ".pipeline-state.json"), JSON.stringify({ slug, strategy: "reader-response", last_complete_step: 5, publish: { blog: "pending", wechat: "pending" }, failed_step: null }));
+    writeFileSync(join(postDir, "article.md"), `---\ntitle: 标题\ndate: ${articleDate}\nsummary: 摘要。\ncategory: ai-coding\nblogSlug: ${repo.slug}\ncoverImage: cover.png\nsourceUrl: https://ntlx.github.io/articles/${repo.slug}\nprimarySourceUrls: ${JSON.stringify(articleSources)}\n---\n\n## 正文\n\n内容。\n`);
+    return { ...repo, postsRoot, slug, postDir, articleSlug: repo.slug };
+  }
+  const runAdvance = (ws, ...args) => spawnSync("bun", ["run", join(PROJECT_ROOT, ".agents/skills/wechat-article-write/scripts/advance.mjs"), ws.slug, ...args], {
+    cwd: ws.root, env: { ...process.env, PIPELINE_POSTS_ROOT: ws.postsRoot, PIPELINE_REPO_ROOT: ws.root }, encoding: "utf8",
+  });
+
+  test("R2: post-hoc authorization rejects an existing article with a wrong date", () => {
+    const ws = wsWithArtifacts({ articleDate: "2026-05-17" });
+    const result = runAdvance(ws, "--strategy", "reader-response", "--channels", "blog", "--update-existing", ws.articleSlug);
+    const payload = JSON.parse(result.stdout);
+    expect(payload.status).toBe("BLOCKED");
+    expect(payload.code).toBe("UPDATE_ARTIFACT_DATE_MISMATCH");
+  });
+
+  test("R2: post-hoc authorization rejects an existing article with a replaced source", () => {
+    const ws = wsWithArtifacts({ articleSources: ["https://example.com/source2"] });
+    const result = runAdvance(ws, "--strategy", "reader-response", "--channels", "blog", "--update-existing", ws.articleSlug);
+    const payload = JSON.parse(result.stdout);
+    expect(payload.status).toBe("BLOCKED");
+    expect(payload.code).toBe("UPDATE_ARTIFACT_SOURCE_MISMATCH");
+  });
+
+  test("R3-B: a controller resume after its own prepared write does not report drift", () => {
+    const ws = wsWithArtifacts();
+    const first = runAdvance(ws, "--strategy", "reader-response", "--update-existing", ws.articleSlug);
+    expect(JSON.parse(first.stdout).code).not.toBe("TARGET_REMOTE_DRIFT");
+    // Simulate the controller's own prepared write (state records target + content hash).
+    const statePath = join(ws.postDir, ".pipeline-state.json");
+    const st = JSON.parse(readFileSync(statePath, "utf8"));
+    const prepared = "---\ntitle: 标题\ndate: 2026-12-16\nsummary: 摘要。\ncategory: ai-coding\nblogSlug: " + ws.articleSlug + "\ncoverImage: cover.png\nsourceUrl: https://ntlx.github.io/articles/" + ws.articleSlug + "\nprimarySourceUrls: [\"https://example.com/source\"]\nupdated: 2026-12-23\n---\n\n## 正文\n\n内容2。\n";
+    writeFileSync(ws.file, prepared);
+    st.blog_target = `src/content/docs/articles/${ws.articleSlug}.md`;
+    st.blog_content_sha256 = createHash("sha256").update(prepared).digest("hex");
+    writeFileSync(statePath, JSON.stringify(st));
+    const resumed = runAdvance(ws);
+    const payload = JSON.parse(resumed.stdout);
+    expect(payload.code).not.toBe("TARGET_REMOTE_DRIFT");
+    // Third-party drift is still blocked: an unrelated change to the target file.
+    writeFileSync(ws.file, prepared + "\n第三方改动");
+    const drifted = runAdvance(ws);
+    expect(JSON.parse(drifted.stdout).code).toBe("TARGET_REMOTE_DRIFT");
+  });
+
+  test("R2: empty materials primary-source section is blocked for an update", () => {
+    const ws = wsWithArtifacts();
+    writeFileSync(join(ws.postDir, "materials.md"), "## 原始来源\n\n## 背景调研\n\n- https://example.com/x\n");
+    const result = runAdvance(ws, "--strategy", "reader-response", "--channels", "blog", "--update-existing", ws.articleSlug);
+    const payload = JSON.parse(result.stdout);
+    expect(payload.status).toBe("BLOCKED");
+  });
+});

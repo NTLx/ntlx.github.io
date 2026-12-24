@@ -11,8 +11,8 @@ import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STR
 import { assertFinalizedArtifactFreshness, assertStep4Freshness, sha256File } from "./artifact-integrity-lib.mjs";
 import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "./humanizer-body-lib.mjs";
 import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
-import { resolveUpdateTarget, buildUpdateIdentity, updateIdentityProblem } from "./same-source-lib.mjs";
-import { extractPrimarySourceUrlsFromMaterials } from "./source-provenance-lib.mjs";
+import { resolveUpdateTarget, buildUpdateIdentity, updateIdentityProblem, existingArtifactMismatch } from "./same-source-lib.mjs";
+import { extractPrimarySourceUrlsFromMaterials, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet } from "./source-provenance-lib.mjs";
 import { validateLeadPlacement, validateIllustratorCompletion, collectVisualImages, assertUsableRaster } from "./visual-draft-lib.mjs";
 import { extractBody, parseFrontmatter } from "./frontmatter-lib.mjs";
 import { registeredGzhThemes } from "./gzh-fidelity-lib.mjs";
@@ -401,6 +401,11 @@ async function main(o){
         const target=resolveUpdateTarget(repoRoot(),o.updateExisting,fmm);
         if(!target.ok)return blocked("research",target.error,{code:target.code,target:o.updateExisting});
         const identity=buildUpdateIdentity({slug:target.slug,manifest:{path:target.path},sha256:target.sha256,url:target.url,originalDate:fmm?.date??null,revisedUpdated:new Date().toISOString().slice(0,10),sources:target.primarySourceUrls,channels:o.channels});
+        // If the workspace already contains prepared artifacts, they must already match the
+        // target identity (original date and same primary source set); a post-hoc
+        // authorization must not ship a wrong date or a replaced source.
+        const mismatch=existingArtifactMismatch(base,identity,parseFrontmatter,parsePrimarySourceUrlsFrontmatter,normalizeSourceUrlSet);
+        if(mismatch)return blocked("research",mismatch.error,{code:mismatch.code,target:target.slug});
         state.update_existing=identity;saveState(o.slug,state);
         state=readState(o.slug);
       }
@@ -411,7 +416,20 @@ async function main(o){
     if(state.update_existing){
       const materialsPath=resolve(base,"materials.md");
       const materialsSources=existsSync(materialsPath)?extractPrimarySourceUrlsFromMaterials(readFileSync(materialsPath,"utf8")):null;
-      const problem=updateIdentityProblem(repoRoot(),state.update_existing,materialsSources??state.update_existing.primary_source_urls);
+      // Accepted bytes for a resumed update: our own prepared content hash, and the blob
+      // digest of our own commit (if any). Third-party changes remain drift.
+      const acceptedShas=[];
+      if(state.blog_content_sha256)acceptedShas.push(state.blog_content_sha256);
+      if(state.commit&&state.blog_target){
+        const r=spawnSync("git",["-C",repoRoot(),"show",state.commit+":"+state.blog_target],{encoding:"utf8",shell:false});
+        if(r.status===0&&typeof r.stdout==="string")acceptedShas.push(createHash("sha256").update(r.stdout).digest("hex"));
+      }
+      if(state.publish_result?.blog?.commit_created===false&&state.update_existing&&state.commit){
+        // unchanged branch: commit is the pre-existing commit whose blob equals the target.
+        const r=spawnSync("git",["-C",repoRoot(),"show",state.commit+":"+state.update_existing.target_path],{encoding:"utf8",shell:false});
+        if(r.status===0&&typeof r.stdout==="string")acceptedShas.push(createHash("sha256").update(r.stdout).digest("hex"));
+      }
+      const problem=updateIdentityProblem(repoRoot(),state.update_existing,materialsSources??state.update_existing.primary_source_urls,acceptedShas);
       if(problem)return blocked("research",problem.error,{code:problem.code,target:state.update_existing.target_blog_slug});
     }
     // Update channel scope is bound to its authorization: a later call may not expand it

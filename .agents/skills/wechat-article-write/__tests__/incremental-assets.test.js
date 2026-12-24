@@ -89,5 +89,19 @@ test("P1-2 in-place compression requires pre-compression digest and a recoverabl
   const originalSha=crypto.createHash("sha256").update(original).digest("hex");
   writeFileSync(join(base,"compression-results.json"),JSON.stringify({input:target,output:target,outputSize:original.length,inputSha256:originalSha}));
   expect(()=>syncCompressionResults(base)).toThrow("backup not found");
+  // Reviewer scenario: a real (larger) in-place output with backup and digests -> restore.
+  mkdirSync(join(base,"imgs/candidates"),{recursive:true});
+  writeFileSync(join(base,"imgs/candidates/00-infographic-core-summary_original.png"),original);
+  const larger=await sharp({create:{width:235,height:100,channels:3,background:"#dddddd"}}).png({compressionLevel:0}).toBuffer();
+  expect(larger.length).toBeGreaterThan(original.length);
+  writeFileSync(target,larger);
+  const outputSha=crypto.createHash("sha256").update(larger).digest("hex");
+  writeFileSync(join(base,"compression-results.json"),JSON.stringify({input:target,output:target,outputSize:larger.length,inputSha256:originalSha,outputSha256:outputSha,inputSize:original.length}));
+  const r1=syncCompressionResults(base);
+  expect(r1.skipped?.[0]?.reason).toContain("no size benefit");
+  expect(sha(target)).toBe(originalSha);
+  // Repeat is idempotent.
+  expect(syncCompressionResults(base).changed).toBe(0);
+  expect(sha(target)).toBe(originalSha);
  }finally{rmSync(base,{recursive:true,force:true});}
 });

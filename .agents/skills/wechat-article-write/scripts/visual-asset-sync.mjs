@@ -40,23 +40,12 @@ export function syncCompressionResults(base){
   for(const row of rows){
     const a=checkedPath(row?.input),b=checkedPath(row?.output);
     if(dirname(a.path)!==dirname(b.path)||outputs.has(b.rel)||mapping.has(a.rel))throw Error("ambiguous compression mapping");
-    if(!existsSync(b.path)){
-      // A previous run may have already moved this known no-benefit byproduct to candidates.
-      const moved=resolve(candidates,basename(b.path));
-      if(existsSync(moved)&&lstatSync(moved).isFile()&&row.outputSize===statSync(moved).size&&!mapping.has(a.rel)){
-        skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original retained"});continue;
-      }
-      throw Error("compression output does not match native result: "+b.rel);
-    }
-    if(!imageMime(b.path)||statSync(b.path).size!==row.outputSize)throw Error("compression output does not match native result: "+b.rel);
     const samePath=a.path===b.path;
-    const outputSize=statSync(b.path).size;
     const sameExt=extname(a.path).toLowerCase()===extname(b.path).toLowerCase();
     if(samePath){
-      // The native compression overwrote the original in place. Without a pre-compression
-      // digest and a recoverable backup we cannot prove the original is retained -> reject.
-      const currentSha=sha256(b.path);
-      if(row.outputSha256&&currentSha!==row.outputSha256)throw Error("in-place compression output digest changed after native result: "+b.rel);
+      // In-place native compression. A pre-compression digest and a recoverable backup are
+      // required to prove the original is retained.
+      if(!existsSync(b.path))throw Error("compression output does not match native result: "+b.rel);
       if(!row.inputSha256)throw Error("in-place compression requires a pre-compression inputSha256 to prove the original is recoverable: "+a.rel);
       const ext=extname(a.path);
       const backupPath=a.path.slice(0,-ext.length)+"_original"+ext;
@@ -65,8 +54,29 @@ export function syncCompressionResults(base){
       if(!backup)throw Error("in-place compression original backup not found (expected sha256 "+row.inputSha256+"): "+a.rel);
       const knownSize=row.inputSize;
       if(knownSize!==undefined&&statSync(backup).size!==knownSize)throw Error("in-place compression original size mismatch: "+a.rel);
+      const currentSha=sha256(b.path);
+      // Already restored by a previous run (current bytes equal the original): idempotent skip.
       if(sameExt&&currentSha===row.inputSha256){skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original retained"});continue;}
+      if(row.outputSha256&&currentSha!==row.outputSha256)throw Error("in-place compression output digest changed after native result: "+b.rel);
+      if(!imageMime(b.path)||statSync(b.path).size!==row.outputSize)throw Error("compression output does not match native result: "+b.rel);
+      // Compare the actual output size against the measured backup size (not the file that
+      // was overwritten). No-benefit same-format output restores the original and is skipped.
+      if(sameExt&&statSync(b.path).size>=statSync(backup).size){
+        writeFileSync(b.path,readFileSync(backup));
+        skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original restored"});
+        continue;
+      }
     }else{
+      if(!existsSync(b.path)){
+        // A previous run may have already moved this known no-benefit byproduct to candidates.
+        const moved=resolve(candidates,basename(b.path));
+        if(existsSync(moved)&&lstatSync(moved).isFile()&&row.outputSize===statSync(moved).size&&!mapping.has(a.rel)){
+          skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original retained"});continue;
+        }
+        throw Error("compression output does not match native result: "+b.rel);
+      }
+      if(!imageMime(b.path)||statSync(b.path).size!==row.outputSize)throw Error("compression output does not match native result: "+b.rel);
+      const outputSize=statSync(b.path).size;
       const inputSize=existsSync(a.path)?statSync(a.path).size:null;
       if(inputSize!==null&&sameExt&&outputSize>=inputSize){
         // No benefit: keep the original; treat this known byproduct output as a candidate
