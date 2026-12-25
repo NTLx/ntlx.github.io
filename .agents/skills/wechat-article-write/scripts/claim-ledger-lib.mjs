@@ -16,7 +16,7 @@ const EXACT_LEDGER_TITLE = "允许援引的事实";
 // 有边界的既有别名（去掉可选节序号后整标题匹配，避免「信任账本」等叙述标题混入）。
 const BOUNDED_LEDGER_ALIAS_RE = /^(?:(?:事实)?账本|(?:允许|可)援引(?:的事实)?(?:清单)?|援引清单|事实清单|fact\s+ledger|ledger)$/iu;
 const EXACT_LEDGER_ALIAS_SET = new Set([EXACT_LEDGER_TITLE]);
-const NO_ASSERTION_RE = /不(?:产生|包含|涉及)[^\n。]{0,12}可证伪断言|no\s+falsifiable\s+claims/iu;
+const NO_ASSERTION_RE = /(?:不(?:产生|包含|涉及)[^\n。]{0,12}可证伪(?:断言|主张)|无(?:额外)?可证伪(?:断言|主张)|无需登记可证伪)|no\s+falsifiable\s+claims/iu;
 
 function stripOptionalNumbering(title) {
   return title.trim().replace(/^(?:#{1,6}\s*)?(?:\d{1,2}[.、）)]?\s*)/u, "").trim();
@@ -222,6 +222,7 @@ export function extractLedgerRows(briefText) {
       ...(identified ? { id: identified[1] } : {}),
       ...(alias ? { fact: alias[1] } : {}),
     };
+    row.originClaim = identified ? claimText : null;
     if (identified) facts.set(identified[1], row);
     if (!rowLineByRaw.has(raw)) rowLineByRaw.set(raw, lineNo);
     rows.push(row);
@@ -234,6 +235,8 @@ export function extractLedgerRows(briefText) {
       return false;
     }
     row.source = fact.source; // same evidence; never a rhetoric exemption
+    row.originClaim = fact.originClaim ?? fact.claim; // original direct fact claim owns timing evidence
+    row.originId = fact.id ?? null;
     return true;
   });
   return { found: true, section_heading: section.heading, section_line: section.line, rows: resolved, malformed, errors, no_assertion: noAssertion };
@@ -443,33 +446,55 @@ function cnNumberToInt(raw) {
   return (m[1] ? CN_SMALL_NUM.get(m[1]) : 1) * 10 + (m[2] ? CN_SMALL_NUM.get(m[2]) : 0);
 }
 
+function normalizeDecimalString(dec) {
+  // dec is non-negative digits with at most one '.', e.g. "0.00002", "10.50".
+  let [intPart, fracPart = ""] = String(dec).split(".");
+  intPart = intPart.replace(/^0+(?=\d)/u, "");
+  fracPart = fracPart.replace(/0+$/u, "");
+  return fracPart.length ? `${intPart}.${fracPart}` : intPart;
+}
+function shiftDecimalPow10(dec, places) {
+  // Multiply exact decimal by 10^places without IEEE-754 rounding loss.
+  let [intPart, fracPart = ""] = String(dec).split(".");
+  let digits = intPart + fracPart;
+  let point = intPart.length + places;
+  if (point <= 0) { digits = "0".repeat(1 - point) + digits; point = 1; }
+  if (point >= digits.length) digits = digits + "0".repeat(point - digits.length);
+  return normalizeDecimalString(digits.slice(0, point) + "." + digits.slice(point));
+}
 function tokenValueAndUnit(rawNumber, rawUnit) {
-  let num;
   const clean = rawNumber.replace(/,/gu, "");
-  if (/^\d+(?:\.\d+)?$/.test(clean)) num = Number(clean);
+  let dec = null;
+  if (/^\d+(?:\.\d+)?$/.test(clean)) dec = normalizeDecimalString(clean);
   else {
-    // Only small standalone Chinese numbers immediately before money magnitude/unit.
     const cn = cnNumberToInt(clean);
     if (cn === null) return null;
-    num = cn;
+    dec = String(cn);
   }
   let unit = (rawUnit ?? "").toLowerCase();
-  const mult = { k: 1000, m: 1000000, b: 1000000000, thousand: 1000, million: 1000000, billion: 1000000000, 千: 1000, 万: 10000, 亿: 100000000 };
-  // Leading magnitude in unit (e.g. "万美元", "kMRR", "M" in "$50M").
-  for (const [prefix, factor] of [["百万", 1000000], ["千万", 10000000], ["万", 10000], ["亿", 100000000], ["千", 1000]]) {
-    if (unit.startsWith(prefix)) { num *= factor; unit = unit.slice(prefix.length); break; }
+  const factorMap = [
+    ["million", 6], ["billion", 9], ["thousand", 3],
+    ["百万", 6], ["千万", 7], ["万", 4], ["亿", 8], ["千", 3], ["k", 3],
+  ];
+  for (const [prefix, pow] of factorMap) {
+    if (unit.startsWith(prefix)) {
+      // Only treat `m` as million when unit is exactly `m` / `mrr` / `m美元` etc. (handled below for k/m/b)
+      if (prefix === "k" || !/^[a-z]/u.test(prefix)) { dec = shiftDecimalPow10(dec, pow); unit = unit.slice(prefix.length); }
+      break;
+    }
   }
-  const mPrefix = /^(k|m|b|thousand|million|billion)(?=[a-z\u4e00-\u9fff]*$)/i.exec(unit);
-  if (mPrefix && mult[mPrefix[1].toLowerCase()]) {
+  const mPrefix = /^(k|m|b|thousand|million|billion)/iu.exec(unit);
+  if (mPrefix) {
+    const key = mPrefix[1].toLowerCase();
+    const pow = { k: 3, m: 6, b: 9, thousand: 3, million: 6, billion: 9 }[key];
     const rest = unit.slice(mPrefix[1].length);
-    // Only fold Latin suffix scale when attached to MRR/ARR or at end ($50M -> scale M, unit "").
-    if (rest === "" || /^(?:mrr|arr|美元|美金|元|dollars?)$/.test(rest)) {
-      num *= mult[mPrefix[1].toLowerCase()];
+    if (rest === "" || /^(?:mrr|arr|美元|美金|元|dollars?)$/u.test(rest)) {
+      dec = shiftDecimalPow10(dec, pow);
       unit = rest;
     }
   }
-  const unitCanon = { "美金": "美元", "块钱": "元", "rmb": "元", "人民币": "元" }[unit] ?? unit;
-  return `<${Number(num.toFixed(4))}:${unitCanon}>`;
+  const unitCanon = { "美金": "美元", "块钱": "元", "rmb": "元", "人民币": "元", "％": "%" }[unit] ?? unit;
+  return `<${dec}:${unitCanon}>`;
 }
 
 // Replace dimensioned numeric expressions with <value:unit> placeholders while keeping other text.
@@ -478,12 +503,14 @@ function numericTemplate(text) {
   const src = normalizeClaim(text);
   const outParts = [];
   const back = [];
-  const re = /(\d+(?:\.\d+)?|[一二三四五六七八九十]{1,3})(亿美元|万美元|万元|亿元|万|亿|kMRR|KMRR|mMRR|k|K|M|B|million|billion|MRR|ARR|美元|美金|美分|欧元|英镑|块钱|元|%|个百分点|倍|人|名|家|个|台|次|年|个月|月|天|小时|分钟|秒)/gu;
+  const re = /(\d+(?:\.\d+)?|[一二三四五六七八九十]{1,3})(亿美元|万美元|万元|亿元|kMRR|KMRR|mMRR|KM|MB|GB|MRR|ARR|million|billion|万|亿|k|K|M|B|美元|美金|美分|欧元|英镑|块钱|元|%|个百分点|倍|人|名|家|个|台|次|年|个月|月|天|小时|分钟|秒)(?![A-Za-z])/gu;
   let cursor = 0;
   for (const m of src.matchAll(re)) {
     const start = m.index, end = start + m[0].length;
     if (/^[一二三四五六七八九十]/.test(m[1]) && !/(?:美元|美金|美分|块钱|万元|亿元)/.test(m[2])) continue;
     let unit = m[2], fullEnd = end;
+    if (unit.toLowerCase() === "kmrr") unit = "kMRR";
+    if (unit.toLowerCase() === "mmrr") unit = "mMRR";
     if (unit.toLowerCase() === "k" && src.slice(end, end + 3).toUpperCase() === "MRR") { unit = "kMRR"; fullEnd = end + 3; }
     if (unit.toLowerCase() === "m" && src.slice(end, end + 3).toUpperCase() === "MRR") { unit = "mMRR"; fullEnd = end + 3; }
     const tv = tokenValueAndUnit(m[1], unit);
@@ -571,24 +598,24 @@ function milestonesInText(text) {
   return set;
 }
 
-// Nearest milestone anchor in the same sentence close to the claim token (<=40 chars).
+// Associate each claim token with the milestones of ITS clause (split on ，,、；;).
+// Cross-sentence or sibling-clause milestones (e.g. "进 YC 时…，Demo Day 时…") belong to their own clause
+// and never become a requirement on the other clause's claim.
 function nearbyMilestones(claim) {
   const context = claim.context; // whitespace-stripped sentence
-  const needle = normalizeClaim(claim.text);
-  const claimStart = claim.offset;
-  const claimEnd = claimStart + needle.length;
-  const best = new Map(); // id -> distance
+  // Find clause bounds around the claim token: claim.offset is in context's normalized index space.
+  const leftDelims = [...context.slice(0, claim.offset).matchAll(/[，,、；;]/gu)];
+  const clauseStart = leftDelims.length ? leftDelims.at(-1).index + 1 : 0;
+  const afterSlice = context.slice(claim.offset);
+  const rightRel = afterSlice.search(/[，,、；;。！？]/u);
+  const clauseEnd = rightRel >= 0 ? claim.offset + rightRel : context.length;
+  const clauseText = context.slice(clauseStart, clauseEnd);
+  const set = new Set();
   for (const [id, re] of MILESTONE_PATTERNS) {
     re.lastIndex = 0;
-    let m;
-    while ((m = re.exec(context)) !== null) {
-      const start = m.index, end = m.index + m[0].length;
-      // Distance from milestone span to claim span (0 when overlapping).
-      const distance = end <= claimStart ? claimStart - end : start >= claimEnd ? start - claimEnd : 0;
-      if (distance <= 40) best.set(id, Math.min(best.get(id) ?? Infinity, distance));
-    }
+    if (re.test(clauseText)) set.add(id);
   }
-  return best; // Map(id -> minDistance)
+  return set; // Set of milestone IDs for this clause
 }
 
 function bareNumericSide(side, needle) {
@@ -666,8 +693,17 @@ export function uncoveredClaims(draftText, rows) {
     // Timing milestone check: an explicit nearby milestone in the draft must be supported by
     // the matched evidence row (e.g. Demo Day MRR cannot cover an "at YC admission" claim).
     const nearby = nearbyMilestones(claim);
-    for (const [milestoneId] of nearby) {
-      if (!rowSupportsMilestone(sideObj.row, side, milestoneId)) return false;
+    for (const milestoneId of nearby) {
+      // An alias row's own claim text never certifies a NEW milestone; only its origin direct fact
+      // (originClaim / source) can support a milestone.
+      const originRow = { claim: sideObj.row.originClaim ?? sideObj.row.claim, source: sideObj.row.source };
+      const originMs = milestonesInText(originRow.claim + " " + originRow.source);
+      if (!originMs.has(milestoneId)) {
+        // Exact phrase sides without origin milestone cannot certify a milestone-shifted claim.
+        return false;
+      }
+      // The side itself must not explicitly assert a DIFFERENT conflicting milestone absent from origin.
+      if (!rowSupportsMilestone(originRow, side, milestoneId)) return false;
     }
     return true;
   };
@@ -686,7 +722,7 @@ export function uncoveredClaims(draftText, rows) {
     const after = context.slice(offset + normalizeClaim(claim.text).length);
     const postfix = APPROX_POSTFIX_RE.exec(after)?.[0] ?? "";
     const phrase = (localSubj + claim.text + postfix).trim();
-    const milestoneIds = [...nearbyMilestones(claim).keys()];
+    const milestoneIds = [...nearbyMilestones(claim)];
     issues.push({ ...issue, phrase: phrase || claim.text, ...(milestoneIds.length ? { milestones: milestoneIds } : {}) });
   }
   return issues;
@@ -752,10 +788,15 @@ function candidatesFor(claim, rows) {
 
 function classifyIssueReason(issue, candidates) {
   if (!candidates.length) return { reason_code: "no-evidence", reason: "no matching ledger row" };
-  // Prefer candidates that do not conflict with the claim's event milestone.
   const nonMilestoneConflict = candidates.filter(c => !c.milestone_conflict);
   if ((issue.milestones ?? []).length > 0 && nonMilestoneConflict.length === 0) {
-    return { reason_code: "timing-or-qualifier-conflict", reason: "same value appears in the ledger at a different event timing; verify the milestone against primary source", candidates: nonMilestoneConflict };
+    // KEEP conflicting evidence rows (with milestone_conflict:true, id and line) for source verification;
+    // they still cannot auto-cover the claim because coverage decision ran before this classification.
+    return {
+      reason_code: "timing-or-qualifier-conflict",
+      reason: "same value appears in the ledger at a different event timing; verify milestone against primary source (listed candidates conflict and never auto-cover)",
+      candidates: candidates.map(c => ({ ...c, milestone_conflict: true, do_not_reuse_without_reverification: true })),
+    };
   }
   if (issue.milestones?.length) {
     return { reason_code: "qualifier-or-subject-conflict", reason: "ledger has a related phrasing at the matching milestone but different wording/context; re-check equivalence or add a reviewed alias", candidates: nonMilestoneConflict };
@@ -764,17 +805,22 @@ function classifyIssueReason(issue, candidates) {
 }
 
 export function checkClaimCoverage(draft, brief, {all = false, suggest = false} = {}) {
+  const structure = validateLedgerStructure(brief);
   const ledger = extractLedgerRows(brief);
   const fail = (message, extra = {}) => ({ ok: false, errors: [message], ...extra });
-  if (ledger.errors?.length) {
-    const first = ledger.errors[0];
-    const msg = ledger.conflict
-      ? "ambiguous 允许援引的事实 ledger section: " + ledger.errors.map(e => `line ${e.line} (${e.fix})`).join("; ")
-      : "ledger row missing source span / derived / rhetoric:" + ` (line ${first.line}, ${first.code}: ${first.raw}; fix: ${first.fix})`;
-    return fail(msg, {
-      diagnostic_code: ledger.conflict ? "LEDGER_AMBIGUOUS" : "LEDGER_INVALID",
-      ledger_errors: ledger.errors,
-      malformed_count: ledger.malformed?.length ?? ledger.errors.length,
+  if (!structure.ok) {
+    // Single shared structure decision across Step 1.8, draft confirmation and Step 3 freeze.
+    const isStructureAreaMessage = structure.code === "LEDGER_MISSING";
+    if (isStructureAreaMessage) {
+      return fail("understanding-brief.md has no 允许援引的事实 ledger section", { diagnostic_code: "LEDGER_MISSING" });
+    }
+    const prefix = ledger.errors?.length ? `ledger row missing source span / derived / rhetoric (${structure.code}): ` : "";
+    return fail(prefix + structure.message, {
+      diagnostic_code: ledger.conflict ? "LEDGER_AMBIGUOUS" : (ledger.malformed?.length || ledger.errors.length ? "LEDGER_INVALID" : structure.code),
+      code: structure.code,
+      owner: "research.understand",
+      ...(structure.line ? { line: structure.line } : {}),
+      ...(structure.ledger_errors ? { ledger_errors: structure.ledger_errors } : {}),
     });
   }
   if (!ledger.found) return fail("understanding-brief.md has no 允许援引的事实 ledger section", { diagnostic_code: "LEDGER_MISSING" });

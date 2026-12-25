@@ -101,9 +101,11 @@ function classifyWindow(r) {
   if (explicitKind === "post_completion_wakeup" || explicitKind === "post-completion-wakeup" || r.post_completion === true || r.after_completion === true) return "post_completion_wakeup";
   if (explicitKind === "unattributed" || r.window === "unknown") return "unattributed";
   const sk = sessionKey(r);
-  const limit = r.session_id !== undefined && r.session_id !== null ? terminalSeqBySession.get(sk) : globalTerminalSeq;
+  const sLimit = r.session_id !== undefined && r.session_id !== null ? terminalSeqBySession.get(sk) : undefined;
+  const limit = sLimit === undefined ? globalTerminalSeq : (globalTerminalSeq === undefined || globalTerminalSeq === null ? sLimit : Math.min(sLimit, globalTerminalSeq));
   if (limit !== undefined && limit !== null && r._index > limit) return "post_completion_wakeup";
-  const tLimit = r.session_id !== undefined && r.session_id !== null ? terminalTsBySession.get(sk) : globalTerminalTs;
+  const sTs = r.session_id !== undefined && r.session_id !== null ? terminalTsBySession.get(sk) : undefined;
+  const tLimit = sTs === undefined ? globalTerminalTs : (globalTerminalTs ? (sTs && sTs < globalTerminalTs ? sTs : globalTerminalTs) : sTs);
   if (tLimit && typeof r.ts === "string" && r.ts > tLimit) return "post_completion_wakeup";
   return "production";
 }
@@ -140,10 +142,10 @@ if (declarations.cumulative) {
   const prevBySession = new Map();
   rows = merged.map((r) => {
     const sk = sessionKey(r);
-    const prev = prevBySession.get(sk) ?? { input: 0, cached: 0, output: 0 };
+    const prev = prevBySession.get(sk) ?? { input: 0, cached: 0, output: 0, cache_write: 0 };
     const nextVal = {};
     const nextPrev = { ...prev };
-    for (const k of USAGE_FIELDS) {
+    for (const k of (hasCacheWrite || hasNum(r, "cache_write") ? [...USAGE_FIELDS, "cache_write"] : USAGE_FIELDS)) {
       if (!hasNum(r, k)) { nextVal[k] = r[k]; continue; }
       let delta = r[k] - prev[k];
       if (delta < 0) { cumulativeAnomalies += 1; delta = r[k]; }
@@ -203,6 +205,13 @@ const total = summarize(production);
 const internalConsistent = ["requests", "input", "cached", "output", ...(hasCacheWrite || total.cache_write !== undefined ? ["cache_write"] : [])]
   .every((k) => Object.values(phaseSummary).reduce((n, s) => n + (s[k] ?? 0), 0) === (total[k] ?? 0));
 
+// Per-field completeness in production window: a field with missing values is UNKNOWN, not 0.
+const windowFieldComplete = {
+  requests: true,
+  input: total.missing_fields ? total.missing_fields.input === 0 : true,
+  cached: total.missing_fields ? total.missing_fields.cached === 0 : true,
+  output: total.missing_fields ? total.missing_fields.output === 0 : true,
+};
 const expected = {
   requests: values["--expected-requests"] !== undefined ? Number(values["--expected-requests"]) : null,
   input: values["--expected-input"] !== undefined ? Number(values["--expected-input"]) : null,
@@ -211,7 +220,8 @@ const expected = {
 };
 const hasExternal = Object.values(expected).some((v) => v !== null);
 const coveredFields = Object.entries(expected).filter(([, v]) => v !== null).map(([k]) => k);
-const fieldMatches = Object.fromEntries(Object.keys(expected).map((k) => [k, expected[k] === null ? null : expected[k] === total[k]]));
+const fieldMatches = Object.fromEntries(Object.keys(expected).map((k) => [k, expected[k] === null ? null : (windowFieldComplete[k] ? expected[k] === total[k] : false)]));
+const fieldComparable = Object.fromEntries(Object.keys(expected).map((k) => [k, expected[k] === null ? null : Boolean(windowFieldComplete[k])]));
 const externalMatches = hasExternal && coveredFields.every((k) => fieldMatches[k]);
 const allFourProvided = coveredFields.length === 4;
 const verificationStatus = !hasExternal ? "unverified"
@@ -222,12 +232,14 @@ const alignment = {
   external_total_provided: hasExternal,
   external_covered_fields: coveredFields,
   external_field_matches: fieldMatches,
+  external_field_complete_in_window: fieldComparable,
   external_matched: hasExternal ? externalMatches : null,
   independently_verified: verificationStatus === "verified",
   verification_status: verificationStatus,
   source: hasExternal ? "external-window-total" : "internal-sums-only",
   note: !hasExternal ? "no independent window total supplied; total is only internally summed"
     : verificationStatus === "partially_verified" ? `only [${coveredFields.join(", ")}] matched externally; unprovided usage fields remain unverified`
+    : verificationStatus === "mismatch" && Object.entries(fieldComparable).some(([k, v]) => v === false && expected[k] !== null) ? "one or more fields missing in window records; treated as unknown, cannot verify"
     : undefined,
   ...(hasExternal ? {
     requests_delta: expected.requests === null ? null : total.requests - expected.requests,

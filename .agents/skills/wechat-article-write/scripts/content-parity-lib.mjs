@@ -213,8 +213,9 @@ function canonicalizeSubstantiveBlocks(markdown) {
       }
       continue;
     }
-    const raw = entry.display_text || entry.text;
-    const text = normalizeVisibleText(String(raw).replace(LINK_WRAPPER_INLINE_RE, "$1"));
+    // Use the FULL normalized block text (entry.text), never truncated display_text,
+    // so long paragraphs differing after char 200 still fail parity.
+    const text = entry.text.replace(LINK_WRAPPER_INLINE_RE, "$1");
     if (/^https?:\/\//iu.test(text) && blocks.length > 0) {
       blocks[blocks.length - 1] += text;
     } else if (text) {

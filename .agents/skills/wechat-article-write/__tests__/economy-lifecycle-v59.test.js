@@ -58,7 +58,7 @@ describe("V1/V2 visual and compression decision guidance", () => {
     }
     expect(illu.action.id).toBe("visuals.illustrate");
     expect(illu.action.original_source_assets.some(a => a.post_relative_path === "material/fig-1.png")).toBe(true);
-    expect(illu.action.reuse_guidance).toContain("do not select density yourself");
+    expect(illu.action.reuse_guidance).toContain("Never select density yourself");
   }, 30000);
 });
 
@@ -68,7 +68,7 @@ describe("R1 material acquisition and background task lifecycle", () => {
     const oneFile = join(dir, "one.txt"); writeFileSync(oneFile, "ok content");
     const rows = [{ id: "u1", status: "ok", path: oneFile, method: "curl" }];
     for (let i = 2; i <= 16; i++) rows.push({ id: `u${i}`, status: i % 2 ? "failed" : "missing", reason: i % 3 === 0 ? "403" : "timeout", http_status: i % 3 === 0 ? 403 : null });
-    const r = summarizeAcquisitionResults(rows);
+    const r = summarizeAcquisitionResults(rows, { baseDir: dir });
     expect(r.expected).toBe(16);
     expect(r.succeeded).toBe(1);
     expect(r.failed + r.missing).toBe(15);
@@ -91,6 +91,12 @@ describe("R1 material acquisition and background task lifecycle", () => {
       { task_id: "done-dl", owned_by_this_run: true, obsoleted: true, status: "completed" },
     ];
     const plan = planOwnedTaskReclamation(tasks, { boundary: "context-handoff" });
+    const reusePlan = planOwnedTaskReclamation([
+      { task_id: "reuse", owned_by_this_run: true, status: "running", obsoleted: false },
+      { task_id: "undeclared", owned_by_this_run: true, status: "running" },
+    ], { boundary: "context-handoff" });
+    expect(reusePlan.cancel).toEqual([]);
+    expect(reusePlan.keep.map(k => k.task_id)).toEqual(["reuse", "undeclared"]);
     const cancelIds = plan.cancel.map(c => c.task_id);
     expect(cancelIds).not.toContain("foreign");
     expect(cancelIds).not.toContain("wechat-post");
@@ -110,7 +116,8 @@ describe("R1 material acquisition and background task lifecycle", () => {
     expect(r.status).not.toBe(0);
     const out = JSON.parse(r.stdout);
     expect(out.timed_out).toBe(true);
-    expect(out.task_handle.note).toContain("no persistent background task");
+    expect(out.task_handle.process_group_exited).toBe(true);
+    expect(out.task_handle.all_descendants_verified_gone).toBe(true);
   }, 20000);
 });
 

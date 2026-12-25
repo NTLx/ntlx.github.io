@@ -20,10 +20,17 @@ Different hosts count tokens differently, so declare it instead of guessing:
 - `--input-excludes-cached` — `input` is uncached-only; total input = `input + cached`. Both
   `uncached` and `input` are reported separately and consistently at every level.
 - `--has-cache-write` — the host emits `cache_write` tokens; they are summed separately and never
-  added to cached reads implicitly.
-- `--cumulative` — records are cumulative snapshots; identities are merged per session first,
-  then counters are differenced per session in final-record order. A counter decrease is reported
-  as `declarations.cumulative_anomalies` (reset), not a negative delta.
+  added to cached reads implicitly. Under `--cumulative`, `cache_write` is ALSO differenced per
+  session (so 4 then 9 sums to 9, never 13), with resets handled like other counters.
+
+### `normalize-host-jsonl.mjs` input semantics and attribution
+
+- Flat records (`{"input":100,"cached":90,"output":5,"phase":"draft"}`) pass through unchanged
+  (`phase`, `kind` (`retrospective` etc.), `window`, `context_switch`, `wait_wakeup` preserved).
+- Nested usage objects: pass `--input-mode includes-cached` (e.g. OpenAI `cached_tokens` inside
+  `input_tokens`) or `--input-mode excludes-cached` (e.g. Anthropic `input_tokens` + `cache_read_input_tokens`).
+  Auto-detection is used ONLY when `cache_read_input_tokens` or `cached_tokens` disambiguates the
+  schema; otherwise conversion fails non-zero asking for `--input-mode` rather than double-counting cached tokens.
 - `--output-includes-reasoning` — `output` includes reasoning tokens.
 
 The analyzer echoes every applied declaration under `declarations`.
@@ -68,8 +75,11 @@ External verification is per-field using `--expected-requests / --expected-input
   fields (requests, input, cached, output) are supplied externally AND all match.
 - `verification_status: "partially_verified"` when the supplied subset (e.g. requests only) matches
   but other core fields were not supplied; `independently_verified` stays `false`.
-- `verification_status: "mismatch"` when any supplied field disagrees; `*_delta` fields show the
-  exact discrepancy and `alignment.savings_ratio` becomes `"unavailable: ..."`.
+- `verification_status: "mismatch"` when any supplied field disagrees OR when a field supplied
+  externally is missing in the window records (missing values are treated as unknown, never as 0;
+  `alignment.external_field_complete_in_window` shows per-field completeness). `*_delta` fields show
+  the discrepancy and `alignment.savings_ratio` becomes `"unavailable: ..."`. Explicit `cached: 0`
+  is distinguished from a missing `cached` key and verifies normally.
 - Never compute or print a savings percentage from unreconciled or differently-scoped windows.
 
 ## Optional observations

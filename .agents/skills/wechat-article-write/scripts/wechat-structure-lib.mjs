@@ -257,21 +257,7 @@ function cellHtmlText(cellInner) {
   return normalizeVisibleText(decodeHtmlEntities(String(cellInner ?? "").replace(/<br\b[^>]*>/giu, " ").replace(/<!--[\s\S]*?-->/gu, "").replace(/<[^>]+>/gu, "")));
 }
 
-/**
- * Parse HTML <table> blocks with their section affiliation. Locating them in the section window uses
- * each table's normalized row text concatenation in document order.
- */
-function extractHtmlBlockSegments(html) {
-  const segments = [];
-  const re = /<(p|div|li|td|th|section)\b[^>]*>([\s\S]*?)<\/\1>/giu;
-  for (const m of String(html ?? "").matchAll(re)) {
-    if (m[1].toLowerCase() === "section") continue; // avoid huge nested wrappers; inner blocks cover text
-    const t = normalizeVisibleText(decodeHtmlEntities(m[2].replace(/<br\b[^>]*>/giu, " ").replace(/<!--[\s\S]*?-->/gu, "").replace(/<[^>]+>/gu, "")));
-    if (t) segments.push(t);
-  }
-  return segments;
-}
-
+/** Parse HTML <table> blocks with 2D cells; failures return no model and never fall back to loose prose matching. */
 function extractHtmlTablesForScope(html, scopeWindow, flattenedNormalized) {
   const source = String(html ?? "");
   const tableRe = /<table\b[^>]*>([\s\S]*?)<\/table>/giu;
@@ -280,124 +266,150 @@ function extractHtmlTablesForScope(html, scopeWindow, flattenedNormalized) {
     const inner = m[1];
     const hasThead = /<thead\b/iu.test(inner);
     const rows = [];
-        const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/giu;
-    for (const tr of inner.matchAll(trRe)) {
+    for (const tr of inner.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/giu)) {
       const cells = [];
-      for (const c of tr[1].matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/giu)) cells.push(cellHtmlText(c[2]));
+      // cellRe captures (t[hd]) in group 1 and inner HTML in group 2.
+      for (const c of tr[1].matchAll(/<(t[hd])\b[^>]*>([\s\S]*?)<\/\1>/giu)) cells.push(cellHtmlText(c[2]));
       if (cells.length) rows.push(cells);
     }
     if (!rows.length) continue;
-    // Determine whether the first row is header (inside thead or uses th).
     const firstTrMatch = /<tr\b[^>]*>([\s\S]*?)<\/tr>/iu.exec(inner)?.[1] ?? "";
     const hasHeader = hasThead || /<th\b/iu.test(firstTrMatch);
     const header = hasHeader ? rows[0] : [];
     const bodyRows = hasHeader ? rows.slice(1) : rows;
-    all.push({ rawIndex: m.index, rawEnd: m.index + m[0].length, hasHeader, header, rows: bodyRows, allRows: rows });
+    all.push({ rawIndex: m.index, hasHeader, header, rows: bodyRows, allRows: rows });
   }
-  // Assign normalized position by walking tables in order and searching their flattened text.
   let cursor = 0;
-  const positioned = all.map((t) => {
+  return all.map((t) => {
     const tokens = t.allRows.flat().filter(Boolean);
     const anchor = tokens.slice(0, Math.min(4, tokens.length)).join("");
     let pos = anchor ? flattenedNormalized.indexOf(anchor, cursor) : -1;
-    if (pos < 0 && anchor) pos = flattenedNormalized.indexOf(tokens[0] ?? "", cursor);
+    if (pos < 0 && tokens[0]) pos = flattenedNormalized.indexOf(tokens[0], cursor);
     if (pos >= 0) cursor = pos + Math.max(1, anchor.length);
     return { ...t, normPos: pos >= 0 ? pos : -1 };
+  }).filter((t) => {
+    if (!scopeWindow) return true;
+    // Position lookup failed -> cannot attribute table to this section: report parse/locate error in main loop.
+    return t.normPos >= scopeWindow.start - 1 && t.normPos < scopeWindow.end;
   });
-  if (!scopeWindow) return positioned;
-  return positioned.filter((t) => t.normPos >= scopeWindow.start && t.normPos < scopeWindow.end);
 }
 
-/** Check relational row/column consistency between a Markdown table and HTML table(s) or card rows. */
-function orderedSubsequenceWithinLimit(segment, cells, maxGap = 200) {
-  let pos = 0;
-  for (const cell of cells) {
-    const at = segment.indexOf(cell, pos);
-    if (at < 0 || at - pos > maxGap) return false;
-    pos = at + cell.length;
+function extractHtmlBlockSegments(html, startRaw, endRaw) {
+  const slice = String(html ?? "").slice(startRaw, endRaw);
+  const segments = [];
+  // Match only leaf-ish block boundaries: <p>, <li>, <tr> or non-nested card divs.
+  const re = /<(p|li|div)\b[^>]*>([\s\S]*?)<\/\1>/giu;
+  for (const m of slice.matchAll(re)) {
+    if (m[1].toLowerCase() === "div" && /<div\b/iu.test(m[2])) continue; // skip wrapper divs; inner blocks handle content
+    const t = normalizeVisibleText(decodeHtmlEntities(m[2].replace(/<br\b[^>]*>/giu, " ").replace(/<!--[\s\S]*?-->/gu, "").replace(/<[^>]+>/gu, "")));
+    if (t) segments.push({ text: t, offset: startRaw + m.index });
   }
-  return true;
-}
-function rowSequencePresent(expRow, blockSegments, scopeText) {
-  const nonEmpty = expRow.filter(Boolean);
-  if (blockSegments.some((seg) => orderedSubsequenceWithinLimit(seg, nonEmpty))) return true;
-  // Fallback: the row's first cell and last cell within a bounded window, with non-empty cells ordered.
-  let anchor = scopeText.indexOf(nonEmpty[0]);
-  while (anchor >= 0) {
-    const win = scopeText.slice(anchor, anchor + 360);
-    if (orderedSubsequenceWithinLimit(win, nonEmpty, 240)) return true;
-    anchor = scopeText.indexOf(nonEmpty[0], anchor + Math.max(1, nonEmpty[0].length));
-  }
-  return false;
-}
-
-function tableRelationError(entry, tableModel, htmlTablesInScope, scopeText, blockSegments = []) {
-  const expectedHeader = tableModel.header.map(normalizeCell);
-  const expectedRows = tableModel.rows.map((r) => r.map(normalizeCell));
-  const displayRows = tableModel.display_rows;
-  const headerLabels = displayRows[0].map(normalizeCell);
-  const mismatches = [];
-  const labelOf = (i) => `row ${i + 1} (${displayRows[i + 1]?.[0]?.replace(/\s+/gu, " ").slice(0, 24) || "unnamed"})`;
-
-  if (htmlTablesInScope.length) {
-    // Match the HTML table whose header best matches the expected header; otherwise use the closest in-scope table.
-    const best = [...htmlTablesInScope].sort((a, b) => scoreHeaderMatch(b.header.map(normalizeCell), expectedHeader) - scoreHeaderMatch(a.header.map(normalizeCell), expectedHeader))[0];
-    const actualHeader = best.header.map(normalizeCell);
-    if (expectedHeader.length && best.hasHeader && JSON.stringify(actualHeader) !== JSON.stringify(expectedHeader)) {
-      // Reordering columns is acceptable ONLY if all cell mappings move consistently with the header.
-      const perm = expectedHeader.map((h) => actualHeader.indexOf(h));
-      if (expectedHeader.every(h => actualHeader.includes(h)) && new Set(perm).size === expectedHeader.length) {
-        for (let i = 0; i < expectedRows.length; i++) {
-          const mapped = perm.map((col) => (best.rows[i] ?? [])[col] ?? "");
-          if (JSON.stringify(mapped) !== JSON.stringify(expectedRows[i] ?? [])) {
-            mismatches.push(`${labelOf(i)} cells do not align with reordered header (expected [${expectedRows[i].join(", ")}], got [${mapped.join(", ")}])`);
-          }
-        }
-        return mismatches.length ? mismatches[0] : null;
-      }
-      return `table header relationship mismatch: expected [${displayRows[0].join(" | ")}], found [${best.header.join(" | ")}]`;
-    }
-    if (best.rows.length < expectedRows.length) {
-      return `table rows missing: expected ${expectedRows.length} data rows, found ${best.rows.length}`;
-    }
-    for (let i = 0; i < expectedRows.length; i++) {
-      const expRow = expectedRows[i] ?? [];
-      const actRow = (best.rows[i] ?? []).map(normalizeCell);
-      // Compare cell-by-cell (padded to max width) so swapped values in the same column are caught.
-      const width = Math.max(expRow.length, actRow.length);
-      for (let c = 0; c < width; c++) {
-        const e = expRow[c] ?? "", a = actRow[c] ?? "";
-        if (e !== a) {
-          mismatches.push(`${labelOf(i)} column "${displayRows[0]?.[c] ?? c}" expected "${displayRows[i + 1]?.[c] ?? ""}" but found "${(best.rows[i] ?? [])[c] ?? "(missing)"}"`);
-          break;
-        }
-      }
-      if (mismatches.length) break;
-    }
-    return mismatches[0] ?? null;
-  }
-
-  // No native <table>: allow card / prose-per-row conversion ONLY when each row's cells appear IN ORDER
-  // (and non-swapped) inside a bounded local text span (a single HTML block or a short window containing
-  // at least one cell and the row label). A section-wide bag of values or swapped rows cannot satisfy this.
-  for (let i = 0; i < expectedRows.length; i++) {
-    const expRow = expectedRows[i] ?? [];
-    const nonEmpty = expRow.filter(Boolean);
-    if (!nonEmpty.length) continue;
-    if (!rowSequencePresent(expRow, blockSegments, scopeText)) {
-      mismatches.push(`${labelOf(i)} row correspondence missing or values mixed/swapped across rows (expected [${displayRows[i + 1].join(" | ")}] to appear in order within one row/card/paragraph)`);
-      break;
-    }
-  }
-  return mismatches[0] ?? null;
+  return segments;
 }
 
 function normalizeCell(value) {
   return normalizeVisibleText(String(value ?? "").replace(LINK_WRAPPER_RE, "$1"));
 }
-function scoreHeaderMatch(actual, expected) {
-  if (!expected.length) return 1;
-  return expected.filter((h) => actual.includes(h)).length / expected.length;
+
+// Strict cell equality: substring matching alone lets 129% match 29%? (indexOf("29%") inside "129%" would be true!).
+// Always compare boundary-padded tokens so numeric cells never match a substring of a larger number.
+function cellPresentInText(haystack, cell) {
+  if (!cell) return true;
+  // Pad with delimiters that cannot be part of a number so `|29%|` never matches inside `129%`.
+  const paddedCell = `|${cell}|`;
+  const paddedHay = `|${haystack}|`.replace(/[，。；、：|·—\-–~%（）()\s]/gu, (ch) => ch === "|" ? "|" : "|");
+  // Simpler and exact: find all occurrences of cell and check non-digit/non-dot boundaries.
+  let at = haystack.indexOf(cell);
+  while (at >= 0) {
+    const before = at > 0 ? haystack[at - 1] : "";
+    const after = at + cell.length < haystack.length ? haystack[at + cell.length] : "";
+    const badBefore = /[0-9A-Za-z.%]/u.test(before) && /[0-9A-Za-z.%]/u.test(cell[0] ?? "");
+    const badAfter = /[0-9A-Za-z.%]/u.test(after) && /[0-9A-Za-z.%]/u.test(cell[cell.length - 1] ?? "");
+    if (!badBefore && !badAfter) return true;
+    at = haystack.indexOf(cell, at + 1);
+  }
+  return false;
+}
+
+function cellsInOrderWithin(segment, cells) {
+  let pos = 0;
+  for (const cell of cells) {
+    if (!cell) continue;
+    // Find cell with numeric boundary check at or after pos
+    let found = -1;
+    let scan = segment.indexOf(cell, pos);
+    while (scan >= 0) {
+      const before = scan > 0 ? segment[scan - 1] : "";
+      const after = scan + cell.length < segment.length ? segment[scan + cell.length] : "";
+      const badBefore = /[0-9A-Za-z.%]/u.test(before) && /[0-9A-Za-z.%]/u.test(cell[0] ?? "");
+      const badAfter = /[0-9A-Za-z.%]/u.test(after) && /[0-9A-Za-z.%]/u.test(cell[cell.length - 1] ?? "");
+      if (!badBefore && !badAfter) { found = scan; break; }
+      scan = segment.indexOf(cell, scan + 1);
+    }
+    if (found < 0) return false;
+    pos = found + cell.length;
+  }
+  return true;
+}
+
+function checkHtmlTableModel(entry, tableModel, actual) {
+  const expectedHeader = tableModel.header.map(normalizeCell);
+  const expectedRows = tableModel.rows.map((r) => r.map(normalizeCell));
+  const displayRows = tableModel.display_rows;
+  const labelOf = (i) => `row ${i + 1} (${(displayRows[i + 1]?.[0] ?? "unnamed").slice(0, 24)})`;
+  const actualHeader = actual.header.map(normalizeCell);
+
+  if (expectedHeader.length && actual.hasHeader && JSON.stringify(actualHeader) !== JSON.stringify(expectedHeader)) {
+    // Column reorder is valid only if cells map consistently through the same permutation.
+    const perm = expectedHeader.map((h) => actualHeader.indexOf(h));
+    if (expectedHeader.every((h) => actualHeader.includes(h)) && new Set(perm).size === expectedHeader.length) {
+      for (let i = 0; i < expectedRows.length; i++) {
+        const mapped = perm.map((col) => (actual.rows[i] ?? [])[col] ?? "");
+        if (JSON.stringify(mapped) !== JSON.stringify(expectedRows[i] ?? [])) {
+          return `${labelOf(i)} cells do not align with reordered header`;
+        }
+      }
+      return null;
+    }
+    return `table header relationship mismatch: expected [${displayRows[0].join(" | ")}], found [${actual.header.join(" | ")}]`;
+  }
+  if (actual.rows.length !== expectedRows.length) {
+    return `table row count mismatch: expected ${expectedRows.length} data rows, found ${actual.rows.length}`;
+  }
+  for (let i = 0; i < expectedRows.length; i++) {
+    const expRow = expectedRows[i] ?? [];
+    const actRow = (actual.rows[i] ?? []).map(normalizeCell);
+    const width = Math.max(expRow.length, actRow.length);
+    for (let c = 0; c < width; c++) {
+      const e = expRow[c] ?? "", a = actRow[c] ?? "";
+      if (e !== a) {
+        return `${labelOf(i)} column "${displayRows[0]?.[c] ?? c}" expected "${displayRows[i + 1]?.[c] ?? ""}" but found "${(actual.rows[i] ?? [])[c] ?? "(missing)"}"`;
+      }
+    }
+  }
+  return null;
+}
+
+function tableRelationError(entry, tableModel, matchedHtmlTable, localSegments) {
+  const expectedRows = tableModel.rows.map((r) => r.map(normalizeCell));
+  const displayRows = tableModel.display_rows;
+  if (matchedHtmlTable) {
+    // A matched native <table> that failed position mapping cannot silently fall back to loose text.
+    return checkHtmlTableModel(entry, tableModel, matchedHtmlTable);
+  }
+  // No native <table>: cards / row-prose only. Each expected row must match ONE distinct unconsumed local
+  // block (same card or same paragraph), with its cells in order and with exact numeric boundaries.
+  const consumed = new Set();
+  for (let i = 0; i < expectedRows.length; i++) {
+    const nonEmpty = expectedRows[i].filter(Boolean);
+    if (!nonEmpty.length) continue;
+    const idx = localSegments.findIndex((seg, sIdx) => !consumed.has(sIdx) && cellsInOrderWithin(seg.text, nonEmpty));
+    if (idx < 0) {
+      return `row ${i + 1} (${(displayRows[i + 1]?.[0] ?? "unnamed").slice(0, 24)}) row correspondence missing or values mixed/borrowed across cards/rows (expected [${displayRows[i + 1].join(" | ")}] within one card/row)`;
+    }
+    consumed.add(idx);
+  }
+  return null;
 }
 
 const DIAGNOSTIC_SAMPLE_LIMIT = 3;
@@ -663,6 +675,41 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
   if (sourceCodeEntries.length !== htmlCodeBlocks.length) {
     errors.push(`code block count mismatch: source=${sourceCodeEntries.length}, html=${htmlCodeBlocks.length}`);
   }
+  // Split raw HTML at the actual heading tags matching source substantive H2s so tables and card segments
+  // never cross section boundaries.
+  const rawH2Positions = [];
+  {
+    const htmlRaw = String(html ?? "");
+    const tagRe = /<(h[2-6])\b[^>]*>([\s\S]*?)<\/\1>/giu;
+    const normHeads = source.headings.map(normalizeHeadingForCompare);
+    const found = [];
+    for (const m of htmlRaw.matchAll(tagRe)) {
+      const hText = normalizeHeadingForCompare(decodeHtmlEntities(m[2]).replace(/<[^>]+>/gu, ""));
+      if (normHeads.includes(hText)) found.push({ raw: m.index, text: hText });
+    }
+    let cursorIdx = 0;
+    for (const h of normHeads) {
+      const hit = found.find((f, idx) => idx >= cursorIdx && f.text === h);
+      if (hit) {
+        rawH2Positions.push(hit.raw);
+        cursorIdx = found.indexOf(hit) + 1;
+      } else {
+        rawH2Positions.push(htmlRaw.indexOf(h, rawH2Positions.at(-1) ?? 0));
+      }
+    }
+  }
+  const sourceTableSeen = {};
+  const htmlTablesBySection = {};
+  const sectionCountMax = Math.max(1, source.headings.length + 1);
+  for (let sIdx = 0; sIdx < sectionCountMax; sIdx++) {
+    const rawStart = sIdx === 0 ? 0 : (rawH2Positions[sIdx - 1] ?? 0);
+    const rawEnd = sIdx < rawH2Positions.length ? (rawH2Positions[sIdx] ?? String(html ?? "").length) : String(html ?? "").length;
+    const rawSlice = rawStart >= 0 && rawEnd >= rawStart ? String(html ?? "").slice(rawStart, rawEnd) : "";
+    htmlTablesBySection[sIdx] = {
+      tables: extractHtmlTablesForScope(rawSlice, null, flattenHtml(rawSlice).normalized),
+      segments: extractHtmlBlockSegments(rawSlice),
+    };
+  }
   let codeIndex = 0;
   for (const [index, entry] of sourceEntries.entries()) {
     // Code fences are literal syntax, not prose. In particular, applying the
@@ -686,11 +733,15 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
     const scopeText = scope ? flattened.normalized.slice(scope.start, scope.end) : flattened.normalized;
     const tableModel = extractMarkdownTableModel(entry);
     if (tableModel) {
-      const htmlTables = scope
-        ? extractHtmlTablesForScope(html, scope, flattened.normalized)
-        : [];
-      // Remove table regions from scope text so card-fallback doesn't accidentally match header/other tables.
-      const tableErr = tableRelationError(entry, tableModel, htmlTables, scopeText, extractHtmlBlockSegments(html));
+      // Pair Nth source table in a section with Nth HTML <table> in the SAME section's raw HTML (never reuse table 1).
+      if (!scope) { errors.push(`substantive block ${index + 1} (table) cannot be section-matched`); continue; }
+      const secTables = htmlTablesBySection[entry.section_index] ?? { tables: [], segments: [] };
+      const k = sourceTableSeen[entry.section_index] ?? 0;
+      sourceTableSeen[entry.section_index] = k + 1;
+      const htmlTables = secTables.tables;
+      const tableErr = (k < htmlTables.length && htmlTables[k].normPos < 0)
+        ? "native <table> position could not be determined in this section"
+        : tableRelationError(entry, tableModel, htmlTables[k] ?? null, secTables.segments);
       if (!tableErr) continue;
       unicodeMismatch ??= tryUnicode(tableModel.rows[0]?.join("") || tableModel.header.join(""), scopeText, { sectionIndex: entry.section_index, blockIndex: index + 1 });
       errors.push(`substantive block ${index + 1} (table) ${tableErr}`);

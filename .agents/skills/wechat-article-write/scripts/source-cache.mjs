@@ -2,7 +2,7 @@
 /** Article-local retrieval index. Exact request URL + immutable content hash; no network.
  * Source truth and freshness still require Main's judgement, not a cache hit.
  */
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { resolve, relative, sep, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
 import { postDir, assertProjectCwd } from "./path-resolver.mjs";
@@ -20,12 +20,13 @@ function localMaterial(root,path){
 }
 function main([slug,op,rawUrl,...args]){
   assertProjectCwd();
-  if(!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug??"")||!["find","record"].includes(op)||!rawUrl)
+  if(!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug??"")||!["find","record","manifest"].includes(op)||!rawUrl)
     throw Error("usage: source-cache.mjs <date-slug> find <url> | record <url> <material-relative-file> <method> <coverage> | manifest <results.json>");
   if(op==="manifest"){
+    if(args.length)throw Error("manifest accepts only <results.json> relative to post directory");
     const base=realpathSync(postDir(slug));
     const input=JSON.parse(readFileSync(resolve(base,rawUrl),"utf8"));
-    console.log(JSON.stringify(summarizeAcquisitionResults(Array.isArray(input)?input:input.results??[])));
+    console.log(JSON.stringify(summarizeAcquisitionResults(Array.isArray(input)?input:input.results??[],{baseDir:base})));
     return;
   }
   const url=urlKey(rawUrl),key=digest(url),base=realpathSync(postDir(slug)),root=resolve(base,"material");
@@ -64,39 +65,62 @@ function main([slug,op,rawUrl,...args]){
  * Summarize batch retrieval outcomes. Never treats partial success as full completion; only
  * retries failed/missing items on the next attempt and routes repeated failures to an alternate method.
  */
-export function summarizeAcquisitionResults(rows){
+export function summarizeAcquisitionResults(rows, { baseDir } = {}){
   const results=Array.isArray(rows)?rows:[];
   const byStatus={succeeded:[],failed:[],missing:[]};
   const seen=new Set();
+  const checkedFile=(relPath)=>{
+    if(typeof relPath!=="string"||!relPath.trim())return {ok:false,reason:"no local file path recorded"};
+    const root=baseDir?resolve(baseDir):process.cwd();
+    const abs=resolve(root,relPath);
+    const rel=relative(root,abs);
+    if(!rel||rel===".."||rel.startsWith(".."+sep)||isAbsolute(rel))return {ok:false,reason:"path escapes baseDir"};
+    try{
+      const st=lstatSync(abs);
+      if(!st.isFile())return {ok:false,reason:"not a regular file"};
+      if(st.size<=0)return {ok:false,reason:"empty file on disk"};
+      return {ok:true,path:abs,size_bytes:st.size};
+    }catch{return {ok:false,reason:"file not present on disk"};}
+  };
   for(const row of results){
-    const id=String(row?.id??row?.url??row?.path??"");
-    if(!id||seen.has(id))continue; // dedupe by item identity/url
+    const id=String(row?.id??row?.url??row?.path??"").trim();
+    if(!id||seen.has(id))continue;
     seen.add(id);
-    const ok=row?.status==="ok"||row?.status==="succeeded"||row?.ok===true;
-    const hasFile=row?.path?existsSync(row.path):true;
-    if(ok&&hasFile){
-      // Validate non-empty local file if a path is given (and existence checked synchronously).
-      const size=row?.bytes??(row?.path&&existsSync(row.path)?statSync(row.path).size:null);
-      if(size===0){byStatus.failed.push({id,reason:"empty file",http_status:row?.http_status??null});continue;}
-      byStatus.succeeded.push({id,path:row?.path??null,method:row?.method??null});
-    }else{
-      const reason=row?.reason??row?.error??(!hasFile?"file missing":"not downloaded");
-      byStatus.failed.push({id,reason:String(reason).slice(0,200),http_status:row?.http_status??null});
+    const declared=String(row?.status??"").toLowerCase();
+    const claimedOk=declared==="ok"||declared==="succeeded"||row?.ok===true;
+    // Missing / not downloaded is a distinct category from attempted-and-failed.
+    if(declared==="missing"||declared==="not_downloaded"||declared==="unattempted"){
+      byStatus.missing.push({id,reason:String(row?.reason??"not downloaded").slice(0,200)});
+      continue;
     }
+    if(claimedOk){
+      const disk=checkedFile(row?.path);
+      if(disk.ok){byStatus.succeeded.push({id,path:row.path,absolute_path:disk.path,verified_size_bytes:disk.size_bytes});}
+      else if(disk.reason==="file not present on disk"||disk.reason==="no local file path recorded"){
+        // Claimed downloaded but not on disk -> missing deliverable, never complete.
+        byStatus.missing.push({id,path:row?.path??null,reason:"claimed success but file missing on disk"});
+      }else{
+        byStatus.failed.push({id,path:row?.path??null,reason:disk.reason});
+      }
+      continue;
+    }
+    byStatus.failed.push({id,reason:String(row?.reason??row?.error??"download failed").slice(0,200),http_status:row?.http_status??null});
   }
-  const expectedCount=results.length===0?0:seen.size;
+  const expectedCount=seen.size;
   return {
     expected:expectedCount,
     succeeded:byStatus.succeeded.length,
     failed:byStatus.failed.length,
     missing:byStatus.missing.length,
-    complete:expectedCount>0&&byStatus.succeeded.length===expectedCount,
+    complete:expectedCount>0&&byStatus.succeeded.length===expectedCount&&byStatus.failed.length===0&&byStatus.missing.length===0,
+    succeeded_items:byStatus.succeeded,
     failures:byStatus.failed,
     missing_items:byStatus.missing,
-    instruction:byStatus.succeeded.length===expectedCount&&expectedCount>0
-      ?"All requested items verified on disk."
-      :`Only ${byStatus.succeeded.length}/${expectedCount} acquired. Retry ONLY the failed/missing items; for repeated 403/timeout switch to an evidence-backed alternate route or explicitly mark unverified in materials.md — never report full completion.`,
+    missing_ids:byStatus.missing.map(m=>m.id),
+    failed_ids:byStatus.failed.map(f=>f.id),
+    instruction:expectedCount>0&&byStatus.succeeded.length===expectedCount
+      ?"All requested items verified on disk as non-empty regular files."
+      :`Only ${byStatus.succeeded.length}/${expectedCount} verified on disk (${byStatus.failed.length} failed, ${byStatus.missing.length} missing). Retry ONLY missing/failed items; switch route after repeated 403/timeout or mark unverified — never report full completion.`,
   };
 }
-import { statSync } from "node:fs";
 if(import.meta.main){try{main(process.argv.slice(2));}catch(error){console.error("source-cache: "+error.message);process.exitCode=2;}}

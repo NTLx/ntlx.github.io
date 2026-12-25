@@ -26,7 +26,7 @@ const NATIVE_FAILURE_CLASSES = new Set([...FAILURE_CLASSES].filter(value => valu
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
 const handoffLogName = ".handoff-events.jsonl";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--reuse-source-images | --no-reuse-source-images] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
@@ -37,6 +37,8 @@ function parse(argv) {
     if(seen.has(k)) throw Error("duplicate option: "+k);
     seen.add(k);
     if(k==="--confirmed-draft"){o.confirmed=true;continue;}
+    if(k==="--reuse-source-images"){o.reuseSourceImages=true;continue;}
+    if(k==="--no-reuse-source-images"){o.reuseSourceImages=false;continue;}
     if(k==="--handoff-after-freeze"){o.handoff=true;continue;}
     if(k==="--handoff-after-visuals"){o.handoffVisuals=true;continue;}
     if(k==="--validator-passed"){o.validatorPassed=true;continue;}
@@ -86,19 +88,22 @@ function diagnostic(r){return [r.error,r.stderr,r.stdout].filter(Boolean).join("
 
 // Small errors are complete; large ones are preserved locally, with a bounded first page.
 function claimDiagnostic(base,coverage) {
-  // Write the FULL (un-truncated) diagnostic FIRST when large; slice only the first page returned.
   const full={code:coverage.diagnostic_code??"CLAIM_EVIDENCE_MISSING",owner:coverage.diagnostic_code&&coverage.diagnostic_code.startsWith("LEDGER_")?"research.understand":"draft",error:coverage.errors[0],
     issues:coverage.issues??[],groups:coverage.groups??[],uncovered_count:coverage.uncovered_count??0,group_count:coverage.group_count??(coverage.groups??[]).length,
     by_class:coverage.by_class??{},...(coverage.by_reason?{by_reason:coverage.by_reason}:{}),...(coverage.ledger_errors?{ledger_errors:coverage.ledger_errors}:{})};
-  const needsFile=JSON.stringify(full).length>10000;
+  // Build bounded first page; whenever ANY issue or candidate is dropped by slicing (not just size),
+  // persist the complete diagnostic file FIRST so no location is ever lost.
+  const mapCandidate=c=>({id:c.id,claim:c.claim,...(c.line?{line:c.line}:{}),...(c.reason?{reason:c.reason}:{})});
+  const groups=full.groups.slice(0,6).map(g=>({value:g.value,cls:g.cls,...(g.reason_code?{reason_code:g.reason_code}:{}),issues:(g.issues??[]).slice(0,4).map(i=>({line:i.line,column:i.column,sentence:(i.sentence??"").slice(0,160),...(i.phrase?{phrase:i.phrase.slice(0,80)}:{})})),candidates:(g.candidates??[]).slice(0,3).map(mapCandidate),ambiguous:Boolean(g.ambiguous)}));
+  const issues=full.issues.slice(0,12).map(i=>({...i,sentence:(i.sentence??"").slice(0,280),...(i.candidates?{candidates:i.candidates.slice(0,3).map(mapCandidate)}:{})}));
+  const droppedPositions = issues.length < full.issues.length || groups.length < full.groups.length
+    || full.groups.some((g, gi) => gi >= 6 || (g.issues??[]).length > 4 || (g.candidates??[]).length > 3 || (full.issues.find(x=>x.line===g.issues?.[0]?.line) && (g.candidates??[]).length > (issues.find(x=>x.line===g.issues?.[0]?.line)?.candidates?.length ?? 0)));
   let detailsPath=null;
-  if(needsFile){
+  if(droppedPositions || JSON.stringify(full).length>10000){
     detailsPath=resolve(base,".claim-diagnostic.json");
     writeFileSync(detailsPath,JSON.stringify(full,null,2)+"\n",{mode:0o600});
   }
-  const mapCandidate=c=>({id:c.id,claim:c.claim,...(c.line?{line:c.line}:{}),...(c.reason?{reason:c.reason}:{})});
-  const groups=full.groups.slice(0,6).map(g=>({value:g.value,cls:g.cls,...(g.reason_code?{reason_code:g.reason_code}:{}),issues:(g.issues??[]).slice(0,4).map(i=>({line:i.line,column:i.column,sentence:(i.sentence??"").slice(0,160),...(i.phrase?{phrase:i.phrase.slice(0,80)}:{})})),candidates:(g.candidates??[]).slice(0,3).map(mapCandidate),ambiguous:Boolean(g.ambiguous)}));
-  const result={...full,issues:full.issues.slice(0,12).map(i=>({...i,sentence:(i.sentence??"").slice(0,280),...(i.candidates?{candidates:i.candidates.slice(0,3).map(mapCandidate)}:{})})),groups};
+  const result={...full,issues,groups};
   if(detailsPath)result.details_file=detailsPath;
   return result;
 }
@@ -435,6 +440,7 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
     ...(action.capsule?{capsule:action.capsule}:{}),...(action.when?{when:action.when}:{}),
     ...(handoff?{handoff}:{}),
     ...(state?.update_existing?{update_existing:state.update_existing}:{}),
+    ...(state?.image_preferences?{explicit_user_preferences:{reuse_source_images:state.image_preferences.reuse_source_images}}:{}),
     ...(action.id==="build.layout"?buildLayoutConstraints(base,cursor):{}),
     ...(action.id==="build.layout"&&cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts,total_repairs:cursor.recovery.total_repairs,progress:cursor.recovery.progress,repair_allowed:cursor.recovery.repair_allowed,issues:cursor.recovery.active?.issues??[],diagnostic:cursor.recovery.history.find(x=>x.failure_class===cursor.recovery.failure_class)?.diagnostic}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
@@ -451,7 +457,7 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
     ...(action.id==="visuals.compress"?{compression_assessment:await assessCompressionCandidates(base)}:{}),
     ...(action.id==="visuals.illustrate"?{
       original_source_assets:collectOriginalSourceAssets(base),
-      reuse_guidance:"Prefer readable original evidence figures when they already explain the claim. Pass this preference, their paths and what each explains into native baoyu-article-illustrator's Q&A; do not select density yourself and do not override image_count. Only generate a new body image for an explanation gap not already covered by source figures or the lead infographic.",
+      reuse_guidance:"Project default is to prefer readable original evidence figures when they explain the claim (pass their paths and what each explains to native baoyu-article-illustrator). When action.explicit_user_preferences.reuse_source_images is present, that explicit user choice overrides the project default (e.g. false = do not force source-image reuse). Never select density yourself or override image_count. Generate new body images only for explanation gaps.",
     }:{}),
     ...(action.id==="research.collect"?{
       material_paths:{
@@ -479,6 +485,13 @@ async function main(o){
     if(!state&&!o.strategy)throw Error("initialize with --strategy reader-response|tutorial|news-digest");
     if(o.strategy&&state?.strategy&&state.strategy!==o.strategy)throw Error("existing strategy cannot be silently changed");
     state=initState(o.slug,o.strategy);
+    // Explicit user visual preference (distinct from project default). Once set, cannot be silently flipped
+    // in the same workspace without explicit user re-authorization.
+    if(o.reuseSourceImages!==undefined){
+      const prevPref=state.image_preferences;
+      if(prevPref&&prevPref.source==="explicit-user"&&prevPref.reuse_source_images!==o.reuseSourceImages)throw Error("explicit source-image preference already recorded; cannot be silently changed without explicit user re-authorization");
+      if(!prevPref||prevPref.source!=="explicit-user"){state.image_preferences={reuse_source_images:o.reuseSourceImages,source:"explicit-user"};saveState(o.slug,state);state=readState(o.slug);}
+    }
     // Authorized in-place update of an existing article. The identity is recorded once
     // and bound to the target path, original date, primary sources, original file digest
     // and authorized channels; changing the target later requires re-verification.
@@ -545,6 +558,7 @@ async function main(o){
       state=readState(o.slug);
       let step=nextStep(o.slug);
       if(o.handoff&&step===4&&state.last_complete_step===3&&!state.failed_step){
+        if(state.workflow_cursor?.pending&&state.workflow_cursor.revision!==revision)throw Error("unfinished task was issued by another workflow revision; finish or explicitly reconcile it before handoff");
         const vStage=stageFor(4),vRoute=selectActions(vStage,{slug:o.slug,state,postDir:base,channels:o.channels});
         if(handoffReadyCursor(state,vStage,firstSemanticAction(vRoute))){
           if(request)throw Error("no pending task at the freeze boundary");
@@ -554,7 +568,8 @@ async function main(o){
           const capsule = {status:"HANDOFF_READY",stage:"visuals",boundary:"after-freeze",slug:o.slug,project_root:repoRoot(),workdir:repoRoot(),post_dir:base,workflow_revision:revision,
             frozen_draft:resolve(base,"draft.md"),draft_sha256:state.step3_draft_sha256,artifact_identity_verified:true,
             ...(state.update_existing?{update_existing:state.update_existing}:{}),
-            user_preferences:{reuse_readable_source_images_first:true},
+            explicit_user_preferences:{reuse_source_images:state.image_preferences?.source==="explicit-user"?state.image_preferences.reuse_source_images:null},
+            visual_preference_policy:{project_default:"prefer readable original source figures when they explain the claim",note:"Project default applies only when explicit_user_preferences.reuse_source_images is null; when true/false is present it is the user's explicit instruction and must override the project default."},
             channels:o.channels,resume_argv:resumeArgv,
             observability:{event_recorded:"capsule-issued (not proof that context history was cleared)",handoff_log:resolve(base,handoffLogName),host_context_recycled:"observable only by the receiving Harness (measure first post-resume input tokens)"},
             task_cleanup:"Before handing off, cancel obsolete background tasks owned by this run via their native task handles; never cancel tasks with external writes or unknown outcomes, and never kill by process name.",
@@ -564,6 +579,7 @@ async function main(o){
         }
       }
       if(o.handoffVisuals&&step===5&&state.last_complete_step===4&&!state.failed_step){
+        if(state.workflow_cursor?.pending&&state.workflow_cursor.revision!==revision)throw Error("unfinished task was issued by another workflow revision; finish or explicitly reconcile it before handoff");
         const bStage=stageFor(5),bRoute=selectActions(bStage,{slug:o.slug,state,postDir:base,channels:o.channels});
         if(handoffReadyCursor(state,bStage,firstSemanticAction(bRoute))){
           if(request)throw Error("no pending task at the visual boundary");
@@ -575,7 +591,8 @@ async function main(o){
           const capsule = {status:"HANDOFF_READY",stage:"build",boundary:"after-visuals",slug:o.slug,project_root:repoRoot(),workdir:repoRoot(),post_dir:base,workflow_revision:revision,
             visual_draft:resolve(base,"visual-draft.md"),visual_identity:state.step4_visual_identity,artifact_identity_verified:true,
             ...(state.update_existing?{update_existing:state.update_existing}:{}),
-            user_preferences:{reuse_readable_source_images_first:true},
+            explicit_user_preferences:{reuse_source_images:state.image_preferences?.source==="explicit-user"?state.image_preferences.reuse_source_images:null},
+            visual_preference_policy:{project_default:"prefer readable original source figures when they explain the claim",note:"Project default applies only when explicit_user_preferences.reuse_source_images is null; when true/false is present it is the user's explicit instruction and must override the project default."},
             channels:o.channels,resume_argv:resumeArgv,
             observability:{event_recorded:"capsule-issued (not proof that context history was cleared)",handoff_log:resolve(base,handoffLogName),host_context_recycled:"observable only by the receiving Harness (measure first post-resume input tokens)"},
             task_cleanup:"Before handing off, cancel obsolete background tasks owned by this run via their native task handles; never cancel tasks with external writes or unknown outcomes, and never kill by process name.",

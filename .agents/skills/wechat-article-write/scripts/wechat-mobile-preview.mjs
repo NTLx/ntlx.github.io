@@ -258,7 +258,17 @@ async function inspectWidthInNewTarget(cdp, cssWidth, pageUrl, outDir) {
   }
 }
 
+export function validatePreviewWidths(widths) {
+  if (!Array.isArray(widths) || widths.length === 0) throw new Error("widths must be a non-empty array of integers (default [375, 390])");
+  if (widths.length > 8) throw new Error("at most 8 viewport widths allowed per check");
+  for (const w of widths) {
+    if (typeof w !== "number" || !Number.isInteger(w) || w < 320 || w > 768) throw new Error(`invalid viewport width ${w}: expected integer in 320..768 CSS px`);
+  }
+  return [...new Set(widths)];
+}
+
 export async function checkMobilePreview(htmlPath, { widths = [375, 390], outDir = null } = {}) {
+  widths = validatePreviewWidths(widths);
   const abs = resolve(htmlPath);
   if (!existsSync(abs)) return { ok: false, mode: "error", error: "HTML file not found: " + abs };
   const html = readFileSync(abs, "utf8");
@@ -292,6 +302,9 @@ export async function checkMobilePreview(htmlPath, { widths = [375, 390], outDir
       if (r.page_horizontal_overflow) issues.push(`horizontal overflow at ${r.viewport_css_px}px (scrollWidth=${r.document_scroll_width}px)`);
       if (r.overflowing_elements?.length) issues.push(`${r.overflowing_elements.length}+ non-scrolling elements exceed ${r.viewport_css_px}px viewport (first: <${r.overflowing_elements[0].tag}> width=${r.overflowing_elements[0].width}px)`);
       if (r.unloaded_images?.length) issues.push(`${r.unloaded_images.length} images failed to load at ${r.viewport_css_px}px`);
+    }
+    if (results.length !== widths.length || widths.some((w, i) => results[i]?.viewport_css_px !== w)) {
+      issues.push("not all requested viewport widths produced matching measurements");
     }
     return {
       ok: issues.length === 0,
@@ -329,7 +342,20 @@ if (import.meta.main) {
     process.exit(1);
   }
   const wIdx = args.indexOf("--widths");
-  const widths = wIdx >= 0 ? String(args[wIdx + 1]).split(",").map(Number).filter(n => Number.isInteger(n) && n >= 320 && n <= 768) : [375, 390];
+  let widths = [375, 390];
+  try {
+    if (wIdx >= 0) {
+      const raw = args[wIdx + 1];
+      if (raw === undefined) throw new Error("--widths requires comma-separated integers in 320..768");
+      widths = raw.split(",").map(s => s.trim()).filter(Boolean).map(Number);
+      // Reject non-numeric tokens like 'abc' explicitly rather than filtering to empty.
+      if (String(raw).split(",").some(t => !Number.isFinite(Number(t.trim())))) throw new Error(`non-numeric width in "${raw}"`);
+    }
+    widths = validatePreviewWidths(widths);
+  } catch (e) {
+    process.stderr.write(`wechat-mobile-preview: ${e.message}\n`);
+    process.exit(1);
+  }
   const oIdx = args.indexOf("--out");
   const outDir = oIdx >= 0 ? resolve(args[oIdx + 1]) : resolve(dirname(resolve(file)), ".review-previews");
   const result = await checkMobilePreview(file, { widths, outDir });

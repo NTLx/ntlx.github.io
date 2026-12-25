@@ -34,7 +34,9 @@ bun run .agents/skills/wechat-article-write/scripts/advance.mjs <date-slug> --st
 
 On resume omit `--strategy`. Add `--channels blog,wechat`, `--channels blog`, or `--channels wechat`
 only for user-authorized publication; keep that scope on every call. Omit channels to stop at
-READY_FOR_PUBLICATION. Use `--through research|draft|humanization|visuals|build` for a partial task.
+READY_FOR_PUBLICATION. Use `--through research|draft|humanization|visuals|build` for a partial task. Record an explicit user
+choice on original-image reuse with `--reuse-source-images` or `--no-reuse-source-images` (persisted separately from
+the project default and preserved across handoffs).
 The controller runs registered deterministic commands itself; it returns one semantic task at a time.
 Semantic actions declare action-scoped references; no fallback to stage-wide context.
 Two context boundaries are default checkpoints: the first semantic task after Step 3 (freeze)
@@ -51,7 +53,8 @@ flag. Choose the mode matching this Harness's real capability and the context al
 For a fresh-context handoff call `--handoff-after-freeze` (or `--handoff-after-visuals`) before executing
 the boundary task. HANDOFF_READY returns verified artifact hashes, workflow_revision and exact
 resume_argv (which never includes the handoff flag). Transfer only this capsule, actual user authorization
-(including --channels / --update-existing scope and reuse-original-image preference), workdir and outstanding
+(including --channels / --update-existing scope and any explicit --reuse-source-images or --no-reuse-source-images
+choice persisted in state.image_preferences), workdir and outstanding
 requirements. Before switching, settle or cancel obsolete background tasks owned by this run (never ones
 with external writes or unknown outcomes). The receiving context re-runs resume_argv from project_root.
 HANDOFF_READY proves only that a capsule was issued (logged privately in `.handoff-events.jsonl`), never
