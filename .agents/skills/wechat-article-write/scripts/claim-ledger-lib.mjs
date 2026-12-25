@@ -418,7 +418,9 @@ export function uncoveredClaims(draftText, rows) {
     if(side.length<=needle.length&&/^[0-9.,%]*(?:个百分点|万|亿|千|百|PB|TB|GB|MB|KB|倍|家|人|名|个|台|次|年|月|天|周|个月|小时|分钟|秒)?$/u.test(side))return false;
     const at=sideStart(claim,side);
     if(at<0)return false;
-    const left=claim.context.slice(0,at);
+    // Keep omitted qualifiers local to this match. An earlier independent
+    // subject's negation or approximation does not qualify this subject.
+    const left=precedingSubject(claim.context,at);
     // Direction sign: if a sign immediately precedes the claim token, the side must include
     // that sign with the token (a positive phrase cannot cover -29%).
     const beforeChar=claim.context[claim.offset-1];
@@ -426,8 +428,7 @@ export function uncoveredClaims(draftText, rows) {
       if(!side.includes(beforeChar+needle))return false;
     }
     // Approximation qualifier immediately before or after the token must be preserved.
-    const beforeToken=claim.context.slice(0,claim.offset);
-    if(APPROX_RE.test(beforeToken)&&!APPROX_RE.test(side))return false;
+    if(APPROX_RE.test(left)&&!APPROX_RE.test(side))return false;
     const afterToken=claim.context.slice(claim.offset+needle.length);
     const postfix=APPROX_POSTFIX_RE.exec(afterToken);
     if(postfix&&!side.includes(postfix[0]))return false;
@@ -439,7 +440,7 @@ export function uncoveredClaims(draftText, rows) {
     }
     // Negation: a negation before the side (e.g. `用户数不再增长29%`) must be preserved by
     // the side; a negation only in the side is fine when the sentence includes it. A
-    // negation in a different, later segment does not taint this match.
+    // negation in a different segment does not taint this match.
     const leftNeg=NEGATION_RE.test(left);
     const sideNeg=NEGATION_RE.test(side);
     if(leftNeg&&!sideNeg)return false;

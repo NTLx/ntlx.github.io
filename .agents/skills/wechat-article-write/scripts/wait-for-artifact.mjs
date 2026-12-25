@@ -78,21 +78,28 @@ export async function waitForArtifact({
   while (true) {
     // 1) Authoritative completion receipt.
     const receipt = readCompletionReceipt(target);
+    if (receipt || existsSync(completionReceiptPath(target))) {
+      lastSignature = null;
+      stable = 0;
+    }
     if (receipt && receipt.taskId === taskId && existsSync(target)) {
       const currentDigest = digestFile(target);
       if (receipt.sha256 && currentDigest === receipt.sha256) {
         let valid = false;
         try { valid = await Promise.resolve(checkComplete(target)); } catch { valid = false; }
-        if (valid) return { status: "ready", target, taskId, via: "receipt", sha256: currentDigest };
-        lastReason = "receipt-digest-ok-but-invalid";
+        if (valid && digestFile(target) === currentDigest) {
+          return { status: "ready", target, taskId, via: "receipt", sha256: currentDigest };
+        }
+        lastReason = valid ? "receipt-digest-mismatch" : "receipt-digest-ok-but-invalid";
       } else {
         lastReason = "receipt-digest-mismatch";
       }
     } else if (receipt && receipt.taskId !== taskId) {
       lastReason = "receipt-other-task";
-    }
-    // 2) Fallback: matching task-id + content changed + valid + stable.
-    if (existsSync(target)) {
+    } else if (existsSync(completionReceiptPath(target))) {
+      lastReason = receipt ? "receipt-target-missing" : "receipt-invalid";
+    } else if (existsSync(target)) {
+      // Only when no receipt exists. Never downgrade conflicting evidence.
       const identity = artifactTaskId(target);
       if (identity !== taskId) {
         lastReason = identity ? `stale-identity:${identity}` : "missing-identity";
@@ -111,7 +118,10 @@ export async function waitForArtifact({
           if (valid) {
             if (sig === lastSignature) stable += 1; else stable = 0;
             lastSignature = sig;
-            if (stable >= 1) return { status: "ready", target, taskId: identity, via: "content-change", sha256: currentDigest };
+            if (stable >= 1 && !existsSync(completionReceiptPath(target)) &&
+                artifactTaskId(target) === taskId && digestFile(target) === currentDigest) {
+              return { status: "ready", target, taskId: identity, via: "content-change", sha256: currentDigest };
+            }
             lastReason = "stabilizing";
           } else {
             lastReason = "invalid-or-partial";

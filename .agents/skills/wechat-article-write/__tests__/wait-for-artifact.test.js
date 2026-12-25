@@ -115,3 +115,20 @@ test("wait-for-artifact: an mtime-only touch of the old image is not accepted", 
     expect(result.status).not.toBe("ready");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("wait-for-artifact: a conflicting receipt is never downgraded to the content-change fallback", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wait-artifact-"));
+  try {
+    const target = join(dir, "cover.png");
+    const sha = (b) => createHash("sha256").update(b).digest("hex");
+    writeFileSync(target, PNG);
+    writeFileSync(target + ".task-id", "t");
+    const timer = setTimeout(() => {
+      writeFileSync(target, PNG_BLUE);
+      writeFileSync(target + ".done.json", JSON.stringify({ taskId: "t", sha256: sha(PNG) }));
+    }, 60);
+    const result = await waitForArtifact({ target, taskId: "t", timeoutMs: 300, pollMs: 20 });
+    clearTimeout(timer);
+    expect(result.status).not.toBe("ready");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

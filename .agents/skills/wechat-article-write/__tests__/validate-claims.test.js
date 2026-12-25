@@ -370,3 +370,11 @@ test("R4 round-4: negation with 再, 也-subject, and full multi-number evidence
   // Negated full sentence still passes when registered in full.
   expect(checkClaimCoverage("甲没有再增加20人",L('- 甲没有再增加20人 ← x')).ok).toBe(true);
 });
+
+test("R4 round-5: negation and approximation are constrained to the local preceding subject",()=>{
+  const rows = (items) => `## 允许援引的事实\n` + items.map((s, i) => `- ${s} ← 合成证据${i}`).join("\n") + "\n";
+  expect(checkClaimCoverage("甲未增长29%，乙增长15%", rows(["甲未增长29%", "乙增长15%"]), { all: true }).ok).toBe(true);
+  expect(checkClaimCoverage("乙增长15%，甲未增长29%", rows(["甲未增长29%", "乙增长15%"]), { all: true }).ok).toBe(true);
+  expect(checkClaimCoverage("甲约有20人，乙有30人", rows(["甲约有20人", "乙有30人"]), { all: true }).ok).toBe(true);
+  expect(checkClaimCoverage("乙有30人，甲约有20人", rows(["甲约有20人", "乙有30人"]), { all: true }).ok).toBe(true);
+});
