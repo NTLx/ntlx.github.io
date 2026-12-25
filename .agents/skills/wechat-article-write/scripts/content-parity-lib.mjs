@@ -152,7 +152,12 @@ function maskHtmlCommentsOutsideFences(body) {
  * substantive H2.
  */
 export function extractSubstantiveMarkdownBlockEntries(markdown) {
-  const body = maskHtmlCommentsOutsideFences(extractBody(markdown));
+  const fullText = String(markdown ?? "");
+  const body = maskHtmlCommentsOutsideFences(extractBody(fullText));
+  // Source line offset of the body relative to the original file, so block `lines`
+  // point back into article-wechat-source.md.
+  const bodyOffsetInFile = Math.max(0, fullText.length - body.length);
+  const lineAtOffset = (offset) => fullText.slice(0, bodyOffsetInFile + offset).split("\n").length;
   const sections = collectSubstantiveSections(body);
   const sectionIndexAt = (offset) => sections.filter((section) => section.start <= offset).length;
   const entries = [];
@@ -170,12 +175,13 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
       kind: "paragraph",
       display_text: rawText.replace(/\s+/gu, " ").trim(),
       section_index: sectionIndexAt(paragraphStart),
+      lines: [lineAtOffset(paragraphStart), lineAtOffset(offset)],
     });
     paragraph = [];
   };
   const flushCode = () => {
     const text = codeLines.join("\n").replace(/\r\n?/gu, "\n");
-    if (text.trim()) entries.push({ text, kind: "code", section_index: sectionIndexAt(codeStart) });
+    if (text.trim()) entries.push({ text, kind: "code", section_index: sectionIndexAt(codeStart), lines: [lineAtOffset(codeStart), lineAtOffset(offset)] });
     codeLines = [];
   };
   for (const rawLine of body.match(/[^\r\n]*(?:\r?\n|$)/gu) ?? []) {
@@ -216,6 +222,7 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
         kind: "list",
         display_text: line.replace(/^(?:[-*+]\s+|\d+[.)]\s+)/u, "").trim(),
         section_index: sectionIndexAt(lineStart),
+        lines: [lineAtOffset(lineStart), lineAtOffset(lineStart)],
       });
       continue;
     }

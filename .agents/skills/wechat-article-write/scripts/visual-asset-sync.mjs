@@ -2,7 +2,9 @@
  * Validate all mappings before editing, then use idempotent moves and AST image spans.
  */
 import {existsSync,readFileSync,writeFileSync,mkdirSync,renameSync,realpathSync,lstatSync,statSync} from "node:fs";
+import {createHash} from "node:crypto";
 import {resolve,relative,dirname,basename,extname} from "node:path";
+const sha256=path=>createHash("sha256").update(readFileSync(path)).digest("hex");
 import {collectVisualImages,assertVisualTextParity} from "./visual-draft-lib.mjs";
 import {imageMime} from "./image-asset-lib.mjs";
 export function syncCompressionResults(base){
@@ -33,18 +35,71 @@ export function syncCompressionResults(base){
     if(existsSync(target)||[...moves.values()].includes(target))throw Error("candidate collision: "+target);
     moves.set(path,target);
   }
+  const skipped=[];
+  const byproducts=[];
   for(const row of rows){
     const a=checkedPath(row?.input),b=checkedPath(row?.output);
     if(dirname(a.path)!==dirname(b.path)||outputs.has(b.rel)||mapping.has(a.rel))throw Error("ambiguous compression mapping");
+    const samePath=a.path===b.path;
+    const sameExt=extname(a.path).toLowerCase()===extname(b.path).toLowerCase();
+    if(samePath){
+      // In-place native compression. A pre-compression digest and a recoverable backup are
+      // required to prove the original is retained.
+      if(!existsSync(b.path))throw Error("compression output does not match native result: "+b.rel);
+      if(!row.inputSha256)throw Error("in-place compression requires a pre-compression inputSha256 to prove the original is recoverable: "+a.rel);
+      const ext=extname(a.path);
+      const backupPath=a.path.slice(0,-ext.length)+"_original"+ext;
+      const backupCandidates=[backupPath,resolve(candidates,basename(backupPath))];
+      const backup=backupCandidates.find(p=>existsSync(p)&&lstatSync(p).isFile()&&sha256(p)===row.inputSha256);
+      if(!backup)throw Error("in-place compression original backup not found (expected sha256 "+row.inputSha256+"): "+a.rel);
+      const knownSize=row.inputSize;
+      if(knownSize!==undefined&&statSync(backup).size!==knownSize)throw Error("in-place compression original size mismatch: "+a.rel);
+      const currentSha=sha256(b.path);
+      // Already restored by a previous run (current bytes equal the original): idempotent skip.
+      if(sameExt&&currentSha===row.inputSha256){skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original retained"});continue;}
+      if(row.outputSha256&&currentSha!==row.outputSha256)throw Error("in-place compression output digest changed after native result: "+b.rel);
+      if(!imageMime(b.path)||statSync(b.path).size!==row.outputSize)throw Error("compression output does not match native result: "+b.rel);
+      // Compare the actual output size against the measured backup size (not the file that
+      // was overwritten). No-benefit same-format output restores the original and is skipped.
+      if(sameExt&&statSync(b.path).size>=statSync(backup).size){
+        writeFileSync(b.path,readFileSync(backup));
+        skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original restored"});
+        continue;
+      }
+    }else{
+      if(!existsSync(b.path)){
+        // A previous run may have already moved this known no-benefit byproduct to candidates.
+        const moved=resolve(candidates,basename(b.path));
+        if(existsSync(moved)&&lstatSync(moved).isFile()&&row.outputSize===statSync(moved).size&&!mapping.has(a.rel)){
+          skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original retained"});continue;
+        }
+        throw Error("compression output does not match native result: "+b.rel);
+      }
+      if(!imageMime(b.path)||statSync(b.path).size!==row.outputSize)throw Error("compression output does not match native result: "+b.rel);
+      const outputSize=statSync(b.path).size;
+      const inputSize=existsSync(a.path)?statSync(a.path).size:null;
+      if(inputSize!==null&&sameExt&&outputSize>=inputSize){
+        // No benefit: keep the original; treat this known byproduct output as a candidate
+        // (move it out of imgs/ top level) so downstream unreferenced-raster checks stay clean.
+        byproducts.push(b);
+        skipped.push({input:a.rel,output:b.rel,reason:"no size benefit; original retained"});
+        continue;
+      }
+      if(inputSize!==null&&!sameExt&&outputSize>=inputSize){
+        if(!row.formatCompatReason)throw Error("format change increases size without an explicit reason; keep original or supply formatCompatReason: "+b.rel);
+      }
+    }
     outputs.add(b.rel);mapping.set(a.rel,b.rel);
-    if(!existsSync(b.path)||!imageMime(b.path)||statSync(b.path).size!==row.outputSize)throw Error("compression output does not match native result: "+b.rel);
     if(a.rel.startsWith("imgs/")){
       if(!images.some(i=>i.src===a.rel||i.src===b.rel))throw Error("compression mapping is not a referenced image: "+a.rel);
       if(a.rel!==b.rel&&images.some(i=>i.src===a.rel)&&images.some(i=>i.src===b.rel))throw Error("compression would merge distinct referenced images");
     }else if(!/^cover\.(png|jpg)$/u.test(b.rel))throw Error("invalid final cover");
-    if(a.path!==b.path)move(a.path);
-    const ext=extname(a.path);move(a.path.slice(0,-ext.length)+"_original"+ext);
+    if(!samePath){
+      move(a.path);
+      const ext=extname(a.path);move(a.path.slice(0,-ext.length)+"_original"+ext);
+    }
   }
+  for(const p of byproducts)move(p.path);
   for(const from of moves.keys())if(outputs.has(relative(base,from)))throw Error("compression mapping would move a final output");
   let next=visual;
   for(const i of images.slice().reverse()){
@@ -64,5 +119,5 @@ export function syncCompressionResults(base){
   for(const [from,to] of moves)renameSync(from,to);
   if(next!==visual)writeFileSync(visualPath,next);
   if(outline!==previousOutline)writeFileSync(outlinePath,outline);
-  return {changed:moves.size+Number(next!==visual)+Number(outline!==previousOutline)};
+  return {changed:moves.size+Number(next!==visual)+Number(outline!==previousOutline),...(skipped.length?{skipped}:{})};
 }

@@ -20,9 +20,15 @@ const args = process.argv.slice(2);
 const slug = args.find((arg) => !arg.startsWith("--"));
 const json = args.includes("--json");
 const all = args.includes("--all");
+const suggest = args.includes("--suggest");
+const unknownFlags = args.filter((arg) => arg.startsWith("--") && !["--json", "--all", "--suggest"].includes(arg));
+if (unknownFlags.length) {
+  process.stderr.write(`validate-claims: unknown flag ${unknownFlags[0]}\n`);
+  process.exit(1);
+}
 
 if (!slug) {
-  process.stderr.write("usage: validate-claims.mjs <date-slug> [--json] [--all]\n");
+  process.stderr.write("usage: validate-claims.mjs <date-slug> [--json] [--all] [--suggest]\n");
   process.exit(1);
 }
 
@@ -32,14 +38,27 @@ const briefPath = resolve(dir, "understanding-brief.md");
 
 function fail(message, extra = {}) {
   if (json) process.stdout.write(JSON.stringify({ slug, ok: false, errors: [message], ...extra }) + "\n");
-  else process.stderr.write(`validate-claims: FAIL - ${message}\n`);
+  else {
+    process.stderr.write(`validate-claims: FAIL - ${message}\n`);
+    // Human-readable grouped diagnostics so --suggest is useful without --json.
+    for (const group of extra.groups ?? []) {
+      process.stderr.write(`  [${group.value}] (${group.cls})\n`);
+      for (const issue of group.issues ?? []) {
+        process.stderr.write(`    line ${issue.line}:${issue.column} "${issue.sentence}"\n`);
+      }
+      for (const cand of group.candidates ?? []) {
+        process.stderr.write(`    candidate${cand.id ? " [" + cand.id + "]" : ""}: ${cand.claim} — ${cand.reason}${cand.ambiguous ? " (ambiguous: re-check)" : ""}\n`);
+      }
+      if (!(group.candidates ?? []).length) process.stderr.write("    no candidate: re-check the primary source\n");
+    }
+  }
   process.exit(2);
 }
 
 if (!existsSync(draftPath)) fail(`draft.md missing: ${draftPath}`);
 if (!existsSync(briefPath)) fail(`understanding-brief.md missing: ${briefPath}`);
 
-const result = {slug,...checkClaimCoverage(readFileSync(draftPath,"utf8"),readFileSync(briefPath,"utf8"),{all})};
+const result = {slug,...checkClaimCoverage(readFileSync(draftPath,"utf8"),readFileSync(briefPath,"utf8"),{all,suggest})};
 if (!result.ok) {
   const {slug:_,ok,errors,...extra}=result;
   fail(errors[0],extra);

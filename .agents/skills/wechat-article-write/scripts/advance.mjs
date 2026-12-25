@@ -11,8 +11,10 @@ import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STR
 import { assertFinalizedArtifactFreshness, assertStep4Freshness, sha256File } from "./artifact-integrity-lib.mjs";
 import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "./humanizer-body-lib.mjs";
 import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
+import { resolveUpdateTarget, buildUpdateIdentity, updateIdentityProblem, existingArtifactMismatch } from "./same-source-lib.mjs";
+import { extractPrimarySourceUrlsFromMaterials, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet } from "./source-provenance-lib.mjs";
 import { validateLeadPlacement, validateIllustratorCompletion, collectVisualImages, assertUsableRaster } from "./visual-draft-lib.mjs";
-import { extractBody } from "./frontmatter-lib.mjs";
+import { extractBody, parseFrontmatter } from "./frontmatter-lib.mjs";
 import { registeredGzhThemes } from "./gzh-fidelity-lib.mjs";
 import { assertCoverPixelAspect } from "./image-asset-lib.mjs";
 import { syncCompressionResults } from "./visual-asset-sync.mjs";
@@ -23,7 +25,7 @@ const FAILURE_CLASSES = new Set(["native-validator/content","native-validator/st
 const NATIVE_FAILURE_CLASSES = new Set([...FAILURE_CLASSES].filter(value => value.startsWith("native-validator/")));
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
@@ -37,15 +39,17 @@ function parse(argv) {
     if(k==="--handoff-after-freeze"){o.handoff=true;continue;}
     if(k==="--handoff-after-visuals"){o.handoffVisuals=true;continue;}
     if(k==="--validator-passed"){o.validatorPassed=true;continue;}
-    if(!["--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id","--native-mode"].includes(k)) throw Error("unknown option: "+k);
+    if(!["--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id","--native-mode","--update-existing"].includes(k)) throw Error("unknown option: "+k);
     const v=rest.shift();if(!v||v.startsWith("--"))throw Error("missing value for "+k);
     if(k==="--channels")o.channels=v.split(",").sort();
     else if(k==="--media-id")o.mediaId=v;
     else if(k==="--native-mode")o.nativeMode=v;
     else if(k==="--failure-class")o.failureClass=v;
+    else if(k==="--update-existing")o.updateExisting=v;
     else if(k==="--diagnostic")o.diagnostic=v.replace(/\s+/gu," ").trim().slice(0,1000);
     else o[k.slice(2)]=v;
   }
+  if(o.updateExisting&&!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(o.updateExisting))throw Error("invalid --update-existing blog slug (ASCII kebab-case required)");
   if(o.channels.some(c=>!["blog","wechat"].includes(c))||new Set(o.channels).size!==o.channels.length)throw Error("invalid channels");
   if(o.strategy&&!STRATEGIES.includes(o.strategy))throw Error("invalid strategy");
   if(o.through&&!workflow.stages.some(s=>s.id===o.through&&s.id!=="publish"))throw Error("invalid through stage");
@@ -80,11 +84,13 @@ function runCommand(action,args=action.args) {
 function diagnostic(r){return [r.error,r.stderr,r.stdout].filter(Boolean).join("\n").trim().slice(-2400)||"command failed: "+r.code;}
 // Small errors are complete; large ones are preserved locally, with a bounded first page.
 function claimDiagnostic(base,coverage) {
-  const result={code:"CLAIM_EVIDENCE_MISSING",owner:"draft",error:coverage.errors[0],issues:coverage.issues??[],uncovered_count:coverage.uncovered_count??0,by_class:coverage.by_class??{}};
+  const groups=(coverage.groups??[]).slice(0,6).map(g=>({value:g.value,cls:g.cls,issues:(g.issues??[]).slice(0,3).map(i=>({line:i.line,column:i.column,sentence:(i.sentence??"").slice(0,160)})),candidates:(g.candidates??[]).slice(0,3).map(c=>({id:c.id,claim:c.claim})),ambiguous:Boolean(g.ambiguous)}));
+  const result={code:"CLAIM_EVIDENCE_MISSING",owner:"draft",error:coverage.errors[0],issues:coverage.issues??[],groups,uncovered_count:coverage.uncovered_count??0,by_class:coverage.by_class??{},...(coverage.ledger_errors?{ledger_errors:coverage.ledger_errors}:{})};
   if(JSON.stringify(result).length>10000){
     const path=resolve(base,".claim-diagnostic.json");
     writeFileSync(path,JSON.stringify(result,null,2)+"\n",{mode:0o600});
     result.issues=result.issues.slice(0,12).map(i=>({...i,sentence:i.sentence.slice(0,280)}));
+    result.groups=result.groups.slice(0,8);
     result.details_file=path;
   }
   return result;
@@ -102,7 +108,28 @@ function issueIdsOf(issues) {
 function issueSignature(ids) {
   return [...new Set(ids)].sort().join("\u0001").slice(0, 1200);
 }
-function recordLayoutFailure(cursor, failureClass, diagnostic = "", issues = []) {
+// Identify the inputs a layout diagnosis was produced against so a later query can tell
+// whether the file Main edited is the file that was diagnosed. Only hashes are stored.
+function layoutInputDigest(base) {
+  const cleanPattern = /^article-wechat-source_排版_(.+)\(([^()]+)\)\.html$/u;
+  const cleanNames = existsSync(base) ? readdirSync(base).filter(name => cleanPattern.test(name) && !name.endsWith("_预览.html")).sort() : [];
+  const previewNames = existsSync(base) ? readdirSync(base).filter(name => /^article-wechat-source_排版_.+_预览\.html$/u.test(name)).sort() : [];
+  const hash = rel => existsSync(resolve(base, rel)) ? sha256File(resolve(base, rel)) : null;
+  return {
+    clean_html: cleanNames.length === 1 ? cleanNames[0] : cleanNames.length > 1 ? cleanNames.join("|") : null,
+    preview_html: previewNames.length === 1 ? previewNames[0] : previewNames.length > 1 ? previewNames.join("|") : null,
+    clean_sha256: cleanNames.length === 1 ? hash(cleanNames[0]) : null,
+    preview_sha256: previewNames.length === 1 ? hash(previewNames[0]) : null,
+    frozen_source_sha256: hash("article-wechat-source.md"),
+    final_html_sha256: hash("article-wechat.html"),
+  };
+}
+function layoutInputsChanged(previous, current) {
+  if (!previous) return false;
+  return ["clean_sha256", "preview_sha256", "frozen_source_sha256", "final_html_sha256"]
+    .some(key => (previous[key] ?? null) !== (current[key] ?? null));
+}
+function recordLayoutFailure(cursor, failureClass, diagnostic = "", issues = [], inputs = null) {
   if (!FAILURE_CLASSES.has(failureClass)) throw Error("unknown layout failure class: " + failureClass);
   const ids = issueIdsOf(issues);
   const signature = ids.length ? issueSignature(ids) : "";
@@ -141,6 +168,7 @@ function recordLayoutFailure(cursor, failureClass, diagnostic = "", issues = [])
     signature,
     failure_class: failureClass,
     diagnostic: record.diagnostic,
+    ...(inputs ? { inputs } : {}),
   };
   cursor.recovery = {
     owner: "build.layout",
@@ -200,6 +228,47 @@ function recoveryBlockedMessage(recovery) {
   }
   return "the layout Gate rejected the output and no owner-local repair is allowed; stop and report BLOCKED.";
 }
+// Unified status for a failed layout Gate: whether the current files still match the
+// inputs the last diagnosis was computed against, how many attempts remain, and the exact
+// next command in the project root. Read-only: no cursor or state is modified.
+function layoutRecoveryStatus(base, cursor, slug, channels) {
+  const r = cursor.recovery;
+  const current = layoutInputDigest(base);
+  const previous = r.active?.inputs ?? null;
+  const changed = layoutInputsChanged(previous, current);
+  const remaining = Math.max(0, MAX_LAYOUT_REPAIRS - r.total_repairs);
+  const allowed = r.repair_allowed === true && remaining > 0;
+  const frozenChanged = Boolean(previous) && (previous.frozen_source_sha256 ?? null) !== current.frozen_source_sha256;
+  const nextStep = slug
+    ? ["bun", "run", resolve(skillDir, "scripts", "advance.mjs"), slug, ...(channels.length ? ["--channels", channels.join(",")] : [])]
+    : null;
+  const repairArgs = nextStep ? ["bun", "run", resolve(skillDir, "scripts", "advance.mjs"), slug, "--repair", "build.layout", ...(channels.length ? ["--channels", channels.join(",")] : [])] : null;
+  const canRepair = allowed && !frozenChanged;
+  const budgetExhausted = remaining <= 0;
+  const responsible = frozenChanged ? "upstream" : "build.layout";
+  return {
+    problem_code: "GZH_LAYOUT_BLOCKED",
+    responsible_action: responsible,
+    failed_action: cursor.failed,
+    failure_class: r.failure_class,
+    progress: r.progress,
+    repair_allowed: canRepair,
+    repair_attempts: r.attempts,
+    total_repairs: r.total_repairs,
+    remaining_repairs: remaining,
+    input_changed: changed,
+    input_summary: { current, diagnosed: previous },
+    ...(changed && !frozenChanged ? { freshness: "FILE_CHANGED_NOT_REVALIDATED", message: "文件已变，上次诊断尚未重验" } : {}),
+    ...(frozenChanged ? { freshness: "UPSTREAM_FROZEN_INPUT_CHANGED", message: "冻结转写输入已变化，交还上游 owner，不在此处局部修复", next_step: ["bun","run",resolve(skillDir,"scripts","advance.mjs"),slug].filter(Boolean).join(" ") } : {}),
+    retryable: canRepair,
+    ...(canRepair ? { retry_args: repairArgs, retry_command: repairArgs?.join(" ") } : {}),
+    workdir: repoRoot(),
+    issues: r.active?.issues ?? [],
+    diagnostic: { owner: "build.layout", progress: r.progress, failure_class: r.failure_class, issues: r.active?.issues ?? [], summary: r.history.find(x => x.failure_class === r.failure_class)?.diagnostic },
+    ...(budgetExhausted ? { stop_reason: "repair budget exhausted" } : {}),
+    ...(nextStep && !frozenChanged ? { next_step: nextStep.join(" ") } : {}),
+  };
+}
 function validateCursor(c,stage) {
   if(!c||c.stage!==stage.id||c.revision!==revision||!Number.isInteger(c.index)||c.index<0||c.index>stage.actions.length)throw Error("invalid or outdated workflow cursor; preserve state and resolve the recorded task before migration");
   if(c.pending&&(!stage.actions[c.index]||stage.actions[c.index].id!==c.pending.id||typeof c.pending.token!=="string"||!["semantic","external-command"].includes(c.pending.kind)))throw Error("invalid pending task; preserve state");
@@ -212,6 +281,10 @@ function validateCursor(c,stage) {
     if(r.active!==undefined){
       const a=r.active;
       if(!a||!Array.isArray(a.issues)||a.issues.length>32||a.issues.some(id=>typeof id!=="string"||id.length>200)||typeof a.signature!=="string"||a.signature.length>1200||typeof a.failure_class!=="string")throw Error("invalid layout recovery checkpoint; preserve state");
+      if(a.inputs!==undefined){
+        const i=a.inputs;
+        if(!i||typeof i!=="object"||Array.isArray(i)||Object.entries(i).some(([k,v])=>typeof k!=="string"||(v!==null&&typeof v!=="string")))throw Error("invalid layout recovery checkpoint; preserve state");
+      }
     }
     const current=r.history.find(item=>item.failure_class===r.failure_class);
     if(!current||current.attempts!==r.attempts)throw Error("inconsistent layout recovery checkpoint; preserve state");
@@ -287,13 +360,14 @@ function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
   const boundary=!resumed&&!state?.failed_step?handoffBoundary(stage,state):null;
   const handoff=boundary&&action.id===firstAction&&handoffReadyCursor(state,stage,firstAction)?boundary:null;
   return {status:"ACTION_REQUIRED",stage:stage.id,action:{
-    id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
+    id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),workdir:repoRoot(),controller:resolve(skillDir,"scripts","advance.mjs"),skill_dir:skillDir,kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
     task:action.task,inputs:(action.inputs??[]).map(p=>resolve(base,p)),outputs:action.outputs??[],
     ...(action.id==="humanization.humanize"?{editable_body:humanizerBodyPath(base,cursor.pending.token),inputs:[humanizerBodyPath(base,cursor.pending.token),resolve(base,"understanding-brief.md")],outputs:[basename(humanizerBodyPath(base,cursor.pending.token))]}:{}),
     references:[...(action.references??[]),...((action.strategy??stage.strategy)?["references/strategy-"+state.strategy+".md"]:[])].map(p=>resolve(skillDir,p)),
     ...(action.id==="visuals.illustrate"&&existsSync(resolve(base,"visual-draft.md"))?{existing_visuals:collectVisualImages(extractBody(readFileSync(resolve(base,"visual-draft.md"),"utf8"))).map(image=>({src:image.src,role:/^imgs\/00-infographic-core-summary\./iu.test(image.src)?"lead-excluded-from-illustrator":"body"}))}:{}),
     ...(action.capsule?{capsule:action.capsule}:{}),...(action.when?{when:action.when}:{}),
     ...(handoff?{handoff}:{}),
+    ...(state?.update_existing?{update_existing:state.update_existing}:{}),
     ...(action.id==="build.layout"?{registered_themes:registeredGzhThemes(),completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>."}:{}),
     ...(action.id==="build.layout"&&cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts,total_repairs:cursor.recovery.total_repairs,progress:cursor.recovery.progress,repair_allowed:cursor.recovery.repair_allowed,issues:cursor.recovery.active?.issues??[],diagnostic:cursor.recovery.history.find(x=>x.failure_class===cursor.recovery.failure_class)?.diagnostic}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
@@ -313,6 +387,67 @@ async function main(o){
     if(!state&&!o.strategy)throw Error("initialize with --strategy reader-response|tutorial|news-digest");
     if(o.strategy&&state?.strategy&&state.strategy!==o.strategy)throw Error("existing strategy cannot be silently changed");
     state=initState(o.slug,o.strategy);
+    // Authorized in-place update of an existing article. The identity is recorded once
+    // and bound to the target path, original date, primary sources, original file digest
+    // and authorized channels; changing the target later requires re-verification.
+    if(o.updateExisting){
+      const existing=state.update_existing;
+      if(existing&&existing.target_blog_slug!==o.updateExisting)throw Error("update target cannot be silently changed; re-authorize the new target in a fresh workspace");
+      if(!existing){
+        const targetArticlePath=resolve(repoRoot(),"src/content/docs/articles",o.updateExisting+".md");
+        if(!existsSync(targetArticlePath))return blocked("research","target article not found: "+o.updateExisting,{code:"TARGET_NOT_FOUND",target:o.updateExisting});
+        const raw=readFileSync(targetArticlePath,"utf8");
+        const fmm=parseFrontmatter(raw);
+        const target=resolveUpdateTarget(repoRoot(),o.updateExisting,fmm);
+        if(!target.ok)return blocked("research",target.error,{code:target.code,target:o.updateExisting});
+        const identity=buildUpdateIdentity({slug:target.slug,manifest:{path:target.path},sha256:target.sha256,url:target.url,originalDate:fmm?.date??null,revisedUpdated:new Date().toISOString().slice(0,10),sources:target.primarySourceUrls,channels:o.channels});
+        // If the workspace already contains prepared artifacts, they must already match the
+        // target identity (original date and same primary source set); a post-hoc
+        // authorization must not ship a wrong date or a replaced source.
+        const mismatch=existingArtifactMismatch(base,identity,parseFrontmatter,parsePrimarySourceUrlsFrontmatter,normalizeSourceUrlSet);
+        if(mismatch)return blocked("research",mismatch.error,{code:mismatch.code,target:target.slug});
+        state.update_existing=identity;saveState(o.slug,state);
+        state=readState(o.slug);
+      }
+    }
+    // Every resumption of an authorized update re-verifies target existence, path, original
+    // digest and the real materials.md primary source set — whether or not --update-existing
+    // is repeated on this call. A replaced main source is blocked, not self-compared.
+    if(state.update_existing){
+      const materialsPath=resolve(base,"materials.md");
+      const materialsSources=existsSync(materialsPath)?extractPrimarySourceUrlsFromMaterials(readFileSync(materialsPath,"utf8")):null;
+      // Accepted bytes for a resumed update: our own prepared content hash, and the blob
+      // digest of our own commit (if any). Third-party changes remain drift.
+      const acceptedShas=[];
+      if(state.blog_content_sha256)acceptedShas.push(state.blog_content_sha256);
+      if(state.commit&&state.blog_target){
+        const r=spawnSync("git",["-C",repoRoot(),"show",state.commit+":"+state.blog_target],{encoding:"utf8",shell:false});
+        if(r.status===0&&typeof r.stdout==="string")acceptedShas.push(createHash("sha256").update(r.stdout).digest("hex"));
+      }
+      if(state.publish_result?.blog?.commit_created===false&&state.update_existing&&state.commit){
+        // unchanged branch: commit is the pre-existing commit whose blob equals the target.
+        const r=spawnSync("git",["-C",repoRoot(),"show",state.commit+":"+state.update_existing.target_path],{encoding:"utf8",shell:false});
+        if(r.status===0&&typeof r.stdout==="string")acceptedShas.push(createHash("sha256").update(r.stdout).digest("hex"));
+      }
+      const problem=updateIdentityProblem(repoRoot(),state.update_existing,materialsSources??state.update_existing.primary_source_urls,acceptedShas);
+      if(problem)return blocked("research",problem.error,{code:problem.code,target:state.update_existing.target_blog_slug});
+    }
+    // Update channel scope is bound to its authorization: a later call may not expand it
+    // (e.g. authorizing blog-only then requesting blog,wechat). Deny on mismatch even
+    // when --update-existing is not repeated on this call, and treat an empty authorized
+    // scope as denying every channel.
+    if(o.channels.length&&state.update_existing){
+      // A missing or malformed authorized_channels field on an update identity is an
+      // incomplete authorization: deny every channel rather than treating it as open.
+      if(!Array.isArray(state.update_existing.authorized_channels)){
+        return blocked("research","update identity has no valid authorized_channels; stop and re-authorize in a fresh workspace",{code:"UPDATE_CHANNEL_SCOPE",target:state.update_existing.target_blog_slug});
+      }
+      const requested=[...new Set(o.channels)].sort();
+      const authorized=state.update_existing.authorized_channels;
+      if(requested.some(ch=>!authorized.includes(ch))){
+        return blocked("research","requested channels exceed the authorized update scope ("+(authorized.join(",")||"none")+"); re-authorize in a fresh workspace",{code:"UPDATE_CHANNEL_SCOPE",target:state.update_existing.target_blog_slug});
+      }
+    }
     let request=o.complete?"complete":o.fail?"fail":o.skip?"skip":o.repair?"repair":o.retry?"retry":null;
     for(let loop=0;loop<80;loop++){
       state=readState(o.slug);
@@ -325,8 +460,9 @@ async function main(o){
           if(state.workflow_cursor)saveCursor(o.slug,null);
           return emit({status:"HANDOFF_READY",stage:"visuals",slug:o.slug,project_root:repoRoot(),post_dir:base,
             frozen_draft:resolve(base,"draft.md"),draft_sha256:state.step3_draft_sha256,
+            ...(state.update_existing?{update_existing:state.update_existing}:{}),
             channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
-            instruction:"Optional native fresh-context handoff after freeze. Preserve the actual user authorization and explicit visual/platform requirements; transfer this capsule, not full history. The receiving context resumes the same controller; read relevant source evidence only as needed. No external effect has been authorized by this capsule itself."});
+            instruction:"Optional native fresh-context handoff after freeze. Preserve the actual user authorization, revision identity and explicit visual/platform requirements; transfer this capsule, not full history. The receiving context resumes the same controller; read relevant source evidence only as needed. No external effect has been authorized by this capsule itself. This return does not by itself clear model history."});
         }
       }
       if(o.handoffVisuals&&step===5&&state.last_complete_step===4&&!state.failed_step){
@@ -339,8 +475,9 @@ async function main(o){
           if(state.workflow_cursor)saveCursor(o.slug,null);
           return emit({status:"HANDOFF_READY",stage:"build",slug:o.slug,project_root:repoRoot(),post_dir:base,
             visual_draft:resolve(base,"visual-draft.md"),visual_identity:state.step4_visual_identity,
+            ...(state.update_existing?{update_existing:state.update_existing}:{}),
             channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
-            instruction:"Optional native fresh-context handoff after verified visuals. Preserve actual user authorization and requirements. Resume without the handoff flag; do not regenerate verified visuals. No external effect is authorized by this capsule itself."});
+            instruction:"Optional native fresh-context handoff after verified visuals. Preserve actual user authorization, revision identity and requirements. Resume without the handoff flag; do not regenerate verified visuals. No external effect is authorized by this capsule itself. This return does not by itself clear model history."});
         }
       }
       if(step==="done"){if(request)throw Error("no pending action");if(state.workflow_cursor)saveCursor(o.slug,null);return emit({status:"DONE",publish:state.publish});}
@@ -367,7 +504,16 @@ async function main(o){
       }
       const route=selectActions(stage,{slug:o.slug,state,postDir:base,channels:o.channels});
       if(route.done){if(request)throw Error("no pending action");saveCursor(o.slug,null);return emit({status:"DONE",publish:route.publish});}
-      if(route.blocked.length)return blocked(stage.id,route.blocked.join("; "));
+      if(route.blocked.length){
+        // If a layout recovery checkpoint exists, surface the same structured status
+        // (freshness of frozen/layout inputs, remaining repairs) instead of a bare message.
+        if(c.recovery&&stage.id==="build"){
+          const status=layoutRecoveryStatus(base,c,o.slug,o.channels);
+          const {retry_args,retry_command,...rest}=status;
+          return blocked(stage.id,route.blocked.join("; "),{...rest,repair_allowed:false,retryable:false});
+        }
+        return blocked(stage.id,route.blocked.join("; "));
+      }
       const eligible=new Map(route.actions.map(a=>[a.id,a]));
       if(request==="repair"){
         if(!c.failed||c.pending)throw Error("repair requires a failed Gate or reported Specialist failure and no pending task");
@@ -377,7 +523,9 @@ async function main(o){
         let recovery;
         if(stage.id==="build"&&target.id==="build.layout"){
           if(c.recovery?.owner!=="build.layout")return blocked(stage.id,"build.layout repair is allowed only after a classified gzh-design failure report or owner-local Gate diagnostic.",{failed_action:c.failed,repair_allowed:false});
-          if(!consumeLayoutRepair(c))return blocked(stage.id,recoveryBlockedMessage(c.recovery),{failed_action:c.failed,failure_class:c.recovery.failure_class,repair_attempts:c.recovery.attempts,total_repairs:c.recovery.total_repairs,progress:c.recovery.progress,repair_allowed:false,issues:c.recovery.active?.issues??[]});
+          const status=layoutRecoveryStatus(base,c,o.slug,o.channels);
+          if(status.freshness==="UPSTREAM_FROZEN_INPUT_CHANGED")return blocked(stage.id,status.message,{...status,repair_allowed:false});
+          if(!consumeLayoutRepair(c))return blocked(stage.id,recoveryBlockedMessage(c.recovery),{...status,failed_action:c.failed,failure_class:c.recovery.failure_class,repair_attempts:c.recovery.attempts,total_repairs:c.recovery.total_repairs,progress:c.recovery.progress,repair_allowed:false,issues:c.recovery.active?.issues??[]});
           recovery=JSON.parse(JSON.stringify(c.recovery));
         }
         const returnTo=!sameActionRetry&&(stage.id==="visuals"||stage.id==="build"&&target.id==="build.layout")?c.index:undefined;
@@ -385,9 +533,9 @@ async function main(o){
         saveCursor(o.slug,c);request=null;continue;
       }
       if(!c.pending&&["build.layout","build.finalize"].includes(c.failed)&&c.recovery){
-        const r=c.recovery;
-        const allowed=r.repair_allowed===true;
-        return blocked(stage.id,"layout failed; use --repair build.layout only if repair_allowed, otherwise stop.",{failed_action:c.failed,failure_class:r.failure_class,repair_attempts:r.attempts,total_repairs:r.total_repairs,progress:r.progress,repair_allowed:allowed,issues:r.active?.issues??[],diagnostic:{owner:"build.layout",summary:r.history.find(x=>x.failure_class===r.failure_class)?.diagnostic}});
+        const status=layoutRecoveryStatus(base,c,o.slug,o.channels);
+        const message=status.input_changed?(status.message??"layout failed; file changed since diagnosis; re-validate before repair."):(status.repair_allowed?"layout failed; use --repair build.layout (repair_allowed).":recoveryBlockedMessage(c.recovery));
+        return blocked(stage.id,message,status);
       }
       if(c.pending?.kind==="external-command"){
         // A durable push/block checkpoint proves that the existing operation reached its business boundary.
@@ -421,12 +569,13 @@ async function main(o){
           if(!NATIVE_FAILURE_CLASSES.has(o.failureClass))throw Error("unsupported failure class for this action");
           if(c.pending.kind!=="semantic"||a?.id!=="build.layout")throw Error("--fail is supported only for a pending build.layout Specialist action");
           if(o.fail!==c.pending.token)throw Error("stale or mismatched failure-report token");
-          const recovery=recordLayoutFailure(c,o.failureClass,o.diagnostic??"");
+          const recovery=recordLayoutFailure(c,o.failureClass,o.diagnostic??"",[],layoutInputDigest(base));
           delete c.pending;delete c.returnTo;c.failed=a.id;saveCursor(o.slug,c);
+          const status=layoutRecoveryStatus(base,c,o.slug,o.channels);
           return blocked(stage.id,recovery.repairAllowed
             ?"native gzh-design validator failed; an owner-local repair is available."
             :recoveryBlockedMessage(c.recovery),
-            {failed_action:a.id,failure_class:o.failureClass,repair_attempts:recovery.attempts,total_repairs:recovery.totalRepairs,progress:recovery.progress,repair_allowed:recovery.repairAllowed,
+            {...status,failed_action:a.id,failure_class:o.failureClass,repair_attempts:recovery.attempts,total_repairs:recovery.totalRepairs,progress:recovery.progress,repair_allowed:recovery.repairAllowed,
               diagnostic:{code:"NATIVE_VALIDATOR_FAILED",owner:"build.layout",failure_class:o.failureClass,summary:recovery.diagnostic}});
         }
         if(a.id==="publish.wechat"&&request==="retry"){
@@ -539,10 +688,12 @@ async function main(o){
         if(action.id==="build.finalize"){
           const layoutFailure=layoutFailureFromCommand(result);
           if(layoutFailure){
-            const recovery=recordLayoutFailure(c,layoutFailure.failureClass,layoutFailure.diagnostic,layoutFailure.issues);
+            const recovery=recordLayoutFailure(c,layoutFailure.failureClass,layoutFailure.diagnostic,layoutFailure.issues,layoutInputDigest(base));
             saveCursor(o.slug,c);
             detail={code:"GZH_LAYOUT_FAILURE",owner:"build.layout",failure_class:layoutFailure.failureClass,repair_attempts:recovery.attempts,total_repairs:recovery.totalRepairs,progress:recovery.progress,repair_allowed:recovery.repairAllowed,issues:recovery.issueIds,
               error:recovery.repairAllowed?"gzh-design output failed a parent Gate; an owner-local repair is available.":recoveryBlockedMessage(c.recovery),summary:recovery.diagnostic};
+            const status=layoutRecoveryStatus(base,c,o.slug,o.channels);
+            return blocked(stage.id,detail.error,{failed_action:action.id,diagnostic:detail,...status});
           }
         }
         return blocked(stage.id,detail?.error??diagnostic(result),{failed_action:action.id,...(detail?{diagnostic:detail}:{}),...(detail?.owner?{failure_class:detail.failure_class,repair_attempts:detail.repair_attempts,total_repairs:detail.total_repairs,progress:detail.progress,repair_allowed:detail.repair_allowed,issues:detail.issues}:{}),...(c.pending?{token:c.pending.token,external_effect_uncertain:true}:{})});

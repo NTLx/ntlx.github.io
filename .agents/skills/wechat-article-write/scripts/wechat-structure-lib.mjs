@@ -225,6 +225,23 @@ function formatSection(sectionIndex) {
   return sectionIndex === 0 ? "lead section" : `section ${sectionIndex}`;
 }
 
+function linesInfo(entry) {
+  const lines = entry?.lines;
+  if (!Array.isArray(lines) || lines.length !== 2 || !lines[0]) return "";
+  return ` (lines ${lines[0]}-${lines[1]})`;
+}
+
+// Return a short slice of the HTML section text near where the expected fragment
+// should have appeared, as a locating hint (not an automatic fix).
+function nearbyActualText(scopeText, needle) {
+  if (!scopeText) return "";
+  const cleanNeedle = String(needle ?? "").slice(0, 24);
+  let index = cleanNeedle ? scopeText.indexOf(cleanNeedle.slice(0, 8)) : -1;
+  if (index < 0) index = 0;
+  const start = Math.max(0, index - 12);
+  return scopeText.slice(start, start + 60);
+}
+
 /**
  * Markdown tables are rendered as HTML tables by gzh-design, so the Markdown
  * delimiter row has no visible counterpart in the flattened HTML text. Return
@@ -257,9 +274,9 @@ const DIAGNOSTIC_ISSUE_LIMIT = 24;
  * disappears, and a newly exposed one gets a new id.
  */
 function structuralIssueId(error, category, index) {
-  const missing = /^substantive block \d+(?: \([^)]*\))? missing from HTML:\s*"(.*)"$/iu.exec(error);
+  const missing = /^substantive block \d+(?: \([^)]*\))? missing from HTML:\s*"(.*?)"(?:\s.*)?$/iu.exec(error);
   if (missing) return `missing:${truncateFragment(missing[1]).slice(0, 60)}`;
-  const moved = /^substantive block \d+(?: \([^)]*\))? moved outside [^:]+:\s*"(.*)"$/iu.exec(error);
+  const moved = /^substantive block \d+(?: \([^)]*\))? moved outside [^:]+:\s*"(.*?)"(?:\s.*)?$/iu.exec(error);
   if (moved) return `moved:${truncateFragment(moved[1]).slice(0, 60)}`;
   const image = /^image (.+?) expected in (.+?) but found in (.+)$/iu.exec(error);
   if (image) return `image:${image[1]}:${image[2]}:${image[3]}`;
@@ -547,13 +564,15 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
     ];
     if (missing.length === 0) continue;
     unicodeMismatch ??= tryUnicode(needle, scopeText, { sectionIndex: entry.section_index, blockIndex: index + 1 });
-    const label = `substantive block ${index + 1}`;
+    const label = `substantive block ${index + 1}${linesInfo(entry)}`;
     // Separate "lost" from "moved into another section" so the failure is actionable.
     const moved = scope ? missing.filter((fragment) => flattened.normalized.includes(fragment)) : [];
+    const nearby = nearbyActualText(scopeText, needle);
+    const suffix = nearby ? ` (nearest: "${truncateFragment(nearby)}")` : "";
     if (moved.length > 0) {
-      errors.push(`${label} moved outside ${formatSection(entry.section_index)}: "${truncateFragment(diagnosticFragment(entry, moved[0]))}"`);
+      errors.push(`${label} moved outside ${formatSection(entry.section_index)}: "${truncateFragment(diagnosticFragment(entry, moved[0]))}"${suffix}`);
     } else {
-      errors.push(`${label} missing from HTML: "${truncateFragment(diagnosticFragment(entry, missing[0]))}"`);
+      errors.push(`${label} missing from HTML: "${truncateFragment(diagnosticFragment(entry, missing[0]))}"${suffix}`);
     }
   }
 

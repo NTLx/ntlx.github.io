@@ -60,3 +60,21 @@ Native validator 失败时，向 controller 报告 `--fail <token> --failure-cla
 Repair priority: source text → missing content → section/image topology → code literals →
 platform ERROR → presentation polish → advisory WARNING。例：缺 block 恢复该 block；
 image 跨 section 只移动 wrapper；字符或 indentation 漂移只恢复 source literal。
+
+## Read-only content blocks
+
+When a per-article assembly script would otherwise be hand-written, the project adapter can
+emit theme-less read-only content blocks for the frozen source:
+
+```bash
+bun run .agents/skills/wechat-article-write/scripts/wechat-content-blocks.mjs <date-slug> --json
+```
+
+Each block carries a stable `index`, owning `section`, `type` (`heading`/`paragraph`/`list`/
+`code`/`table`/`quote`/`image`), literal `text`, `urls` (visible URLs), `hard_breaks`, and
+`lines` (source line range); code and image blocks also carry `code`/`image`. A standalone
+list link keeps its title and visible URL in the same list item with a hard break — do not
+read that as two lines of prose. These blocks are content only: the native gzh-design
+Skill still chooses theme, components, chapters and visual hierarchy, runs its own validator
+and preview, and returns the native HTML. The parent adapter never rewrites the finished
+output.

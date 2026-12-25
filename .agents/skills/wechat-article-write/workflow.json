@@ -189,7 +189,7 @@
         {
           "skill": "baoyu-cover-image",
           "mode": "required",
-          "task": "Generate and inspect root cover; final unique file may be PNG or JPG. Keep draft frozen.",
+          "task": "Generate and inspect root cover; final unique file may be PNG or JPG. Keep draft frozen. Prefer the native command sync completion; if waiting is needed use the single bounded wait-for-artifact.mjs waiter --task-id <id> (prefer a completion receipt <target>.done.json with taskId+sha256 written after generation; otherwise requires matching task identity and changed content after the wait starts; never stack sleep/ps/ls polls, never re-dispatch a duplicate generation).",
           "id": "visuals.cover",
           "inputs": [
             "draft.md"

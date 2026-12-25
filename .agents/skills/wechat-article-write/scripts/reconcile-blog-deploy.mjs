@@ -71,6 +71,10 @@ function queryWorkflow(commit, timeoutMs=20_000) {
 }
 
 function canonicalSourceUrl(slug, state) {
+  // An authorized update is bound to its target URL; verify deployment against it rather
+  // than trusting any sourceUrl that a custom targetPath could point elsewhere.
+  const authorizedUrl = state?.update_existing?.target_url;
+  if (typeof authorizedUrl === "string" && authorizedUrl.trim()) return authorizedUrl.trim();
   for (const value of [state?.source_url, state?.sourceUrl]) {
     if (typeof value === "string" && value.trim()) return value.trim();
   }
