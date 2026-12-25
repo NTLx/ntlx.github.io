@@ -7,7 +7,8 @@
  * >=500px). Measures actual content width, horizontal overflow (distinguishing local scrollable
  * code blocks from whole-page overflow), image loading and captures a screenshot.
  *
- * Read-only: does not modify the HTML, never renders a theme itself, never uploads anything.
+ * Read-only: never modifies source HTML (renders a sanitized temp copy with scripts/event handlers stripped
+ * and CSP script-src 'none'), never renders a theme itself, never uploads anything.
  * When Chrome/Chromium is unavailable, reports `mode: "structural-only"` and states plainly that
  * visual/mobile review was NOT performed.
  *
@@ -15,9 +16,10 @@
  *   bun run scripts/wechat-mobile-preview.mjs <preview.html> [--widths 375,390] [--out <dir>]
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve, dirname } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync, cpSync } from "node:fs";
+import { resolve, dirname, basename, extname } from "node:path";
 import { tmpdir } from "node:os";
+import { createServer } from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 
 function findChrome() {
@@ -42,114 +44,192 @@ function structuralOnly(file, reasons) {
     note: "Only structural file existence/type checks were performed; mobile visual review was NOT performed." };
 }
 
-async function cdpCall(ws, id, method, params = {}) {
-  return new Promise((resolvePromise, reject) => {
-    const timer = setTimeout(() => reject(new Error("CDP timeout: " + method)), 15000);
-    const onMsg = (ev) => {
-      let msg;
-      try { msg = JSON.parse(String(ev.data ?? "")); } catch { return; }
-      if (msg.id === id) {
-        clearTimeout(timer);
-        ws.removeEventListener("message", onMsg);
-        if (msg.error) reject(new Error(method + ": " + JSON.stringify(msg.error)));
-        else resolvePromise(msg.result);
-      }
-    };
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
+const MIME = { ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".css": "text/css", ".js": "application/javascript", ".svg": "image/svg+xml" };
+
+function sanitizeHtmlForPreview(html) {
+  return String(html ?? "")
+    .replace(/<!--[\s\S]*?-->/gu, "")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, "")
+    .replace(/<script\b[^>]*\/?>/giu, "")
+    .replace(/<(iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/giu, "")
+    .replace(/<(iframe|object|embed)\b[^>]*\/?>/giu, "")
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/giu, "")
+    .replace(/\s+(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/giu, "")
+    .replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"[^"]*"|'[^']*')[^>]*>/giu, (tag) => /content-security-policy/iu.test(tag) ? "" : tag);
 }
 
-async function waitForWsUrl(port, deadlineMs) {
-  const start = Date.now();
-  while (Date.now() - start < deadlineMs) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/json/list`);
-      const list = await res.json();
-      const page = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
-      if (page) return page.webSocketDebuggerUrl;
-    } catch {}
-    await new Promise((r) => setTimeout(r, 150));
+function buildPreviewTempDir(absHtml) {
+  const tempRoot = resolve(tmpdir(), `wechat-mobile-view-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 10000)}`);
+  mkdirSync(tempRoot, { recursive: true, mode: 0o700 });
+  const rawHtml = readFileSync(absHtml, "utf8");
+  const cleanBody = sanitizeHtmlForPreview(rawHtml);
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: https:; style-src 'unsafe-inline'; font-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'none'">`;
+  const injected = /<head\b[^>]*>/iu.test(cleanBody)
+    ? cleanBody.replace(/<head\b[^>]*>/iu, (m) => m + csp)
+    : /<meta\s+charset[^>]*>/iu.test(cleanBody)
+      ? cleanBody.replace(/<meta\s+charset[^>]*>/iu, (m) => m + csp)
+      : csp + cleanBody;
+  const htmlFileName = "preview.html";
+  writeFileSync(resolve(tempRoot, htmlFileName), injected, { mode: 0o600 });
+  // Copy referenced sibling/imgs directories into the isolated temp root so images load without
+  // giving the page or HTTP server access to post-dir private files (.pipeline-state.json, logs).
+  const srcDir = dirname(absHtml);
+  const imgsDir = resolve(srcDir, "imgs");
+  if (existsSync(imgsDir)) {
+    cpSync(imgsDir, resolve(tempRoot, "imgs"), { recursive: true });
   }
-  throw new Error("Chrome DevTools endpoint did not become ready");
+  return { tempRoot, htmlPath: resolve(tempRoot, htmlFileName) };
 }
 
-async function inspectWidth(wsUrl, fileUrl, cssWidth, outDir) {
-  const ws = new WebSocket(wsUrl);
-  await new Promise((resolveOpen, rejectOpen) => {
-    ws.addEventListener("open", resolveOpen, { once: true });
-    ws.addEventListener("error", rejectOpen, { once: true });
-  });
-  let nextId = 1;
-  const call = (method, params) => cdpCall(ws, nextId++, method, params);
-  try {
-    await call("Page.enable");
-    await call("Page.navigate", { url: fileUrl });
-    await new Promise((r) => setTimeout(r, 300));
-    await call("Emulation.setDeviceMetricsOverride", { width: cssWidth, height: 812, deviceScaleFactor: 2, mobile: true });
-    await call("Page.reload", { ignoreCache: true });
-    await new Promise((r) => setTimeout(r, 700));
-    const evalRes = await call("Runtime.evaluate", {
-      returnByValue: true,
-      expression: `(() => {
-        const vw = document.documentElement.clientWidth || window.innerWidth;
-        const docScrollWidth = document.documentElement.scrollWidth;
-        // Candidate article roots: WeChat preview wrapper (#js_content, #content, .article-content), or outer <section>.
-        const root = document.querySelector('#js_content') || document.querySelector('#content') || document.querySelector('article') || document.querySelector('section') || document.body;
-        const rootRect = root.getBoundingClientRect();
-        const overflowing = [];
-        const clipped = [];
-        for (const el of document.querySelectorAll('body *')) {
-          const r = el.getBoundingClientRect();
-          if (r.width === 0 || r.height === 0) continue;
-          const cs = getComputedStyle(el);
-          if (cs.position === 'fixed') continue;
-          // Elements wider than viewport: skip if their parent is a locally scrollable container (overflow-x auto/scroll) whose own scrollWidth fits the viewport box.
-          if (r.right > vw + 1) {
-            let p = el.parentElement, inLocalScroll = false, clippedByContainer = false;
-            while (p && p !== document.body) {
-              const pcs = getComputedStyle(p);
-              if ((pcs.overflowX === 'auto' || pcs.overflowX === 'scroll') && p.getBoundingClientRect().right <= vw + 1) { inLocalScroll = true; break; }
-              if ((pcs.overflowX === 'hidden' || pcs.overflowX === 'clip') && p.getBoundingClientRect().right <= vw + 1) clippedByContainer = true;
-              p = p.parentElement;
-            }
-            if (inLocalScroll) continue;
-            if (clippedByContainer) { if (clipped.length < 12) clipped.push({ tag: el.tagName.toLowerCase(), width: Math.round(r.width), text: (el.textContent || '').trim().slice(0, 50) }); continue; }
-            if (overflowing.length < 12) {
-              overflowing.push({ tag: el.tagName.toLowerCase(), className: String(el.className || '').slice(0, 60), right: Math.round(r.right), width: Math.round(r.width), text: (el.textContent || '').trim().slice(0, 50) });
-            }
-          }
-        }
-        const imgs = [...document.images].map(img => ({ src: (img.getAttribute('src') || '').slice(0, 120), complete: img.complete, naturalWidth: img.naturalWidth, renderedWidth: Math.round(img.getBoundingClientRect().width) }));
-        const unloaded = imgs.filter(i => !i.complete || i.naturalWidth === 0);
-        return {
-          viewport_css_px: vw,
-          document_scroll_width: docScrollWidth,
-          page_horizontal_overflow: docScrollWidth > vw + 1,
-          content_root_tag: root.tagName.toLowerCase(),
-          content_root_width_css_px: Math.round(rootRect.width * 10) / 10,
-          content_root_left_css_px: Math.round(rootRect.left * 10) / 10,
-          overflowing_elements: overflowing,
-          clipped_elements: clipped,
-          image_count: imgs.length,
-          unloaded_images: unloaded,
-        };
-      })()`,
+/** Read-only loopback server bound to 127.0.0.1 ephemeral port, serving ONLY tempRoot. */
+function startScopedServer(htmlDir) {
+  const realRoot = realpathSync(htmlDir);
+  return new Promise((resolvePromise) => {
+    const server = createServer((req, res) => {
+      try {
+        if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405).end(); return; }
+        const rawPath = decodeURIComponent((req.url ?? "/").split("?")[0].split("#")[0]);
+        const rel = rawPath.replace(/^\/+/u, "");
+        if (!rel || /(^|\/)\./u.test(rel) || rel.includes("..")) { res.writeHead(403).end(); return; }
+        if (!/\.(?:html?|png|jpe?g|webp|gif|css|svg|woff2?)$/iu.test(rel)) { res.writeHead(403).end(); return; }
+        const target = resolve(realRoot, rel);
+        if (!existsSync(target)) { res.writeHead(404).end(); return; }
+        const realTarget = realpathSync(target);
+        if (realTarget !== realRoot && !realTarget.startsWith(realRoot + "/")) { res.writeHead(403).end(); return; }
+        const ext = extname(target).toLowerCase();
+        const body = readFileSync(realTarget);
+        res.writeHead(200, { "content-type": MIME[ext] ?? "application/octet-stream", "content-length": body.length, "cache-control": "no-store" });
+        res.end(req.method === "HEAD" ? undefined : body);
+      } catch { res.writeHead(400).end(); }
     });
-    const value = evalRes.result?.value ?? null;
-    let screenshot = null;
-    if (outDir) {
-      mkdirSync(outDir, { recursive: true });
-      const shot = await call("Page.captureScreenshot", { format: "png" });
-      if (shot?.data) {
-        const name = `mobile-preview-${cssWidth}px-${Date.now()}.png`;
-        screenshot = resolve(outDir, name);
-        writeFileSync(screenshot, Buffer.from(shot.data, "base64"), { mode: 0o600 });
+    server.listen(0, "127.0.0.1", () => resolvePromise({ server, port: server.address().port }));
+  });
+}
+
+/**
+ * Pipe-based CDP client over fd 3 (write) and fd 4 (read) of a Chrome launched with
+ * `--remote-debugging-pipe`. Messages are NUL-delimited JSON. No network debugging port exists.
+ */
+function createPipeCdp(proc) {
+  const writer = proc.stdio[3];
+  const reader = proc.stdio[4];
+  let nextId = 1;
+  let buffer = "";
+  const pending = new Map();
+  reader.on("data", (chunk) => {
+    buffer += chunk.toString("utf8");
+    let idx;
+    while ((idx = buffer.indexOf("\0")) >= 0) {
+      const raw = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 1);
+      let msg;
+      try { msg = JSON.parse(raw); } catch { continue; }
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve: res, reject: rej, timer } = pending.get(msg.id);
+        clearTimeout(timer);
+        pending.delete(msg.id);
+        if (msg.error) rej(new Error(msg.error.message ?? "CDP error"));
+        else res(msg.result);
       }
     }
+  });
+  function send(method, params = {}, sessionId = undefined) {
+    const id = nextId++;
+    return new Promise((resolveP, rejectP) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        rejectP(new Error("CDP timeout: " + method));
+      }, 15000);
+      pending.set(id, { resolve: resolveP, reject: rejectP, timer });
+      writer.write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + "\0");
+    });
+  }
+  return {
+    send,
+    close() {
+      for (const { timer } of pending.values()) clearTimeout(timer);
+      pending.clear();
+      try { writer.end(); } catch {}
+      try { reader.destroy(); } catch {}
+    },
+  };
+}
+
+async function inspectWidthInNewTarget(cdp, cssWidth, pageUrl, outDir) {
+  const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+  try {
+    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+    const sessionCall = (method, params = {}) => cdp.send(method, params, sessionId);
+    await sessionCall("Page.enable");
+    await sessionCall("Emulation.setDeviceMetricsOverride", { width: cssWidth, height: 812, deviceScaleFactor: 2, mobile: true });
+    await sessionCall("Page.navigate", { url: pageUrl });
+    // Wait for document.readyState === complete (bounded).
+    for (let i = 0; i < 20; i++) {
+      const ready = await sessionCall("Runtime.evaluate", { returnByValue: true, expression: "document.readyState" }).catch(() => null);
+      if (ready?.result?.value === "complete") break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    await new Promise((r) => setTimeout(r, 250));
+    const evalRes = await sessionCall("Runtime.evaluate", {
+      returnByValue: true,
+      expression: `(() => {
+      const vw = document.documentElement.clientWidth || window.innerWidth;
+      const docScrollWidth = document.documentElement.scrollWidth;
+      const root = document.querySelector('#js_content') || document.querySelector('#content') || document.querySelector('article') || document.querySelector('section') || document.body;
+      const rootRect = root.getBoundingClientRect();
+      const overflowing = [];
+      const clipped = [];
+      for (const el of document.querySelectorAll('body *')) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        const cs = getComputedStyle(el);
+        if (cs.position === 'fixed') continue;
+        if (r.right > vw + 1) {
+          let p = el.parentElement, inLocalScroll = false, clippedByContainer = false;
+          while (p && p !== document.body) {
+            const pcs = getComputedStyle(p);
+            if ((pcs.overflowX === 'auto' || pcs.overflowX === 'scroll') && p.getBoundingClientRect().right <= vw + 1) { inLocalScroll = true; break; }
+            if ((pcs.overflowX === 'hidden' || pcs.overflowX === 'clip') && p.getBoundingClientRect().right <= vw + 1) clippedByContainer = true;
+            p = p.parentElement;
+          }
+          if (inLocalScroll) continue;
+          if (clippedByContainer) { if (clipped.length < 12) clipped.push({ tag: el.tagName.toLowerCase(), width: Math.round(r.width), text: (el.textContent || '').trim().slice(0, 50) }); continue; }
+          if (overflowing.length < 12) {
+            overflowing.push({ tag: el.tagName.toLowerCase(), className: String(el.className || '').slice(0, 60), right: Math.round(r.right), width: Math.round(r.width), text: (el.textContent || '').trim().slice(0, 50) });
+          }
+        }
+      }
+      const imgs = [...document.images].map(img => ({ src: (img.getAttribute('src') || '').slice(0, 120), complete: img.complete, naturalWidth: img.naturalWidth, renderedWidth: Math.round(img.getBoundingClientRect().width) }));
+      const unloaded = imgs.filter(i => !i.complete || i.naturalWidth === 0);
+      const pText = document.getElementById('p') ? document.getElementById('p').textContent : null;
+      return {
+        viewport_css_px: vw,
+        document_scroll_width: docScrollWidth,
+        page_horizontal_overflow: docScrollWidth > vw + 1,
+        content_root_tag: root.tagName.toLowerCase(),
+        content_root_width_css_px: Math.round(rootRect.width * 10) / 10,
+        content_root_left_css_px: Math.round(rootRect.left * 10) / 10,
+        sample_text: pText,
+        overflowing_elements: overflowing,
+        clipped_elements: clipped,
+        image_count: imgs.length,
+        unloaded_images: unloaded,
+      };
+    })()`,
+    });
+  const value = evalRes.result?.value ?? null;
+  let screenshot = null;
+  if (outDir) {
+    mkdirSync(outDir, { recursive: true, mode: 0o700 });
+    const shot = await sessionCall("Page.captureScreenshot", { format: "png" });
+    if (shot?.data) {
+      screenshot = resolve(outDir, `mobile-preview-${cssWidth}px-${Date.now()}.png`);
+      writeFileSync(screenshot, Buffer.from(shot.data, "base64"), { mode: 0o600 });
+    }
+  }
     return { ...value, requested_width: cssWidth, screenshot };
   } finally {
-    ws.close();
+    try { await cdp.send("Target.closeTarget", { targetId }); } catch {}
   }
 }
 
@@ -160,21 +240,29 @@ export async function checkMobilePreview(htmlPath, { widths = [375, 390], outDir
   if (!html.trim()) return { ok: false, mode: "error", error: "HTML file is empty: " + abs };
   const chrome = findChrome();
   if (!chrome) return structuralOnly(abs, ["Chrome/Chromium binary not found (set CHROME_BIN to enable mobile emulation)"]);
-  const port = 19222 + Math.floor(Math.random() * 1000);
   const profile = resolve(tmpdir(), `wechat-mobile-profile-${process.pid}-${Date.now()}`);
-  const proc = spawn(chrome, [
-    "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-    "--no-first-run", "--no-default-browser-check", "--remote-allow-origins=*",
-    `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--allow-file-access-from-files", "about:blank",
-  ], { stdio: "ignore" });
+  let tempPreview = null;
+  let serverHandle = null;
+  let proc = null;
+  let cdp = null;
   try {
-    const wsUrl = await waitForWsUrl(port, 10000);
-    // Note: wsUrl per page target persists across navigations in the same tab.
+    tempPreview = buildPreviewTempDir(abs);
+    serverHandle = await startScopedServer(tempPreview.tempRoot);
+    const baseUrl = `http://127.0.0.1:${serverHandle.port}/${basename(tempPreview.htmlPath)}`;
+    proc = spawn(chrome, [
+      "--headless=new", "--disable-gpu", "--disable-dev-shm-usage",
+      "--no-first-run", "--no-default-browser-check",
+      "--remote-debugging-pipe",
+      `--user-data-dir=${profile}`, "about:blank",
+    ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+    cdp = createPipeCdp(proc);
     const results = [];
-    for (const w of widths) results.push(await inspectWidth(wsUrl, "file://" + abs, w, outDir));
+    for (const w of widths) results.push(await inspectWidthInNewTarget(cdp, w, baseUrl, outDir));
     const issues = [];
     for (const r of results) {
-      const expectedWidth = r.requested_width ?? r.viewport_css_px;
+      if (r.viewport_css_px !== r.requested_width) {
+        issues.push(`emulated viewport width is ${r.viewport_css_px}px (expected ${r.requested_width}px)`);
+      }
       if (r.page_horizontal_overflow) issues.push(`horizontal overflow at ${r.viewport_css_px}px (scrollWidth=${r.document_scroll_width}px)`);
       if (r.overflowing_elements?.length) issues.push(`${r.overflowing_elements.length}+ non-scrolling elements exceed ${r.viewport_css_px}px viewport (first: <${r.overflowing_elements[0].tag}> width=${r.overflowing_elements[0].width}px)`);
       if (r.unloaded_images?.length) issues.push(`${r.unloaded_images.length} images failed to load at ${r.viewport_css_px}px`);
@@ -187,12 +275,23 @@ export async function checkMobilePreview(htmlPath, { widths = [375, 390], outDir
       screenshots: results.map((r) => r.screenshot).filter(Boolean),
       measurements: results,
       issues,
-      note: "Uses Emulation.setDeviceMetricsOverride (true CSS viewport width, not outer window width). Local scrollable <pre>/code overflow is distinguished from whole-page overflow. Open screenshots to visually confirm rendering.",
+      note: "CDP over pipe (--remote-debugging-pipe, no network debug port) + scoped loopback HTTP server (127.0.0.1 ephemeral port, HTML/images only). Uses Emulation.setDeviceMetricsOverride (true CSS viewport width, not outer window width).",
     };
   } catch (error) {
     return { ok: false, mode: "browser-error", file: abs, visual_review_performed: false, error: error.message };
   } finally {
-    proc.kill("SIGTERM");
+    if (cdp) cdp.close();
+    if (proc) {
+      try { proc.kill("SIGKILL"); } catch {}
+      await new Promise((resolveExit) => {
+        if (proc.exitCode !== null || proc.signalCode !== null) { resolveExit(); return; }
+        const t = setTimeout(resolveExit, 3000);
+        proc.once("exit", () => { clearTimeout(t); resolveExit(); });
+      });
+    }
+    if (serverHandle?.server) await new Promise((r) => serverHandle.server.close(() => r()));
+    if (tempPreview?.tempRoot) { try { rmSync(tempPreview.tempRoot, { recursive: true, force: true }); } catch {} }
+    try { rmSync(profile, { recursive: true, force: true }); } catch {}
   }
 }
 

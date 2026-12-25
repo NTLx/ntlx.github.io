@@ -365,7 +365,8 @@ function collectOriginalSourceAssets(base){
       if(entry.isDirectory()){if(entry.name!=="candidates")walk(full,depth+1);}
       else if(/\.(?:png|jpe?g|webp|gif)$/iu.test(entry.name)){
         const postRel="material/"+full.slice(materialDir.length+1).split("/").join("/");
-        found.push({post_relative_path:postRel,absolute_path:full,size_bytes:statSync(full).size,review_cmd:`bun run ${resolve(skillDir,"scripts/review-image.mjs")} ${basename(base)} ${postRel}`});
+        const reviewArgv=["bun","run",resolve(skillDir,"scripts/review-image.mjs"),basename(base),postRel];
+        found.push({post_relative_path:postRel,absolute_path:full,size_bytes:statSync(full).size,review_argv:reviewArgv});
       }
     }
   };

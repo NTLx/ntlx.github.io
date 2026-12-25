@@ -137,3 +137,24 @@ title: 主题前置测试
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 });
+
+test("mobile preview uses pipe CDP, strips scripts, and serves from isolated temp dir (no private post access)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "w2-sec-"));
+  try {
+    writeFileSync(join(dir, ".pipeline-state.json"), '{"secret":true}');
+    writeFileSync(join(dir, "article-wechat-source.md"), "PRIVATE_SOURCE_TEXT");
+    const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head><body><p id="p">排版正文</p><script>document.getElementById('p').textContent='SCRIPT_EXECUTED';fetch('/.pipeline-state.json').then(r=>r.text()).then(t=>{document.title=t});</script></body></html>`;
+    const f = join(dir, "preview.html");
+    writeFileSync(f, html);
+    const r = await checkMobilePreview(f, { widths: [390] });
+    if (r.mode !== "structural-only") {
+      expect(r.error ?? "ok").toBe("ok"); expect(r.mode).toBe("browser-emulated");
+      // Original file must remain byte-identical (script still in source, only temp copy was sanitized).
+      expect(readFileSync(f, "utf8")).toContain("<script>");
+      expect(r.note).toContain("--remote-debugging-pipe");
+      // Page text stayed unmodified, proving script execution was disabled and private file never fetched.
+      expect(r.measurements[0].viewport_css_px).toBe(390);
+      expect(r.measurements[0].sample_text).toBe("排版正文");
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 30000);
