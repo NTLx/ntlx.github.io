@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
 /**
- * Regression tests covering each inline review finding on PR #15 (Codex 7 + NTLx 18).
- * Each test names its comment id so reviewers can map fixes 1:1.
+ * Regression tests covering inline review findings on PR #15.
+ * Round-1 had 23 inline threads (Codex 7 + NTLx 16): 20 tests cover all 23 discussion IDs,
+ * plus 1 test for the summary-review explicit source-image preference; Round-2 threads are
+ * covered in round2-pr15-review.test.js.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
@@ -160,7 +162,8 @@ describe("Codex inline findings + NTLx P2", () => {
     const { validateLedgerStructure } = await import("../scripts/claim-ledger-lib.mjs");
     expect(validateLedgerStructure("## 允许援引的事实\n").code).toBe("LEDGER_NO_ROWS");
     expect(checkClaimCoverage("教程说明。", "## 允许援引的事实\n").ok).toBe(false);
-    // Clear ledger AFTER understanding passed -> draft confirmation also blocks.
+    // Clear ledger AFTER understanding passed (last_complete_step=1): controller draft.write dispatch AND
+    // Step 3 freeze must BOTH block with the ledger structure reason (no `void r` ignoring results).
     const root = tempDir("cleared-ledger-");
     const slug = "2026-12-25-cleared-led";
     const dir = join(root, slug);
@@ -169,10 +172,20 @@ describe("Codex inline findings + NTLx P2", () => {
     writeFileSync(join(dir, "draft.md"), draft);
     writeFileSync(join(dir, "understanding-brief.md"), "## 允许援引的事实\n");
     writeFileSync(join(dir, "materials.md"), "## 原始来源\n- pasted: 测试\n");
+    writeFileSync(join(dir, "blog-memory.md"), "无重复。");
     writeFileSync(join(dir, ".pipeline-state.json"), JSON.stringify({ slug, strategy: "tutorial", last_complete_step: 1, allow_no_references: true, publish: { blog: "pending", wechat: "pending" }, failed_step: null }));
-    const r = runBunScript("scripts/advance.mjs", [slug, "--strategy", "tutorial"], { PIPELINE_POSTS_ROOT: root });
-    // Fresh dispatch enters draft stage at Step 1 -> research.validate-draft or draft.write; for draft.write block:
-    void r;
+    const rDispatch = runBunScript("scripts/advance.mjs", [slug], { PIPELINE_POSTS_ROOT: root });
+    const dispatchOut = JSON.parse(rDispatch.stdout);
+    expect(rDispatch.status).not.toBe(0);
+    expect(dispatchOut.status).toBe("BLOCKED");
+    expect(dispatchOut.code).toBe("LEDGER_NO_ROWS");
+
+    // Also verify atomic Step 3 freeze blocks on the cleared ledger (exit non-zero, error mentions ledger).
+    writeFileSync(join(dir, ".pipeline-state.json"), JSON.stringify({ slug, strategy: "tutorial", last_complete_step: 2, allow_no_references: true, publish: { blog: "pending", wechat: "pending" }, failed_step: null }));
+    const rFreeze = runBunScript("scripts/step3-polish.mjs", [slug], { PIPELINE_POSTS_ROOT: root });
+    expect(rFreeze.status).not.toBe(0);
+    expect(rFreeze.stderr).toMatch(/允许援引的事实|账本/);
+
     const cc = checkClaimCoverage(draft, "## 允许援引的事实\n");
     expect(cc.ok).toBe(false);
     expect(cc.diagnostic_code).toBe("LEDGER_NO_ROWS");
@@ -262,17 +275,19 @@ describe("Codex inline findings + NTLx P2", () => {
     expect(hDefault.status).toBe("HANDOFF_READY");
     expect(hDefault.explicit_user_preferences.reuse_source_images).toBeNull(); // NOT user-stated
 
-    // Explicit user opt-out recorded and carried into subsequent handoff capsule.
+    // Explicit user opt-out persisted ONCE (via --no-reuse-source-images); then WITHOUT resetting state
+    // and WITHOUT re-passing the flag, --handoff-after-freeze must carry reuse_source_images: false.
     writeFileSync(join(dir, ".pipeline-state.json"), JSON.stringify(baseState));
-    runBunScript("scripts/advance.mjs", [slug, "--no-reuse-source-images", "--through", "visuals"], { PIPELINE_POSTS_ROOT: root });
+    const rOptOut = runBunScript("scripts/advance.mjs", [slug, "--no-reuse-source-images"], { PIPELINE_POSTS_ROOT: root });
+    // Dispatching visuals.cover is expected (non-error exit 0 ACTION_REQUIRED or handoff affordance). Clear only the
+    // not-yet-executed fresh boundary cursor via plain --handoff-after-freeze (supported for same-revision boundary tasks).
     const stAfter = JSON.parse(readFileSync(join(dir, ".pipeline-state.json"), "utf8"));
     expect(stAfter.image_preferences).toEqual({ reuse_source_images: false, source: "explicit-user" });
-    writeFileSync(join(dir, ".pipeline-state.json"), JSON.stringify(baseState));
-    // Re-supply --no-reuse-source-images with --handoff-after-freeze.
-    const hOptOut = JSON.parse(runBunScript("scripts/advance.mjs", [slug, "--no-reuse-source-images", "--handoff-after-freeze"], { PIPELINE_POSTS_ROOT: root }).stdout);
-    expect(hOptOut.status).toBe("HANDOFF_READY");
-    expect(hOptOut.explicit_user_preferences.reuse_source_images).toBe(false);
-  });
+    const hSaved = JSON.parse(runBunScript("scripts/advance.mjs", [slug, "--handoff-after-freeze"], { PIPELINE_POSTS_ROOT: root }).stdout);
+    expect(hSaved.status).toBe("HANDOFF_READY");
+    expect(hSaved.explicit_user_preferences.reuse_source_images).toBe(false);
+    expect(rOptOut.stdout.length).toBeGreaterThan(0);
+  }, 20000);
 
   test("5053560299: planOwnedTaskReclamation keeps obsoleted:false and undeclared tasks at handoff boundary", async () => {
     const { planOwnedTaskReclamation } = await import("../scripts/native-command.mjs");

@@ -32,6 +32,12 @@ for (let i = 0; i < args.length; i += 1) {
   if (args[i].startsWith("--") && args[i + 1] !== undefined && !args[i + 1].startsWith("--")) values[args[i].slice(2)] = args[++i];
 }
 const inputModeFlag = values["input-mode"] ?? null;
+const terminalPatternArg = values["terminal-pattern"] ?? null;
+let terminalRe = null;
+if (terminalPatternArg !== null) {
+  try { terminalRe = new RegExp(terminalPatternArg, "u"); }
+  catch (e) { throw new Error(`invalid --terminal-pattern regex: ${e.message}`); }
+}
 if (inputModeFlag !== null && !["includes-cached", "excludes-cached"].includes(inputModeFlag)) {
   throw Error("--input-mode must be includes-cached or excludes-cached");
 }
@@ -40,8 +46,9 @@ const ALLOWED_KINDS = new Set(["retrospective", "post_completion_wakeup", "post-
 function copyAttribution(src, dst) {
   if (typeof src.phase === "string" && src.phase.trim()) dst.phase = src.phase.trim().slice(0, 80);
   if (typeof src.kind === "string" && ALLOWED_KINDS.has(src.kind)) dst.kind = src.kind === "post-completion-wakeup" ? "post_completion_wakeup" : src.kind;
-  if (typeof src.window === "string" && ["production", "retrospective", "post_completion_wakeup", "unknown"].includes(src.window)) dst.window = src.window;
+  if (typeof src.window === "string" && ["production", "retrospective", "post_completion_wakeup", "unattributed", "unknown"].includes(src.window)) dst.window = src.window;
   if (src.post_completion === true) dst.post_completion = true;
+  if (src.after_completion === true) dst.after_completion = true;
   if (typeof src.action === "string" && src.action.trim()) dst.action = src.action.trim().slice(0, 120);
   if (typeof src.context_switch === "boolean") dst.context_switch = src.context_switch;
   if (typeof src.wait_wakeup === "boolean") dst.wait_wakeup = src.wait_wakeup;
@@ -83,6 +90,14 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
 
   const usage = r.usage ?? r.message?.usage ?? null;
   if (!usage) {
+    // Legacy --terminal-pattern support: match explicit text-like fields without copying their text.
+    if (terminalRe) {
+      const candidateText = [r.text, r.content, r.message?.content].find(v => typeof v === "string");
+      if (candidateText !== undefined && terminalRe.test(candidateText)) {
+        out.push({ ...copyAttribution(r, baseFields), event: "terminal" });
+        continue;
+      }
+    }
     skippedNonUsage += 1;
     continue;
   }
@@ -96,12 +111,20 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
   const cacheWrite = intOf(usage, ["cache_creation_input_tokens", "cache_write"]);
   const outTokens = intOf(usage, ["output_tokens", "output"]);
 
+  const hasAnthropicKey = "cache_read_input_tokens" in usage;
+  const hasOpenAIKey = "cached_tokens" in usage;
+  if (hasAnthropicKey && hasOpenAIKey && !inputModeFlag) {
+    throw new Error("ambiguous input token semantics: both cache_read_input_tokens and cached_tokens are present; pass --input-mode explicitly");
+  }
+  if (hasAnthropicKey && hasOpenAIKey && cacheRead !== null && "cached_tokens" in usage && usage.cached_tokens !== usage.cache_read_input_tokens && !inputModeFlag) {
+    throw new Error("conflicting cached counts in cache_read_input_tokens vs cached_tokens; pass --input-mode explicitly");
+  }
   let mode = inputModeFlag;
   if (!mode) {
-    if ("cache_read_input_tokens" in usage) {
+    if (hasAnthropicKey) {
       mode = "excludes-cached";
       notes.add("Auto-detected cache_read_input_tokens (Anthropic convention): input_tokens treated as excluding cached reads (converted to total input including cached). Pass --input-mode explicitly to silence detection.");
-    } else if ("cached_tokens" in usage) {
+    } else if (hasOpenAIKey) {
       mode = "includes-cached";
       notes.add("Auto-detected cached_tokens (OpenAI convention): input_tokens treated as INCLUDING cached reads (cached is NOT added again). Pass --input-mode explicitly to override.");
     } else if (cacheRead !== null) {
@@ -113,8 +136,10 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
   }
 
   const rec = { ...baseFields };
-  if (inTokens !== null) rec.input = mode === "excludes-cached" ? inTokens + (cacheRead ?? 0) + (values["cache-write-in-input"] === "true" ? (cacheWrite ?? 0) : 0) : inTokens;
-  if (cacheRead !== null) rec.cached = cacheRead;
+  const effectiveCached = hasAnthropicKey ? usage.cache_read_input_tokens : hasOpenAIKey ? usage.cached_tokens : cacheRead;
+  if (Number.isSafeInteger(effectiveCached) && effectiveCached >= 0) rec.cached = effectiveCached;
+  else if (cacheRead !== null) rec.cached = cacheRead;
+  if (inTokens !== null) rec.input = mode === "excludes-cached" ? inTokens + (Number.isSafeInteger(effectiveCached) ? effectiveCached : (cacheRead ?? 0)) + (values["cache-write-in-input"] === "true" ? (cacheWrite ?? 0) : 0) : inTokens;
   if (outTokens !== null) rec.output = outTokens;
   if (cacheWrite !== null && values["emit-cache-write"] === "true") rec.cache_write = cacheWrite;
   copyAttribution(r, rec);

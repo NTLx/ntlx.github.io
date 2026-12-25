@@ -97,7 +97,9 @@ function claimDiagnostic(base,coverage) {
   const groups=full.groups.slice(0,6).map(g=>({value:g.value,cls:g.cls,...(g.reason_code?{reason_code:g.reason_code}:{}),issues:(g.issues??[]).slice(0,4).map(i=>({line:i.line,column:i.column,sentence:(i.sentence??"").slice(0,160),...(i.phrase?{phrase:i.phrase.slice(0,80)}:{})})),candidates:(g.candidates??[]).slice(0,3).map(mapCandidate),ambiguous:Boolean(g.ambiguous)}));
   const issues=full.issues.slice(0,12).map(i=>({...i,sentence:(i.sentence??"").slice(0,280),...(i.candidates?{candidates:i.candidates.slice(0,3).map(mapCandidate)}:{})}));
   const droppedPositions = issues.length < full.issues.length || groups.length < full.groups.length
-    || full.groups.some((g, gi) => gi >= 6 || (g.issues??[]).length > 4 || (g.candidates??[]).length > 3 || (full.issues.find(x=>x.line===g.issues?.[0]?.line) && (g.candidates??[]).length > (issues.find(x=>x.line===g.issues?.[0]?.line)?.candidates?.length ?? 0)));
+    || full.issues.some(i => (i.candidates ?? []).length > 3)
+    || full.groups.some(g => (g.issues??[]).length > 4 || (g.candidates??[]).length > 3)
+    || full.issues.some(i => issues.some(si => si === i || (si.line === i.line && si.column === i.column && (si.candidates ?? []).length < (i.candidates ?? []).length)));
   let detailsPath=null;
   if(droppedPositions || JSON.stringify(full).length>10000){
     detailsPath=resolve(base,".claim-diagnostic.json");

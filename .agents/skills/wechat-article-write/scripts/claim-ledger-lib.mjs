@@ -16,7 +16,14 @@ const EXACT_LEDGER_TITLE = "允许援引的事实";
 // 有边界的既有别名（去掉可选节序号后整标题匹配，避免「信任账本」等叙述标题混入）。
 const BOUNDED_LEDGER_ALIAS_RE = /^(?:(?:事实)?账本|(?:允许|可)援引(?:的事实)?(?:清单)?|援引清单|事实清单|fact\s+ledger|ledger)$/iu;
 const EXACT_LEDGER_ALIAS_SET = new Set([EXACT_LEDGER_TITLE]);
-const NO_ASSERTION_RE = /(?:不(?:产生|包含|涉及)[^\n。]{0,12}可证伪(?:断言|主张)|无(?:额外)?可证伪(?:断言|主张)|无需登记可证伪)|no\s+falsifiable\s+claims/iu;
+function isExplicitNoAssertion(text) {
+  const t = String(text ?? "").trim();
+  if (!t) return false;
+  // Reject questions, pending confirmations, counter-negations ("并非无"), quoted examples, blockquotes of uncertain text.
+  if (/[?？]/u.test(t) || /待确认|是否|不确定|尚未确认/u.test(t) || /并非无|不是无|并无无/u.test(t)) return false;
+  if (/^["'“‘「『]/.test(t) || /^>/u.test(t) || /^\s*[-*]/.test(t)) return false;
+  return /^(?:(?:本项目|本文|本篇|该教程|此教程|本教程|全文|这篇教程)?(?:不产生|不包含|不涉及|不含)[^\n。]{0,12}可证伪(?:断言|主张)(?:[，,][^\n。]{0,40})?[。.]?|(?:无(?:额外)?可证伪(?:断言|主张))[。.]?)$/.test(t);
+}
 
 function stripOptionalNumbering(title) {
   return title.trim().replace(/^(?:#{1,6}\s*)?(?:\d{1,2}[.、）)]?\s*)/u, "").trim();
@@ -170,7 +177,7 @@ export function extractLedgerRows(briefText) {
     const visible = maskedLines[index] ?? "";
     if (!visible.trim()) continue;
     if (parseHeadingLine(visible)) continue; // H3+ subheading inside the ledger section
-    if (!noAssertion && NO_ASSERTION_RE.test(visible)) noAssertion = { reason: rawLine.trim(), line: lineNo };
+    if (!noAssertion && isExplicitNoAssertion(rawLine)) noAssertion = { reason: rawLine.trim(), line: lineNo };
     const item = /^\s*[-*+]\s+(.*\S)\s*$/u.exec(visible);
     const plainArrow = !item && /←|<-/u.test(visible) ? /^\s*(.*\S)\s*$/u.exec(visible) : null;
     const bracketRow = !item && !plainArrow && /^\s*\[F[^\]]*\]/u.test(visible) ? /^\s*(.*\S)\s*$/u.exec(visible) : null;
@@ -222,7 +229,10 @@ export function extractLedgerRows(briefText) {
       ...(identified ? { id: identified[1] } : {}),
       ...(alias ? { fact: alias[1] } : {}),
     };
-    row.originClaim = identified ? claimText : null;
+    // Direct statement is ONLY the first alternative of a direct [F..] evidence row (never the `|` aliases),
+    // so an inline alias with a wrong timing cannot lend its own milestone to another phrasing.
+    row.directClaim = identified ? alternatives[0] : claimText.split(/\s*\|\s*/u)[0];
+    row.originClaim = row.directClaim;
     if (identified) facts.set(identified[1], row);
     if (!rowLineByRaw.has(raw)) rowLineByRaw.set(raw, lineNo);
     rows.push(row);
@@ -235,8 +245,10 @@ export function extractLedgerRows(briefText) {
       return false;
     }
     row.source = fact.source; // same evidence; never a rhetoric exemption
-    row.originClaim = fact.originClaim ?? fact.claim; // original direct fact claim owns timing evidence
+    row.directClaim = fact.directClaim ?? fact.claim; // original direct statement owns timing evidence
+    row.originClaim = row.directClaim;
     row.originId = fact.id ?? null;
+    row.originLine = fact.line ?? row.line;
     return true;
   });
   return { found: true, section_heading: section.heading, section_line: section.line, rows: resolved, malformed, errors, no_assertion: noAssertion };
@@ -341,7 +353,7 @@ const CLAIM_PATTERNS = [
   { cls: "quantity", source: String.raw`${MONEY_SYMBOL}\s*${QTY_NUMBER}\s*(?:${MONEY_MAGNITUDE})?` },
   { cls: "quantity", source: String.raw`${QTY_NUMBER}\s*(?:万|亿|千|百)\s*${MONEY_SUFFIX_UNIT}|${QTY_NUMBER}\s*${MONEY_SUFFIX_UNIT}` },
   { cls: "quantity", source: String.raw`${CN_NUMERAL}\s*${MONEY_SUFFIX_UNIT}` },
-  { cls: "quantity", source: String.raw`${EN_NUMBER}\s*(?:k|K|M|B)\s*(?:MRR|ARR)\b` },
+  { cls: "quantity", source: String.raw`${EN_NUMBER}\s*(?:(?:k|K|M|B)\s*)?(?:MRR|ARR)\b` },
   { cls: "quantity", source: String.raw`${QTY_NUMBER}\s*(?:多|余)\s*(?:名|个)\s*(?:开发者|工程师|用户|客户|研究员|员工)?` },
   { cls: "quantity", source: String.raw`${QTY_NUMBER}\s*(?:(?:个|条|项)?\s*PRs?|(?:个|条|项)?\s*Bug(?:s)?|代码仓库|仓库|缺陷)` },
   {
@@ -603,9 +615,21 @@ function milestonesInText(text) {
 // and never become a requirement on the other clause's claim.
 function nearbyMilestones(claim) {
   const context = claim.context; // whitespace-stripped sentence
-  // Find clause bounds around the claim token: claim.offset is in context's normalized index space.
+  let clauseStart = 0;
   const leftDelims = [...context.slice(0, claim.offset).matchAll(/[，,、；;]/gu)];
-  const clauseStart = leftDelims.length ? leftDelims.at(-1).index + 1 : 0;
+  if (leftDelims.length) clauseStart = leftDelims.at(-1).index + 1;
+  // Prepositive time adverbial fix: if the segment before the last comma is PURELY a time/milestone adverbial
+  // (ends with 时/之后/以前/阶段/时期 or contains a milestone + 时 and carries NO dimensioned number or verb clause),
+  // merge its milestones into this claim's clause (e.g. "进 YC 时，公司已有 10k MRR" keeps yc-admission).
+  if (clauseStart > 0) {
+    const prefix = context.slice(0, clauseStart - 1);
+    const prevComma = Math.max(prefix.lastIndexOf("，"), prefix.lastIndexOf(","), prefix.lastIndexOf("；"), prefix.lastIndexOf(";"), prefix.lastIndexOf("、"));
+    const adverbSeg = context.slice(prevComma + 1, clauseStart - 1).trim();
+    if (adverbSeg && adverbSeg.length <= 24 && !/\d/u.test(adverbSeg) && /(?:时|之后|以前|期间)$/.test(adverbSeg)
+        && /demo\s*day|yc|入营|进营|上市|收购|融资|创立|成立|发布|上线/iu.test(adverbSeg)) {
+      clauseStart = prevComma + 1;
+    }
+  }
   const afterSlice = context.slice(claim.offset);
   const rightRel = afterSlice.search(/[，,、；;。！？]/u);
   const clauseEnd = rightRel >= 0 ? claim.offset + rightRel : context.length;
@@ -615,7 +639,7 @@ function nearbyMilestones(claim) {
     re.lastIndex = 0;
     if (re.test(clauseText)) set.add(id);
   }
-  return set; // Set of milestone IDs for this clause
+  return set;
 }
 
 function bareNumericSide(side, needle) {
@@ -624,9 +648,17 @@ function bareNumericSide(side, needle) {
 }
 
 function rowSupportsMilestone(row, side, milestoneId) {
-  if (milestonesInText(side).has(milestoneId)) return true;
-  const evidenceScope = (row?.claim ?? "") + " " + (row?.source ?? "");
-  return milestonesInText(evidenceScope).has(milestoneId);
+  // Evidence of timing comes from the original direct statement and source span ONLY.
+  const evidenceScope = String(row?.directClaim ?? row?.claim ?? "") + " " + String(row?.source ?? "");
+  if (!milestonesInText(evidenceScope).has(milestoneId)) return false;
+  // A side (or alias phrasing) that explicitly asserts a milestone must ALSO be supported by that evidence:
+  // e.g. side "进 YC 时…" (yc-admission) cannot be covered by evidence whose only milestone is demo-day.
+  const sideMs = milestonesInText(side);
+  if (sideMs.size > 0) {
+    const evMs = milestonesInText(evidenceScope);
+    for (const sm of sideMs) if (!evMs.has(sm)) return false;
+  }
+  return true;
 }
 
 export function uncoveredClaims(draftText, rows) {
@@ -660,8 +692,9 @@ export function uncoveredClaims(draftText, rows) {
     const side = sideObj.text;
     const subjects=new Set();
     for(const claim of claims){
-      const at=sideStart(claim,side);
-      if(at>=0) subjects.add(precedingSubject(claim.context,at));
+      const direct = sideStart(claim, side);
+      const m = direct >= 0 ? { at: direct } : (sideObj.template.includes("<") ? templateSideStart(claim, { text: sideObj.template }) : null);
+      if(m && m.at >= 0) subjects.add(precedingSubject(claim.context, m.at));
     }
     if(subjects.size>1)generic.add(side);
   }
@@ -692,18 +725,15 @@ export function uncoveredClaims(draftText, rows) {
     if(leftNeg&&!sideNeg)return false;
     // Timing milestone check: an explicit nearby milestone in the draft must be supported by
     // the matched evidence row (e.g. Demo Day MRR cannot cover an "at YC admission" claim).
-    const nearby = nearbyMilestones(claim);
-    for (const milestoneId of nearby) {
-      // An alias row's own claim text never certifies a NEW milestone; only its origin direct fact
-      // (originClaim / source) can support a milestone.
-      const originRow = { claim: sideObj.row.originClaim ?? sideObj.row.claim, source: sideObj.row.source };
-      const originMs = milestonesInText(originRow.claim + " " + originRow.source);
-      if (!originMs.has(milestoneId)) {
-        // Exact phrase sides without origin milestone cannot certify a milestone-shifted claim.
-        return false;
-      }
-      // The side itself must not explicitly assert a DIFFERENT conflicting milestone absent from origin.
+    const originRow = { directClaim: sideObj.row.directClaim, claim: sideObj.row.directClaim, source: sideObj.row.source };
+    // (a) Milestones of the claim's clause must be supported by the origin evidence.
+    for (const milestoneId of nearbyMilestones(claim)) {
       if (!rowSupportsMilestone(originRow, side, milestoneId)) return false;
+    }
+    // (b) Milestones asserted inside the matched side phrasing itself must also be supported by origin evidence.
+    for (const sm of milestonesInText(side)) {
+      const evMs = milestonesInText(String(originRow.directClaim ?? "") + " " + String(originRow.source ?? ""));
+      if (!evMs.has(sm)) return false;
     }
     return true;
   };
@@ -748,6 +778,7 @@ function numericTokens(text) {
   return tokens;
 }
 
+function evMsSafe(row) { return milestonesInText(String(row.directClaim ?? row.claim ?? "") + " " + String(row.source ?? "")); }
 function candidatesFor(claim, rows) {
   const core = numericCore(claim.text);
   const claimTokens = numericTokens(claim.text);
@@ -766,7 +797,7 @@ function candidatesFor(claim, rows) {
       const differentSubject = Boolean(claimSubject) && Boolean(candidateSubject) && candidateSubject !== claimSubject;
       const claimMs = new Set(claim.milestones ?? []);
       const rowMs = milestonesInText(row.claim + " " + row.source);
-      const milestoneConflict = claimMs.size > 0 && [...claimMs].some(m => !rowMs.has(m));
+      const milestoneConflict = claimMs.size > 0 && [...claimMs].some(m => !evMsSafe(row).has(m));
       const ambiguous = true; // a candidate is always a lead to verify, never auto-proof
       const reason = milestoneConflict
         ? "same numeric value at a different event timing (milestone conflict)"
@@ -775,8 +806,15 @@ function candidatesFor(claim, rows) {
           : differentSubject
             ? "same numeric value but different subject context; re-check before reuse"
             : "same numeric value in different context";
+      const evMs = milestonesInText(String(row.directClaim ?? row.claim) + " " + String(row.source ?? ""));
+      const msConflictByEvidence = claimMs.size > 0 && [...claimMs].some(m => !evMs.has(m));
       out.push({
-        id: row.id ?? null, line: row.line ?? null, claim: alt, source: row.source,
+        id: row.originId ?? row.id ?? null,
+        originId: row.originId ?? null,
+        line: row.originLine ?? row.line ?? null,
+        ...(row.originId ? { via_alias: alt } : {}),
+        claim: row.originId ? (row.directClaim ?? alt) : alt,
+        source: row.source,
         reason, ambiguous,
         ...(milestoneConflict ? { milestone_conflict: true } : {}),
       });

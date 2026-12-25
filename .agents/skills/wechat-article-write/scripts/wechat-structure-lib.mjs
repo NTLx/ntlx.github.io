@@ -257,9 +257,8 @@ function cellHtmlText(cellInner) {
   return normalizeVisibleText(decodeHtmlEntities(String(cellInner ?? "").replace(/<br\b[^>]*>/giu, " ").replace(/<!--[\s\S]*?-->/gu, "").replace(/<[^>]+>/gu, "")));
 }
 
-/** Parse HTML <table> blocks with 2D cells; failures return no model and never fall back to loose prose matching. */
-function extractHtmlTablesForScope(html, scopeWindow, flattenedNormalized) {
-  const source = String(html ?? "");
+function extractHtmlTablesInSlice(rawSlice) {
+  const source = String(rawSlice ?? "");
   const tableRe = /<table\b[^>]*>([\s\S]*?)<\/table>/giu;
   const all = [];
   for (const m of source.matchAll(tableRe)) {
@@ -268,7 +267,6 @@ function extractHtmlTablesForScope(html, scopeWindow, flattenedNormalized) {
     const rows = [];
     for (const tr of inner.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/giu)) {
       const cells = [];
-      // cellRe captures (t[hd]) in group 1 and inner HTML in group 2.
       for (const c of tr[1].matchAll(/<(t[hd])\b[^>]*>([\s\S]*?)<\/\1>/giu)) cells.push(cellHtmlText(c[2]));
       if (cells.length) rows.push(cells);
     }
@@ -277,139 +275,178 @@ function extractHtmlTablesForScope(html, scopeWindow, flattenedNormalized) {
     const hasHeader = hasThead || /<th\b/iu.test(firstTrMatch);
     const header = hasHeader ? rows[0] : [];
     const bodyRows = hasHeader ? rows.slice(1) : rows;
-    all.push({ rawIndex: m.index, hasHeader, header, rows: bodyRows, allRows: rows });
+    all.push({ rawIndex: m.index, rawEnd: m.index + m[0].length, hasHeader, header, rows: bodyRows });
   }
-  let cursor = 0;
-  return all.map((t) => {
-    const tokens = t.allRows.flat().filter(Boolean);
-    const anchor = tokens.slice(0, Math.min(4, tokens.length)).join("");
-    let pos = anchor ? flattenedNormalized.indexOf(anchor, cursor) : -1;
-    if (pos < 0 && tokens[0]) pos = flattenedNormalized.indexOf(tokens[0], cursor);
-    if (pos >= 0) cursor = pos + Math.max(1, anchor.length);
-    return { ...t, normPos: pos >= 0 ? pos : -1 };
-  }).filter((t) => {
-    if (!scopeWindow) return true;
-    // Position lookup failed -> cannot attribute table to this section: report parse/locate error in main loop.
-    return t.normPos >= scopeWindow.start - 1 && t.normPos < scopeWindow.end;
-  });
+  return all;
 }
 
-function extractHtmlBlockSegments(html, startRaw, endRaw) {
-  const slice = String(html ?? "").slice(startRaw, endRaw);
-  const segments = [];
-  // Match only leaf-ish block boundaries: <p>, <li>, <tr> or non-nested card divs.
-  const re = /<(p|li|div)\b[^>]*>([\s\S]*?)<\/\1>/giu;
-  for (const m of slice.matchAll(re)) {
-    if (m[1].toLowerCase() === "div" && /<div\b/iu.test(m[2])) continue; // skip wrapper divs; inner blocks handle content
-    const t = normalizeVisibleText(decodeHtmlEntities(m[2].replace(/<br\b[^>]*>/giu, " ").replace(/<!--[\s\S]*?-->/gu, "").replace(/<[^>]+>/gu, "")));
-    if (t) segments.push({ text: t, offset: startRaw + m.index });
+// Extract leaf card/row text segments IN DOCUMENT ORDER: <p>, <li>, <tr> and non-nested <section> cards.
+// gzh-design forbids <div> and wraps native cards in <section> where label and value may be separate <p> tags.
+function extractHtmlCardCandidates(rawSlice, htmlTables) {
+  const src = String(rawSlice ?? "");
+  // Mask out native <table> ranges so table text never becomes a card segment.
+  let masked = src;
+  for (const t of [...htmlTables].reverse()) {
+    masked = masked.slice(0, t.rawIndex) + " ".repeat(t.rawEnd - t.rawIndex) + masked.slice(t.rawEnd);
   }
-  return segments;
+  const rawSegments = [];
+  // Top-level-ish <section> blocks: collect every <section>...</section> without nested <section>, plus <p>/<li>.
+  const containerRe = /<(section|div)\b[^>]*>((?:(?!<\/?(?:section|div)\b)[\s\S])*?)<\/\1>/giu;
+  for (const m of masked.matchAll(containerRe)) {
+    const text = normalizeVisibleText(decodeHtmlEntities(m[2].replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, "")));
+    if (text) rawSegments.push({ text, start: m.index, end: m.index + m[0].length, kind: m[1].toLowerCase() });
+  }
+  const pRe = /<(p|li)\b[^>]*>([\s\S]*?)<\/\1>/giu;
+  for (const m of masked.matchAll(pRe)) {
+    const text = normalizeVisibleText(decodeHtmlEntities(m[2].replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, "")));
+    if (text) rawSegments.push({ text, start: m.index, end: m.index + m[0].length, kind: m[1].toLowerCase() });
+  }
+  // When a <p> or <li> sits wholly inside a card container (<section> or non-nested <div>), that container
+  // is the single consumption unit for the card (cells spread across sibling <p>s inside one card belong together).
+  const filtered = rawSegments.filter(s => (s.kind !== "section" && s.kind !== "div")
+    ? !rawSegments.some(parent => (parent.kind === "section" || parent.kind === "div") && parent.start <= s.start && s.end <= parent.end)
+    : true);
+  filtered.sort((a, b) => a.start - b.start || ((a.kind === "section" || a.kind === "div") ? -1 : 1));
+  return filtered;
 }
 
 function normalizeCell(value) {
   return normalizeVisibleText(String(value ?? "").replace(LINK_WRAPPER_RE, "$1"));
 }
 
-// Strict cell equality: substring matching alone lets 129% match 29%? (indexOf("29%") inside "129%" would be true!).
-// Always compare boundary-padded tokens so numeric cells never match a substring of a larger number.
-function cellPresentInText(haystack, cell) {
-  if (!cell) return true;
-  // Pad with delimiters that cannot be part of a number so `|29%|` never matches inside `129%`.
-  const paddedCell = `|${cell}|`;
-  const paddedHay = `|${haystack}|`.replace(/[，。；、：|·—\-–~%（）()\s]/gu, (ch) => ch === "|" ? "|" : "|");
-  // Simpler and exact: find all occurrences of cell and check non-digit/non-dot boundaries.
-  let at = haystack.indexOf(cell);
-  while (at >= 0) {
-    const before = at > 0 ? haystack[at - 1] : "";
-    const after = at + cell.length < haystack.length ? haystack[at + cell.length] : "";
-    const badBefore = /[0-9A-Za-z.%]/u.test(before) && /[0-9A-Za-z.%]/u.test(cell[0] ?? "");
-    const badAfter = /[0-9A-Za-z.%]/u.test(after) && /[0-9A-Za-z.%]/u.test(cell[cell.length - 1] ?? "");
-    if (!badBefore && !badAfter) return true;
-    at = haystack.indexOf(cell, at + 1);
+// Find cell in segment at/after fromIndex with numeric/sign boundaries (never 29% inside 129% or -29% inside 29%).
+function findCellAt(segment, cell, fromIndex = 0) {
+  if (!cell) return fromIndex;
+  let scan = segment.indexOf(cell, fromIndex);
+  while (scan >= 0) {
+    const before = scan > 0 ? segment[scan - 1] : "";
+    const after = scan + cell.length < segment.length ? segment[scan + cell.length] : "";
+    // Disallow a digit/dot/percent/unit boundary on either side (catches 129% vs 29%).
+    const badBefore = /[0-9A-Za-z.%]/u.test(before);
+    const badAfter = /[0-9A-Za-z.%]/u.test(after) && !/^[^0-9]$/u.test(cell[cell.length - 1] ?? "") ? /[0-9.%]/u.test(after) : false;
+    // Explicit negative sign check for positive numeric cells: `29%` must not match `-29%` or `−29%`.
+    const negSign = /^[0-9]/u.test(cell) && /[-−]/u.test(before);
+    if (!badBefore && !badAfter && !negSign) return scan;
+    scan = segment.indexOf(cell, scan + 1);
   }
-  return false;
+  return -1;
 }
 
-function cellsInOrderWithin(segment, cells) {
-  let pos = 0;
-  for (const cell of cells) {
-    if (!cell) continue;
-    // Find cell with numeric boundary check at or after pos
-    let found = -1;
-    let scan = segment.indexOf(cell, pos);
-    while (scan >= 0) {
-      const before = scan > 0 ? segment[scan - 1] : "";
-      const after = scan + cell.length < segment.length ? segment[scan + cell.length] : "";
-      const badBefore = /[0-9A-Za-z.%]/u.test(before) && /[0-9A-Za-z.%]/u.test(cell[0] ?? "");
-      const badAfter = /[0-9A-Za-z.%]/u.test(after) && /[0-9A-Za-z.%]/u.test(cell[cell.length - 1] ?? "");
-      if (!badBefore && !badAfter) { found = scan; break; }
-      scan = segment.indexOf(cell, scan + 1);
-    }
-    if (found < 0) return false;
-    pos = found + cell.length;
-  }
-  return true;
+function findPermutation(expected, actual) {
+  if (expected.length !== actual.length || !expected.length) return null;
+  const perm = expected.map((h) => actual.indexOf(h));
+  if (perm.some((p) => p < 0)) return null;
+  if (new Set(perm).size !== expected.length) return null;
+  return perm; // perm[expCol] = actCol
 }
 
-function checkHtmlTableModel(entry, tableModel, actual) {
+function checkHtmlTableModel(tableModel, actual) {
   const expectedHeader = tableModel.header.map(normalizeCell);
   const expectedRows = tableModel.rows.map((r) => r.map(normalizeCell));
   const displayRows = tableModel.display_rows;
   const labelOf = (i) => `row ${i + 1} (${(displayRows[i + 1]?.[0] ?? "unnamed").slice(0, 24)})`;
-  const actualHeader = actual.header.map(normalizeCell);
 
-  if (expectedHeader.length && actual.hasHeader && JSON.stringify(actualHeader) !== JSON.stringify(expectedHeader)) {
-    // Column reorder is valid only if cells map consistently through the same permutation.
-    const perm = expectedHeader.map((h) => actualHeader.indexOf(h));
-    if (expectedHeader.every((h) => actualHeader.includes(h)) && new Set(perm).size === expectedHeader.length) {
-      for (let i = 0; i < expectedRows.length; i++) {
-        const mapped = perm.map((col) => (actual.rows[i] ?? [])[col] ?? "");
-        if (JSON.stringify(mapped) !== JSON.stringify(expectedRows[i] ?? [])) {
-          return `${labelOf(i)} cells do not align with reordered header`;
-        }
-      }
-      return null;
-    }
-    return `table header relationship mismatch: expected [${displayRows[0].join(" | ")}], found [${actual.header.join(" | ")}]`;
+  // 1) Completeness FIRST: header presence, column count, and data row count must match.
+  if (expectedHeader.length > 0 && !actual.hasHeader) {
+    return `table header missing in HTML (expected header [${displayRows[0].join(" | ")}])`;
+  }
+  const actualHeader = actual.header.map(normalizeCell);
+  if (actualHeader.length !== expectedHeader.length) {
+    return `table column count mismatch in header: expected ${expectedHeader.length}, found ${actualHeader.length}`;
   }
   if (actual.rows.length !== expectedRows.length) {
     return `table row count mismatch: expected ${expectedRows.length} data rows, found ${actual.rows.length}`;
   }
+  for (let i = 0; i < actual.rows.length; i++) {
+    if ((actual.rows[i] ?? []).length !== expectedHeader.length) {
+      return `${labelOf(i)} column count mismatch: expected ${expectedHeader.length} cells, found ${(actual.rows[i] ?? []).length}`;
+    }
+  }
+
+  // 2) Column permutation mapping (identity or valid reorder).
+  const perm = findPermutation(expectedHeader, actualHeader);
+  if (!perm) {
+    return `table header relationship mismatch: expected [${displayRows[0].join(" | ")}], found [${actual.header.join(" | ")}]`;
+  }
+  // 3) Compare EVERY cell through that one-to-one mapping.
   for (let i = 0; i < expectedRows.length; i++) {
-    const expRow = expectedRows[i] ?? [];
-    const actRow = (actual.rows[i] ?? []).map(normalizeCell);
-    const width = Math.max(expRow.length, actRow.length);
-    for (let c = 0; c < width; c++) {
-      const e = expRow[c] ?? "", a = actRow[c] ?? "";
-      if (e !== a) {
-        return `${labelOf(i)} column "${displayRows[0]?.[c] ?? c}" expected "${displayRows[i + 1]?.[c] ?? ""}" but found "${(actual.rows[i] ?? [])[c] ?? "(missing)"}"`;
+    const mapped = perm.map((actCol) => normalizeCell((actual.rows[i] ?? [])[actCol] ?? ""));
+    for (let c = 0; c < expectedRows[i].length; c++) {
+      if (mapped[c] !== expectedRows[i][c]) {
+        return `${labelOf(i)} column "${displayRows[0]?.[c] ?? c}" expected "${displayRows[i + 1]?.[c] ?? ""}" but found "${actual.rows[i]?.[perm[c]] ?? "(missing)"}"`;
       }
     }
   }
   return null;
 }
 
-function tableRelationError(entry, tableModel, matchedHtmlTable, localSegments) {
-  const expectedRows = tableModel.rows.map((r) => r.map(normalizeCell));
-  const displayRows = tableModel.display_rows;
-  if (matchedHtmlTable) {
-    // A matched native <table> that failed position mapping cannot silently fall back to loose text.
-    return checkHtmlTableModel(entry, tableModel, matchedHtmlTable);
-  }
-  // No native <table>: cards / row-prose only. Each expected row must match ONE distinct unconsumed local
-  // block (same card or same paragraph), with its cells in order and with exact numeric boundaries.
-  const consumed = new Set();
-  for (let i = 0; i < expectedRows.length; i++) {
-    const nonEmpty = expectedRows[i].filter(Boolean);
-    if (!nonEmpty.length) continue;
-    const idx = localSegments.findIndex((seg, sIdx) => !consumed.has(sIdx) && cellsInOrderWithin(seg.text, nonEmpty));
-    if (idx < 0) {
-      return `row ${i + 1} (${(displayRows[i + 1]?.[0] ?? "unnamed").slice(0, 24)}) row correspondence missing or values mixed/borrowed across cards/rows (expected [${displayRows[i + 1].join(" | ")}] within one card/row)`;
+function cardMatchesRow(segText, expRow, headerCells) {
+  const cells = expRow;
+  // Check explicit column labels IF present in this segment: a label must be followed by ITS OWN column's value
+  // (not another column's value, e.g. `流失率 29% 增长率 15%` must fail).
+  const labels = headerCells.map(h => normalizeCell(h));
+  const presentLabels = labels.map((l, idx) => ({ label: l, col: idx })).filter(x => x.label && segText.includes(x.label));
+  if (presentLabels.length >= 2) {
+    for (const { label, col } of presentLabels) {
+      const val = cells[col];
+      if (!val) continue;
+      // Locate label and check that `val` appears shortly after this label and BEFORE the next known label.
+      let lPos = segText.indexOf(label);
+      let labelOk = false;
+      while (lPos >= 0) {
+        const nextLabelAt = presentLabels
+          .filter(o => o.label !== label)
+          .map(o => segText.indexOf(o.label, lPos + label.length))
+          .filter(p => p >= 0)
+          .reduce((min, p) => Math.min(min, p), lPos + label.length + 120);
+        const afterLabel = segText.slice(lPos + label.length, Math.min(nextLabelAt, lPos + label.length + 120));
+        if (findCellAt(afterLabel, val, 0) >= 0) { labelOk = true; break; }
+        lPos = segText.indexOf(label, lPos + label.length);
+      }
+      if (!labelOk) return false;
     }
-    consumed.add(idx);
   }
-  return null;
+  // If column labels are explicitly present (reordered label+value pairs allowed), every value not
+  // already verified via its label must still exist in this segment (without substring/sign aliasing).
+  // Otherwise (labels omitted, e.g. "<p>甲 29%</p>"), require ordered cells in this single segment.
+  if (presentLabels.length >= 2) {
+    const boundCols = new Set(presentLabels.map(x => x.col));
+    for (let c = 0; c < cells.length; c++) {
+      if (boundCols.has(c) || !cells[c]) continue;
+      if (findCellAt(segText, cells[c], 0) < 0) return false;
+    }
+    return true;
+  }
+  let pos = 0;
+  for (const cell of cells) {
+    if (!cell) continue;
+    const at = findCellAt(segText, cell, pos);
+    if (at < 0) return false;
+    pos = at + cell.length;
+  }
+  return true;
+}
+
+function expectedAllRowsOk(rows, headerCells, candidates, usedSet) {
+  for (let i = 0; i < rows.length; i++) {
+    if (!matchRowToUnusedCard(rows.map(r => r.map(normalizeCell)), i, headerCells, candidates, usedSet)) return false;
+  }
+  return true;
+}
+
+function matchRowToUnusedCard(expectedRows, rowIndex, headerCells, candidates, consumedOffsets) {
+  const expRow = expectedRows[rowIndex];
+  const nonEmpty = expRow.filter(Boolean);
+  if (!nonEmpty.length) return true; // empty row needs nothing
+  for (const seg of candidates) {
+    if (consumedOffsets.has(seg.start)) continue;
+    // Section-based card may combine its child text; seg.text already contains concatenated inner <p> text in order.
+    if (cardMatchesRow(seg.text, expRow, headerCells)) {
+      consumedOffsets.add(seg.start);
+      return true;
+    }
+  }
+  return false;
 }
 
 const DIAGNOSTIC_SAMPLE_LIMIT = 3;
@@ -675,8 +712,7 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
   if (sourceCodeEntries.length !== htmlCodeBlocks.length) {
     errors.push(`code block count mismatch: source=${sourceCodeEntries.length}, html=${htmlCodeBlocks.length}`);
   }
-  // Split raw HTML at the actual heading tags matching source substantive H2s so tables and card segments
-  // never cross section boundaries.
+  // Split raw HTML at actual source substantive H2 tags so tables and cards stay inside their section.
   const rawH2Positions = [];
   {
     const htmlRaw = String(html ?? "");
@@ -689,25 +725,27 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
     }
     let cursorIdx = 0;
     for (const h of normHeads) {
-      const hit = found.find((f, idx) => idx >= cursorIdx && f.text === h);
-      if (hit) {
-        rawH2Positions.push(hit.raw);
-        cursorIdx = found.indexOf(hit) + 1;
+      const hitIdx = found.findIndex((f, idx) => idx >= cursorIdx && f.text === h);
+      if (hitIdx >= 0) {
+        rawH2Positions.push(found[hitIdx].raw);
+        cursorIdx = hitIdx + 1;
       } else {
-        rawH2Positions.push(htmlRaw.indexOf(h, rawH2Positions.at(-1) ?? 0));
+        rawH2Positions.push(htmlRaw.indexOf(normalizeHeadingForSearch(source.headings[rawH2Positions.length] ?? ""), rawH2Positions.at(-1) ?? 0));
       }
     }
   }
-  const sourceTableSeen = {};
-  const htmlTablesBySection = {};
+  const sectionVisualTables = {};
   const sectionCountMax = Math.max(1, source.headings.length + 1);
   for (let sIdx = 0; sIdx < sectionCountMax; sIdx++) {
-    const rawStart = sIdx === 0 ? 0 : (rawH2Positions[sIdx - 1] ?? 0);
-    const rawEnd = sIdx < rawH2Positions.length ? (rawH2Positions[sIdx] ?? String(html ?? "").length) : String(html ?? "").length;
-    const rawSlice = rawStart >= 0 && rawEnd >= rawStart ? String(html ?? "").slice(rawStart, rawEnd) : "";
-    htmlTablesBySection[sIdx] = {
-      tables: extractHtmlTablesForScope(rawSlice, null, flattenHtml(rawSlice).normalized),
-      segments: extractHtmlBlockSegments(rawSlice),
+    const rawStart = sIdx === 0 ? 0 : Math.max(0, rawH2Positions[sIdx - 1] ?? 0);
+    const rawEnd = sIdx < rawH2Positions.length && rawH2Positions[sIdx] >= rawStart ? rawH2Positions[sIdx] : String(html ?? "").length;
+    const rawSlice = String(html ?? "").slice(rawStart, rawEnd);
+    const htmlTables = extractHtmlTablesInSlice(rawSlice);
+    sectionVisualTables[sIdx] = {
+      htmlTables,
+      cards: extractHtmlCardCandidates(rawSlice, htmlTables),
+      usedTables: new Set(),
+      usedCards: new Set(),
     };
   }
   let codeIndex = 0;
@@ -733,21 +771,52 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
     const scopeText = scope ? flattened.normalized.slice(scope.start, scope.end) : flattened.normalized;
     const tableModel = extractMarkdownTableModel(entry);
     if (tableModel) {
-      // Pair Nth source table in a section with Nth HTML <table> in the SAME section's raw HTML (never reuse table 1).
       if (!scope) { errors.push(`substantive block ${index + 1} (table) cannot be section-matched`); continue; }
-      const secTables = htmlTablesBySection[entry.section_index] ?? { tables: [], segments: [] };
-      const k = sourceTableSeen[entry.section_index] ?? 0;
-      sourceTableSeen[entry.section_index] = k + 1;
-      const htmlTables = secTables.tables;
-      const tableErr = (k < htmlTables.length && htmlTables[k].normPos < 0)
-        ? "native <table> position could not be determined in this section"
-        : tableRelationError(entry, tableModel, htmlTables[k] ?? null, secTables.segments);
+      const sec = sectionVisualTables[entry.section_index] ?? { htmlTables: [], cards: [], usedTables: new Set(), usedCards: new Set() };
+      let tableErr = null;
+      // Prefer the next UNUSED native <table> in this section ONLY if it matches row/column structure;
+      // otherwise leave native table index untouched and try an unused card.
+      const htmlTables = sec.htmlTables;
+      const headerNorm = tableModel.header.map(normalizeCell);
+      let matchedNative = null;
+      for (let ti = 0; ti < htmlTables.length; ti++) {
+        if (sec.usedTables.has(ti)) continue;
+        const candErr = checkHtmlTableModel(tableModel, htmlTables[ti]);
+        if (candErr === null) { matchedNative = ti; break; }
+        // If this is the ONLY remaining table or headers closely match, record first failure for diagnostics
+        // rather than silently passing on unrelated card text.
+        if (!matchedNative && candErr.startsWith("table header missing") === false && (htmlTables[ti].hasHeader || tableModel.header.length === 0)) {
+          // Candidate same-shape table: prefer it for precise error reporting if no other native table matches later.
+          if (!sec._candidateFail || sec._candidateFail.ti < ti) sec._candidateFail = { ti, err: candErr };
+        }
+      }
+      if (matchedNative !== null) {
+        sec.usedTables.add(matchedNative);
+      } else {
+        // Try card layout: EVERY data row must match a distinct unconsumed card in this section.
+        const trialUsed = new Set(sec.usedCards);
+        let allRowsOk = expectedAllRowsOk(tableModel.rows, tableModel.header, sec.cards, trialUsed);
+        if (allRowsOk) {
+          for (const off of trialUsed) sec.usedCards.add(off);
+        } else {
+          // Decide whether to report the native table mismatch or the card failure.
+          // If there is an unconsumed native table with the same header, report its per-cell mismatch.
+          const nextUnusedNative = htmlTables.find((t, ti) => !sec.usedTables.has(ti) && JSON.stringify(t.header.map(normalizeCell)) === JSON.stringify(headerNorm));
+          if (nextUnusedNative) {
+            tableErr = checkHtmlTableModel(tableModel, nextUnusedNative);
+          } else if (sec._candidateFail && sec.cards.length === 0) {
+            tableErr = sec._candidateFail.err;
+            sec._candidateFail = null;
+          } else {
+            tableErr = `table/card rows missing or misaligned in ${formatSection(entry.section_index)} (expected rows [${tableModel.display_rows.slice(1).map(r => r.join(" | ")).join(" ; ")}] each within one card/row)`;
+          }
+        }
+      }
       if (!tableErr) continue;
       unicodeMismatch ??= tryUnicode(tableModel.rows[0]?.join("") || tableModel.header.join(""), scopeText, { sectionIndex: entry.section_index, blockIndex: index + 1 });
       errors.push(`substantive block ${index + 1} (table) ${tableErr}`);
       continue;
-    }
-    if (scopeText.includes(needle)) continue;
+    }    if (scopeText.includes(needle)) continue;
     // Bottom citations legitimately relocate a URL to the document tail, so URLs are
     // document-scoped; prose stays confined to the section it was written in.
     const urls = needle.match(URL_RE) ?? [];

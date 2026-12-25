@@ -82,9 +82,18 @@ export function summarizeAcquisitionResults(rows, { baseDir } = {}){
       return {ok:true,path:abs,size_bytes:st.size};
     }catch{return {ok:false,reason:"file not present on disk"};}
   };
-  for(const row of results){
-    const id=String(row?.id??row?.url??row?.path??"").trim();
-    if(!id||seen.has(id))continue;
+  const unindexed=[];
+  for(let rowIdx=0;rowIdx<results.length;rowIdx++){
+    const row=results[rowIdx];
+    const rawId=String(row?.id??row?.url??"").trim()||(typeof row?.path==="string"?row.path.trim():"");
+    if(!rawId){
+      // Records without an identifier cannot be verified or deduplicated: keep as unindexed failures, never skip.
+      unindexed.push({ index: rowIdx, row_no: rowIdx + 1, reason: "record has no id/url/path identifier" });
+      byStatus.failed.push({ id: `(no-id row ${rowIdx + 1})`, reason: `unverifiable row without identifier (status=${String(row?.status??"unknown")}, http_status=${row?.http_status??"n/a"})` });
+      continue;
+    }
+    if(seen.has(rawId))continue;
+    const id=rawId;
     seen.add(id);
     const declared=String(row?.status??"").toLowerCase();
     const claimedOk=declared==="ok"||declared==="succeeded"||row?.ok===true;
@@ -106,7 +115,7 @@ export function summarizeAcquisitionResults(rows, { baseDir } = {}){
     }
     byStatus.failed.push({id,reason:String(row?.reason??row?.error??"download failed").slice(0,200),http_status:row?.http_status??null});
   }
-  const expectedCount=seen.size;
+  const expectedCount=seen.size+unindexed.length;
   return {
     expected:expectedCount,
     succeeded:byStatus.succeeded.length,
@@ -117,6 +126,7 @@ export function summarizeAcquisitionResults(rows, { baseDir } = {}){
     failures:byStatus.failed,
     missing_items:byStatus.missing,
     missing_ids:byStatus.missing.map(m=>m.id),
+    unindexed_records:unindexed,
     failed_ids:byStatus.failed.map(f=>f.id),
     instruction:expectedCount>0&&byStatus.succeeded.length===expectedCount
       ?"All requested items verified on disk as non-empty regular files."

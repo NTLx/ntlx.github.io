@@ -80,6 +80,10 @@ function maskHtmlCommentsOutsideFences(body) {
   }).join("");
 }
 
+function decodeEntitiesHtml(v) {
+  return String(v ?? "").replace(/&nbsp;/giu, " ").replace(/&amp;/giu, "&").replace(/&lt;/giu, "<").replace(/&gt;/giu, ">").replace(/&quot;/giu, '"').replace(/&#39;/gu, "'");
+}
+
 export function astInlineVisible(node, { linkStyle = "wechat" } = {}) {
   if (!node) return "";
   if (node.type === "text") return node.value ?? "";
@@ -164,6 +168,15 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
       const displayRows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => astInlineVisible(cell).replace(/\s+/gu, " ").trim()));
       const flat = rows.flat();
       if (flat.length) pushEntry(node, "table", flat.join(" "), { rows, display_rows: displayRows });
+      return;
+    }
+    if (node.type === "html") {
+      // Raw HTML blocks carry visible text (e.g. <p>结论</p>) that must NOT be silently dropped from
+      // parity checks; strip tags to keep reader-visible text (ignoring pure <script>/<style> blocks).
+      const raw = String(node.value ?? "");
+      if (/<(?:script|style)\b/iu.test(raw)) return;
+      const text = normalizeVisibleText(decodeEntitiesHtml(raw.replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, " ")));
+      if (text) pushEntry(node, "paragraph", text);
       return;
     }
     if (node.type === "heading" || node.type === "thematicBreak") return;

@@ -208,7 +208,9 @@ const internalConsistent = ["requests", "input", "cached", "output", ...(hasCach
 // Per-field completeness in production window: a field with missing values is UNKNOWN, not 0.
 const windowFieldComplete = {
   requests: true,
-  input: total.missing_fields ? total.missing_fields.input === 0 : true,
+  // Under input-excludes-cached, total input = uncached input + cached; if cached is missing in any row,
+  // total input is ALSO unknown (cannot assume 0 cache reads).
+  input: total.missing_fields ? (total.missing_fields.input === 0 && (!inputExcludesCached || total.missing_fields.cached === 0)) : true,
   cached: total.missing_fields ? total.missing_fields.cached === 0 : true,
   output: total.missing_fields ? total.missing_fields.output === 0 : true,
 };

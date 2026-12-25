@@ -65,10 +65,12 @@ async function runBounded(base, dir, command, args, timeoutMs) {
     let settled = false;
     let timedOut = false;
     child.once("exit", (code, signal) => {
+      // Do NOT cancel the group SIGKILL escalation merely because the leader exited:
+      // grandchildren that ignored SIGTERM may still be running in this process group.
+      if (graceTimer) return;
+      if (!timedOut && timer) { clearTimeout(timer); timer = null; }
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
-      if (graceTimer) clearTimeout(graceTimer);
       resolvePromise({ code, signal, timedOut });
     });
     child.once("error", (e) => {
@@ -84,8 +86,21 @@ async function runBounded(base, dir, command, args, timeoutMs) {
         // Stage 1: SIGTERM the process group (grace period up to 600 ms).
         signalGroup(pgid, "SIGTERM");
         graceTimer = setTimeout(() => {
-          // Stage 2: SIGKILL any remaining group members.
+          // Stage 2: SIGKILL any remaining group members until the process group is confirmed gone.
           signalGroup(pgid, "SIGKILL");
+          const killLoop = setInterval(() => {
+            if (!groupAlive(pgid)) {
+              clearInterval(killLoop);
+              if (!settled) { settled = true; resolvePromise({ code: null, signal: "SIGKILL", timedOut }); }
+              return;
+            }
+            signalGroup(pgid, "SIGKILL");
+          }, 100);
+          // Hard ceiling for group confirmation: 1.5s max, then report truthfully via groupExited=false.
+          setTimeout(() => {
+            clearInterval(killLoop);
+            if (!settled) { settled = true; resolvePromise({ code: null, signal: "SIGKILL", timedOut }); }
+          }, 1500);
         }, 600);
       }, timeoutMs);
     }
