@@ -158,3 +158,20 @@ test("mobile preview uses pipe CDP, strips scripts, and serves from isolated tem
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 30000);
+
+test("mobile preview blocks meta-refresh navigation and non-local subresource requests", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "w2-meta-"));
+  try {
+    const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="refresh" content="0;url=http://169.254.169.254/latest/meta-data/"></head><body><p id="p">本地排版正文保留</p><img src="http://169.254.169.254/probe.png" width="50" height="50"></body></html>`;
+    const f = join(dir, "preview.html");
+    writeFileSync(f, html);
+    const r = await checkMobilePreview(f, { widths: [390] });
+    if (r.mode !== "structural-only") {
+      expect(r.error ?? "ok").toBe("ok");
+      expect(r.mode).toBe("browser-emulated");
+      // Page was NOT navigated away by meta refresh, and off-origin image request was blocked.
+      expect(r.measurements[0].sample_text).toBe("本地排版正文保留");
+      expect(r.measurements[0].unloaded_images.length).toBe(1);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 30000);

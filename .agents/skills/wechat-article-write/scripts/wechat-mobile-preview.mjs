@@ -55,7 +55,8 @@ function sanitizeHtmlForPreview(html) {
     .replace(/<(iframe|object|embed)\b[^>]*\/?>/giu, "")
     .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/giu, "")
     .replace(/\s+(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/giu, "")
-    .replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"[^"]*"|'[^']*')[^>]*>/giu, (tag) => /content-security-policy/iu.test(tag) ? "" : tag);
+    .replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)[^>]*>/giu, "")
+    .replace(/<base\b[^>]*>/giu, "");
 }
 
 function buildPreviewTempDir(absHtml) {
@@ -76,31 +77,45 @@ function buildPreviewTempDir(absHtml) {
   const srcDir = dirname(absHtml);
   const imgsDir = resolve(srcDir, "imgs");
   if (existsSync(imgsDir)) {
-    cpSync(imgsDir, resolve(tempRoot, "imgs"), { recursive: true });
+    cpSync(imgsDir, resolve(tempRoot, "imgs"), { recursive: true, filter: (src) => {
+      // Directories (stat via extension-less check) and raster files only; skip html/svg/script files.
+      if (/\.(?:html?|svg|xml|js|mjs|json)$/iu.test(src)) return false;
+      return true;
+    } });
   }
   return { tempRoot, htmlPath: resolve(tempRoot, htmlFileName) };
 }
 
-/** Read-only loopback server bound to 127.0.0.1 ephemeral port, serving ONLY tempRoot. */
-function startScopedServer(htmlDir) {
+const CSP_HEADER = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'";
+
+/** Read-only loopback server bound to 127.0.0.1 ephemeral port; strict allowlist + CSP header on every response. */
+function startScopedServer(htmlDir, htmlFileName) {
   const realRoot = realpathSync(htmlDir);
   return new Promise((resolvePromise) => {
     const server = createServer((req, res) => {
+      const headers = (extra) => ({
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": CSP_HEADER,
+        ...extra,
+      });
       try {
-        if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405).end(); return; }
+        if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405, headers()).end(); return; }
         const rawPath = decodeURIComponent((req.url ?? "/").split("?")[0].split("#")[0]);
         const rel = rawPath.replace(/^\/+/u, "");
-        if (!rel || /(^|\/)\./u.test(rel) || rel.includes("..")) { res.writeHead(403).end(); return; }
-        if (!/\.(?:html?|png|jpe?g|webp|gif|css|svg|woff2?)$/iu.test(rel)) { res.writeHead(403).end(); return; }
-        const target = resolve(realRoot, rel);
-        if (!existsSync(target)) { res.writeHead(404).end(); return; }
+        const isTopHtml = rel === htmlFileName || rel === "";
+        const isSafeAsset = /^imgs\/[A-Za-z0-9._-]+\.(?:png|jpe?g|webp|gif|woff2?|css)$/iu.test(rel);
+        if (!isTopHtml && !isSafeAsset) { res.writeHead(403, headers()).end(); return; }
+        if (/\./u.test(rel) && /(^|\/)\./u.test(rel)) { res.writeHead(403, headers()).end(); return; }
+        const target = resolve(realRoot, isTopHtml ? htmlFileName : rel);
+        if (!existsSync(target)) { res.writeHead(404, headers()).end(); return; }
         const realTarget = realpathSync(target);
-        if (realTarget !== realRoot && !realTarget.startsWith(realRoot + "/")) { res.writeHead(403).end(); return; }
+        if (realTarget !== realRoot && !realTarget.startsWith(realRoot + "/")) { res.writeHead(403, headers()).end(); return; }
         const ext = extname(target).toLowerCase();
         const body = readFileSync(realTarget);
-        res.writeHead(200, { "content-type": MIME[ext] ?? "application/octet-stream", "content-length": body.length, "cache-control": "no-store" });
+        res.writeHead(200, headers({ "content-type": MIME[ext] ?? "application/octet-stream", "content-length": body.length }));
         res.end(req.method === "HEAD" ? undefined : body);
-      } catch { res.writeHead(400).end(); }
+      } catch { res.writeHead(400, headers()).end(); }
     });
     server.listen(0, "127.0.0.1", () => resolvePromise({ server, port: server.address().port }));
   });
@@ -110,7 +125,7 @@ function startScopedServer(htmlDir) {
  * Pipe-based CDP client over fd 3 (write) and fd 4 (read) of a Chrome launched with
  * `--remote-debugging-pipe`. Messages are NUL-delimited JSON. No network debugging port exists.
  */
-function createPipeCdp(proc) {
+function createPipeCdp(proc, allowedOrigin) {
   const writer = proc.stdio[3];
   const reader = proc.stdio[4];
   let nextId = 1;
@@ -124,6 +139,15 @@ function createPipeCdp(proc) {
       buffer = buffer.slice(idx + 1);
       let msg;
       try { msg = JSON.parse(raw); } catch { continue; }
+      if (!msg.id && msg.method === "Fetch.requestPaused" && msg.sessionId) {
+        const reqUrl = String(msg.params?.request?.url ?? "");
+        const ok = reqUrl.startsWith(allowedOrigin + "/") || reqUrl.startsWith("data:");
+        if (ok) {
+          writer.write(JSON.stringify({ id: nextId++, method: "Fetch.continueRequest", params: { requestId: msg.params.requestId }, sessionId: msg.sessionId }) + "\0");
+        } else {
+          writer.write(JSON.stringify({ id: nextId++, method: "Fetch.failRequest", params: { requestId: msg.params.requestId, errorReason: "BlockedByClient" }, sessionId: msg.sessionId }) + "\0");
+        }
+      }
       if (msg.id && pending.has(msg.id)) {
         const { resolve: res, reject: rej, timer } = pending.get(msg.id);
         clearTimeout(timer);
@@ -161,6 +185,7 @@ async function inspectWidthInNewTarget(cdp, cssWidth, pageUrl, outDir) {
     const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
     const sessionCall = (method, params = {}) => cdp.send(method, params, sessionId);
     await sessionCall("Page.enable");
+    await sessionCall("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
     await sessionCall("Emulation.setDeviceMetricsOverride", { width: cssWidth, height: 812, deviceScaleFactor: 2, mobile: true });
     await sessionCall("Page.navigate", { url: pageUrl });
     // Wait for document.readyState === complete (bounded).
@@ -247,7 +272,7 @@ export async function checkMobilePreview(htmlPath, { widths = [375, 390], outDir
   let cdp = null;
   try {
     tempPreview = buildPreviewTempDir(abs);
-    serverHandle = await startScopedServer(tempPreview.tempRoot);
+    serverHandle = await startScopedServer(tempPreview.tempRoot, "preview.html");
     const baseUrl = `http://127.0.0.1:${serverHandle.port}/${basename(tempPreview.htmlPath)}`;
     proc = spawn(chrome, [
       "--headless=new", "--disable-gpu", "--disable-dev-shm-usage",
@@ -255,7 +280,8 @@ export async function checkMobilePreview(htmlPath, { widths = [375, 390], outDir
       "--remote-debugging-pipe",
       `--user-data-dir=${profile}`, "about:blank",
     ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
-    cdp = createPipeCdp(proc);
+    const loopbackOrigin = `http://127.0.0.1:${serverHandle.port}`;
+    cdp = createPipeCdp(proc, loopbackOrigin);
     const results = [];
     for (const w of widths) results.push(await inspectWidthInNewTarget(cdp, w, baseUrl, outDir));
     const issues = [];
