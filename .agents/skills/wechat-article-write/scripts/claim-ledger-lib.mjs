@@ -352,37 +352,31 @@ function rangeSpanFor(claim) {
   return null;
 }
 
-// Punctuation and coordination connectors delimit a local clause. A clause is the scope
-// for subject identity and negation: `甲增长29%，乙没有增长` has two clauses, so the
-// second clause's negation does not taint the first claim; `甲增长29%而乙增长29%` is two
-// coordinated clauses with different subjects.
-const CLAUSE_PUNCT = /[，,；;：:、]/u;
-const CONNECTOR_RE = /并且|而且|但是|不过|同时|随后|然后|接着|之后|后来|另外|以及|还有|而|却|又|再|也/gu;
-function clauseOf(claim) {
-  const context = claim.context;
-  const boundaryAt = (index) => CLAUSE_PUNCT.test(context[index]) || context[index] === " " || context[index] === "\t";
-  let start = claim.offset;
-  while (start > 0 && !boundaryAt(start - 1)) start -= 1;
-  let end = claim.offset;
-  while (end < context.length && !boundaryAt(end)) end += 1;
-  // Split the punctuation-bounded segment further at coordination connector words.
-  let subStart = start;
-  let subEnd = end;
-  const scan = context.slice(start, end);
-  CONNECTOR_RE.lastIndex = 0;
-  for (const m of scan.matchAll(CONNECTOR_RE)) {
-    const absStart = start + m.index;
-    const absEnd = absStart + m[0].length;
-    if (absStart >= claim.offset) { subEnd = Math.min(subEnd, absStart); break; }
-    if (absEnd <= claim.offset) subStart = Math.max(subStart, absEnd);
-  }
-  return { start: subStart, end: subEnd, text: context.slice(subStart, subEnd) };
-}
+// Local context around a claim token. Coverage is decided per match position, not by a
+// global clause list: we locate where the side actually sits in the sentence, keep the
+// text before it (subject / negation / approximation), and only treat a side as a generic
+// phrase when the SAME short side lands at multiple independent positions with DIFFERENT
+// preceding subjects. "再"/"也" are NOT subject boundaries: `用户数不再增长29%` keeps the
+// negation attached, and `甲也增长29%，乙也增长29%` keeps 甲也 / 乙也 as distinct subjects.
+//
+// Connectors that DO start a new coordinated segment for subject extraction (`而`, `随后`,
+// etc.); they never cut negation out of the preceding segment.
+const SUBJECT_BOUNDARY_RE = /[，,、；;：:]|并且|而且|但是|不过|同时|随后|然后|接着|之后|后来|另外|以及|还有|而|却|又/gu;
 
 // Approximation qualifiers immediately before a claim token (`约29%`) and approximations
 // immediately after it (`29%左右`) must both be preserved by a covering side.
 const APPROX_RE = /(?:大约|约|将近|近|超过|不到|逾|不少于|不多于|至多|至少|左右|≈|~|≥|≤|>|<)/u;
 const APPROX_POSTFIX_RE = /^(?:左右|上下|前后|以上|以下|以内|以外|之外|出头|开外|余|多|来)/u;
+
+// The subject that precedes a side occurrence: text before the side start, cut at the
+// last punctuation/coordination connector. Empty when the side itself begins the segment.
+function precedingSubject(context, at) {
+  const left = context.slice(0, at);
+  let lastEnd = 0;
+  SUBJECT_BOUNDARY_RE.lastIndex = 0;
+  for (const m of left.matchAll(SUBJECT_BOUNDARY_RE)) lastEnd = m.index + m[0].length;
+  return left.slice(lastEnd);
+}
 
 export function uncoveredClaims(draftText, rows) {
   let scanned=maskNoise(draftText);
@@ -401,32 +395,19 @@ export function uncoveredClaims(draftText, rows) {
     }
   }
   const claims=occurrences(scanned);
-  // A side that matches claims in different clauses with DIFFERENT subjects is a generic
-  // phrase (e.g. "增长29%" covering both "甲增长29%" and "乙增长29%" whether separated by
-  // 、 而 ， or a sentence end). It cannot cover any of them. Multiple numbers in the same
-  // clause (e.g. "用户从10人增至20人") share one clause subject and are not generic, and a
-  // full subject+claim phrase repeated on the same subject (e.g. "甲增长29%，随后甲增长29%")
-  // has the same clause subject and remains valid.
-  const clauseByClaim = new Map();
-  for (const claim of claims) clauseByClaim.set(claim, clauseOf(claim));
-  // The clause subject is the clause text before the first claim token in that clause
-  // (all claims sharing the same context and clause boundaries share its subject).
-  const clauseSubject = (claim) => {
-    const clause = clauseByClaim.get(claim);
-    const first = claims.find((c) => {
-      if (c.context !== claim.context) return false;
-      const other = clauseByClaim.get(c);
-      return other.start === clause.start && other.end === clause.end && c.offset <= claim.offset;
-    });
-    return clause.text.slice(0, (first ?? claim).offset - clause.start);
-  };
+  // A short side that matches at multiple independent positions with different preceding
+  // subjects is a generic phrase (e.g. "增长29%" under 甲增长29% and 乙增长29%, whether
+  // separated by 、 而 ， or a sentence end, and for 甲也增长29% / 乙也增长29%). It cannot
+  // cover any of them. A single full-sentence side that spans both numbers starts the
+  // sentence (empty preceding subject at every claim) and is NOT generic.
   const generic=new Set();
   for(const side of sides){
     const subjects=new Set();
     for(const claim of claims){
-      if(sideStart(claim,side)>=0) subjects.add(clauseSubject(claim));
+      const at=sideStart(claim,side);
+      if(at>=0) subjects.add(precedingSubject(claim.context,at));
     }
-    if(subjects.size>1&&!CLAUSE_PUNCT.test(side))generic.add(side);
+    if(subjects.size>1)generic.add(side);
   }
   const covered=(claim,side)=>{
     if(generic.has(side))return false;
@@ -437,6 +418,7 @@ export function uncoveredClaims(draftText, rows) {
     if(side.length<=needle.length&&/^[0-9.,%]*(?:个百分点|万|亿|千|百|PB|TB|GB|MB|KB|倍|家|人|名|个|台|次|年|月|天|周|个月|小时|分钟|秒)?$/u.test(side))return false;
     const at=sideStart(claim,side);
     if(at<0)return false;
+    const left=claim.context.slice(0,at);
     // Direction sign: if a sign immediately precedes the claim token, the side must include
     // that sign with the token (a positive phrase cannot cover -29%).
     const beforeChar=claim.context[claim.offset-1];
@@ -444,11 +426,9 @@ export function uncoveredClaims(draftText, rows) {
       if(!side.includes(beforeChar+needle))return false;
     }
     // Approximation qualifier immediately before or after the token must be preserved.
-    const clause=clauseByClaim.get(claim);
-    const clauseBeforeToken=clause.text.slice(0,claim.offset-clause.start);
-    const approx=APPROX_RE.test(clauseBeforeToken);
-    if(approx&&!APPROX_RE.test(side))return false;
-    const afterToken=clause.text.slice(claim.offset-clause.start+needle.length);
+    const beforeToken=claim.context.slice(0,claim.offset);
+    if(APPROX_RE.test(beforeToken)&&!APPROX_RE.test(side))return false;
+    const afterToken=claim.context.slice(claim.offset+needle.length);
     const postfix=APPROX_POSTFIX_RE.exec(afterToken);
     if(postfix&&!side.includes(postfix[0]))return false;
     // Range: a side that covers one endpoint must cover the whole range.
@@ -457,13 +437,12 @@ export function uncoveredClaims(draftText, rows) {
       const [start,end]=range;
       if(at>start||at+side.length<end)return false;
     }
-    // Explicit negation conflict: the local clause's polarity must match the polarity of
-    // the side's overlap with that clause (so an unrelated negation in another clause of
-    // a whole-sentence side neither taints nor masks the claim).
-    const clauseNeg=NEGATION_RE.test(clause.text);
-    const overlap=claim.context.slice(Math.max(at,clause.start),Math.min(at+side.length,clause.end));
-    const sideNeg=NEGATION_RE.test(overlap);
-    if(clauseNeg!==sideNeg)return false;
+    // Negation: a negation before the side (e.g. `用户数不再增长29%`) must be preserved by
+    // the side; a negation only in the side is fine when the sentence includes it. A
+    // negation in a different, later segment does not taint this match.
+    const leftNeg=NEGATION_RE.test(left);
+    const sideNeg=NEGATION_RE.test(side);
+    if(leftNeg&&!sideNeg)return false;
     return true;
   };
   const seen=new Map();

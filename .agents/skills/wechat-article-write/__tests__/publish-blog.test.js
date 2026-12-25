@@ -383,7 +383,7 @@ test("authorized update overwrites only its target, backs it up, and commits one
   const targetPath=join(fx.repoRoot,targetRel);
   const original=[`---`,`$schema: starlight`,`title: 旧文章`,`description: 旧摘要。`,`date: 2026-12-16`,`category: ai-agents`,`primarySourceUrls: ["https://example.com/source"]`,`---`,``,`## 正文`,``,`旧内容。`].join("\n");
   writeFileSync(targetPath,original);
-  writeArticle(fx.postsRoot,dateSlug,{blogSlug:targetSlug,sourceUrl:`https://ntlx.github.io/articles/${targetSlug}`,primarySourceUrls:["https://example.com/source"],updated:"2026-12-23"});
+  writeArticle(fx.postsRoot,dateSlug,{blogSlug:targetSlug,date:"2026-12-16",sourceUrl:`https://ntlx.github.io/articles/${targetSlug}`,primarySourceUrls:["https://example.com/source"],updated:"2026-12-23"});
   initPipelineGitRepo(fx.repoRoot);
   seedTrackedPipelineFile(fx.repoRoot,"export const version=1;\n");
   writeFileSync(join(fx.repoRoot,".gitignore"),"posts/\n");
@@ -639,5 +639,19 @@ test("R2 metadata: an updated-only difference (same substantive content) is unch
   expect(out.unchanged).toBe(true);
   expect(out.commit).toBe(existingSha);
   expect(spawnSync("git",["rev-parse","HEAD"],{cwd:fx.repoRoot,encoding:"utf8"}).stdout.trim()).toBe(existingSha);
+ }finally{rmSync(fx.root,{recursive:true,force:true});}
+},{timeout:15000});
+
+test("R2 round-4: resumed update with a wrong date/source in article.md is blocked",()=>{
+ const fx=makeUpdateFixture();
+ try{
+  // Change the prepared article date to a wrong value (manifest regenerated).
+  const artPath=join(fx.postsRoot,fx.dateSlug,"article.md");
+  writeFileSync(artPath, readFileSync(artPath,"utf8").replace(/^date:.*$/mu,"date: 2026-04-01"));
+  writePreparedArtifactManifest(join(fx.postsRoot,fx.dateSlug));
+  writeFinalizedArtifactManifest(join(fx.postsRoot,fx.dateSlug));
+  const res=runPublish([fx.dateSlug,"--no-build"],fx);
+  expect(res.status).toBe(7);
+  expect(res.stderr).toMatch(/update authorization date/);
  }finally{rmSync(fx.root,{recursive:true,force:true});}
 },{timeout:15000});

@@ -28,7 +28,7 @@ import { assertStepPrerequisite, markBlogPushed, markBlogBlocked, markStepFailed
 import { postsRoot, repoRoot } from "./path-resolver.mjs";
 import { VALID_CATEGORIES, ASCII_SLUG_RE } from "./validation-lib.mjs";
 import { parseFrontmatter, extractBody } from "./frontmatter-lib.mjs";
-import { parsePrimarySourceUrlsFrontmatter } from "./source-provenance-lib.mjs";
+import { parsePrimarySourceUrlsFrontmatter, normalizeSourceUrl } from "./source-provenance-lib.mjs";
 import { isAmbiguousArticleSlug } from "./same-source-lib.mjs";
 import { assertFinalizedArtifactFreshness } from "./artifact-integrity-lib.mjs";
 import { digest,git,gitText,gitAncestor,fetchMain,requireClean,lockRepo,migrateBackups,assertNoDuplicateSource,verifyRepo,classifyGitFailure } from "./blog-git-lib.mjs";
@@ -284,11 +284,17 @@ if (!customTargetPath) {
 const preReadState=readState(dateSlug);
 const updateIdentityForFm=preReadState?.update_existing??null;
 if(updateIdentityForFm){
-  // An authorized update is bound to one article identity: the write path, blog slug and
-  // canonical URL must all match. A custom targetPath cannot redirect the deployment URL.
+  // An authorized update is bound to one article identity: the write path, blog slug,
+  // canonical URL, original date and primary source set must all match. A custom
+  // targetPath cannot redirect the deployment URL; a resumed workspace cannot ship a
+  // wrong date or a replaced/missing source into the existing article.
   if(updateIdentityForFm.target_path&&targetRel!==updateIdentityForFm.target_path){process.stderr.write("publish-blog: update authorization targets "+updateIdentityForFm.target_path+", not "+targetRel+"\n");process.exit(7);}
   if(updateIdentityForFm.target_blog_slug&&slug!==updateIdentityForFm.target_blog_slug){process.stderr.write("publish-blog: update authorization slug is "+updateIdentityForFm.target_blog_slug+", not "+slug+"\n");process.exit(7);}
   if(updateIdentityForFm.target_url&&(typeof fm.sourceUrl!=="string"||fm.sourceUrl.replace(/\/+$/,"")!==updateIdentityForFm.target_url.replace(/\/+$/,""))){process.stderr.write("publish-blog: update authorization URL is "+updateIdentityForFm.target_url+", not "+(fm.sourceUrl||"(missing)")+"\n");process.exit(7);}
+  if(updateIdentityForFm.original_date&&fm.date!==updateIdentityForFm.original_date){process.stderr.write("publish-blog: update authorization date is "+updateIdentityForFm.original_date+", not "+(fm.date||"(missing)")+"\n");process.exit(7);}
+  const authorizedSources=JSON.stringify([...new Set((updateIdentityForFm.primary_source_urls??[]).map(u=>normalizeSourceUrl(u)).filter(Boolean))].sort());
+  const articleSources=JSON.stringify([...new Set((sourceUrls??[]).map(u=>normalizeSourceUrl(u)).filter(Boolean))].sort());
+  if(authorizedSources!==articleSources){process.stderr.write("publish-blog: update authorization primary sources differ from article.md\n");process.exit(7);}
 }
 if(updateIdentityForFm&&updateIdentityForFm.revised_updated){
   // An authorized update's revision date is managed by the controller identity, not the

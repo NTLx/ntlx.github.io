@@ -355,3 +355,18 @@ test("R4 round-3: connector-delimited cross-subject, postfix approximation and s
   // Multiple numbers in one clause still pass.
   expect(checkClaimCoverage("用户从10人增至20人",L('- 用户从10人增至20人 ← x')).ok).toBe(true);
 });
+
+test("R4 round-4: negation with 再, 也-subject, and full multi-number evidence",()=>{
+  const L = (rows) => ledger(rows);
+  // Negation before 再 must be preserved.
+  expect(checkClaimCoverage("用户数不再增长29%",L('- 增长29% ← x')).ok).toBe(false);
+  expect(checkClaimCoverage("甲没有再增加20人",L('- 增加20人 ← x')).ok).toBe(false);
+  // 也 does not cut the subject.
+  expect(checkClaimCoverage("甲也增长29%，乙也增长29%",L('- 增长29% ← x'),{all:true}).ok).toBe(false);
+  // A full sentence covering multiple numbers must pass.
+  expect(checkClaimCoverage("甲增长29%而乙增长15%",L('- 甲增长29%而乙增长15% ← x')).ok).toBe(true);
+  expect(checkClaimCoverage("公司有10人随后增至20人",L('- 公司有10人随后增至20人 ← x')).ok).toBe(true);
+  expect(checkClaimCoverage("甲增长29%而乙增长29%",L('- 甲增长29%而乙增长29% ← x')).ok).toBe(true);
+  // Negated full sentence still passes when registered in full.
+  expect(checkClaimCoverage("甲没有再增加20人",L('- 甲没有再增加20人 ← x')).ok).toBe(true);
+});
