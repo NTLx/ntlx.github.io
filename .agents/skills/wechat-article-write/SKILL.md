@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "5.8.0"
+  version: "5.9.0"
 ---
 
 # 微信公众号文章写作
@@ -39,14 +39,26 @@ The controller runs registered deterministic commands itself; it returns one sem
 Semantic actions declare action-scoped references; no fallback to stage-wide context.
 Two context boundaries are default checkpoints: the first semantic task after Step 3 (freeze)
 and after Step 4 (verified visuals) carries a `handoff` affordance naming the matching opt-in
-flag. When this Harness supports a beneficial native fresh-context handoff, act on it: call the
-controller with `--handoff-after-freeze` (or `--handoff-after-visuals`) before executing that task.
-HANDOFF_READY returns a verified artifact path/hash and exact resume argv. Transfer only this
-capsule, actual user authorization and outstanding visual/platform requirements to the receiving
-context. Resume without the flag; same-context resume remains valid. Select one flag per call and
-prefer actual native context recycling at both boundaries when supported and beneficial; a handoff
-result alone does not clear model history. If the Harness cannot recycle context, ignore the
-affordance and continue in this context — the affordance never blocks the workflow.
+flag. Choose the mode matching this Harness's real capability and the context already accumulated:
+- Host supports a real fresh context (long interviews / heavy source logs): prefer `--handoff-after-freeze`
+  at Step 3 completion; after Step 4 visuals, call `--handoff-after-visuals` only when visual work has
+  again accumulated heavy context. Pick ONE boundary per call, never both.
+- Host supports native history compaction but not a fresh context: compact at a verified checkpoint
+  using controller state, artifact hashes and the original user authorization; record this as compaction,
+  separate from fresh-session metrics.
+- Same-session only: continue normally; read only action-scoped inputs, targeted error slices and needed
+  evidence spans — never re-read full transcripts, command logs or theme galleries.
+For a fresh-context handoff call `--handoff-after-freeze` (or `--handoff-after-visuals`) before executing
+the boundary task. HANDOFF_READY returns verified artifact hashes, workflow_revision and exact
+resume_argv (which never includes the handoff flag). Transfer only this capsule, actual user authorization
+(including --channels / --update-existing scope and reuse-original-image preference), workdir and outstanding
+requirements. Before switching, settle or cancel obsolete background tasks owned by this run (never ones
+with external writes or unknown outcomes). The receiving context re-runs resume_argv from project_root.
+HANDOFF_READY proves only that a capsule was issued (logged privately in `.handoff-events.jsonl`), never
+that model history was cleared — count recycling only when the host actually starts a fresh context and
+verify first-turn input size accordingly. If the Harness cannot recycle context, ignore the affordance
+and continue; the affordance never blocks the workflow. Never replay completed upstream hosting, layout
+or publishing steps to fix a downstream layout defect.
 Do not create isolated Agents merely to invoke Skills. Keep authorization and requirements explicit.
 For native commands, use saved inputs, native structured output and compact receipts; retain full logs
 under the private post directory and inspect only relevant failures. Do not manually rerun full verify

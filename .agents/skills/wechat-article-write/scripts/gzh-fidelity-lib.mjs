@@ -5,6 +5,7 @@ import { getWechatAuthorProfile } from "./config-lib.mjs";
 import { extractSubstantiveMarkdownBlockEntries } from "./content-parity-lib.mjs";
 import { extractBody } from "./frontmatter-lib.mjs";
 import { NON_SUBSTANTIVE_HEADINGS, stripNonSubstantiveTailSections } from "./markdown-structure-lib.mjs";
+import { assertHtmlAttributeSyntax } from "./wechat-preflight-lib.mjs";
 
 function stripCode(value) {
   return String(value ?? "").trim().replace(/^`|`$/gu, "");
@@ -135,4 +136,54 @@ export function validateGzhDesignFidelity({ sourceMarkdown, html, themeId }) {
 
   if (errors.length > 0) throw new Error(`gzh-design fidelity Gate failed: ${errors.join("; ")}`);
   return { theme_id: themeId, theme_name: registration.theme_name, h2_count: h2Count, underline_marks: underlineCount };
+}
+
+/**
+ * Read-only derivation of the theme's observable presentation requirements from the
+ * SAME rules used by validateGzhDesignFidelity. Given to build.layout up front so the
+ * Specialist does not have to read parent source code to discover them. Not a replacement
+ * for gzh-design's own theme recipe or native validator.
+ */
+export function describeGzhThemeRequirements(themeId, sourceMarkdown = "") {
+  const registration = themeRegistration(themeId);
+  const { themeText, underlineCss } = registration;
+  const skeleton = skeletonSection(themeText);
+  const h2Count = substantiveH2Count(sourceMarkdown);
+  const headingMapping = themeText.split(/\r?\n/u).find(line => line.includes("`## 章节标题`")) ?? "";
+  const numberedChapters = h2Count > 0 && /(?:01\/02|编号\s*01|01\/02\/03)/u.test(headingMapping);
+  const hasEnd = /\bEND\b/u.test(skeleton);
+  const needsGuide = h2Count >= 3 && /前言导读区域/u.test(themeText) && /本文看点/u.test(themeText);
+  const hasSignature = /尾部作者签名|作者签名区/u.test(themeText);
+  const hasKeywordUnderline = underlineCss && underlineCss !== "-" && underlineCss.includes(":") && /正文关键词/u.test(themeText);
+  let minimumUnderline = 0;
+  if (hasKeywordUnderline) {
+    const substantiveBody = stripNonSubstantiveTailSections(extractBody(sourceMarkdown));
+    const eligible = extractSubstantiveMarkdownBlockEntries(substantiveBody)
+      .filter(entry => entry.kind === "paragraph" && String(entry.text ?? "").length >= 12).length;
+    minimumUnderline = eligible > 0 ? Math.max(1, Math.ceil(eligible * 0.5)) : 0;
+  }
+  const profile = hasSignature ? getWechatAuthorProfile() : null;
+  return {
+    theme_id: themeId,
+    theme_name: registration.theme_name,
+    h2_count: h2Count,
+    numbered_chapter_markers: numberedChapters ? ["01", ...(h2Count > 1 ? ["02"] : [])] : [],
+    end_marker_required: hasEnd,
+    guide_toc_required: needsGuide,
+    guide_toc_text: needsGuide ? "本文看点" : null,
+    signature_required: hasSignature ? (profile ? `我是 ${profile.name}，${profile.bio}` : true) : false,
+    cta_required: hasSignature ? "点赞、在看、转发" : false,
+    underline_required: Boolean(hasKeywordUnderline),
+    underline_css_tokens: hasKeywordUnderline ? underlineCss : null,
+    min_underline_marks: minimumUnderline,
+  };
+}
+
+export function checkHtmlAttributePreflight(html) {
+  try {
+    assertHtmlAttributeSyntax(html);
+    return { ok: true, note: "Attribute ASCII quote syntax checked; Chinese punctuation and straight/curly quotes inside visible text are allowed." };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
 }

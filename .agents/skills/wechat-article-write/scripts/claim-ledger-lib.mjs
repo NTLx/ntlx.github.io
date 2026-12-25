@@ -1,142 +1,182 @@
 #!/usr/bin/env bun
 /**
- * claim-ledger-lib.mjs — 事实账本的共享解析与 claim 抽取
+ * claim-ledger-lib.mjs — 事实账本的统一解析、claim 抽取与覆盖判定
  *
- * 由 validate-understanding.mjs（检查账本内容领域是否存在）与 validate-claims.mjs
- * （检查 draft 的可证伪 claim 是否被账本覆盖）共用。两处必须使用同一常量，
- * 否则「Gate 要求账本」与「Gate 检查账本」会各自漂移。
+ * 理解 Gate（validate-understanding.mjs）、草稿交接（advance.mjs）、写作只读诊断
+ * （validate-claims.mjs）和原子冻结（step3-polish.mjs）全部复用这里的同一套解析器，
+ * 保证「定位哪个账本节」「哪些行是事实」「错误行号在哪」完全一致。
  *
  * 本模块只做确定性文本处理：不读 state、不写文件、不产生 artifact。
  */
 
-/** 账本节的标题判定。两个 Gate 共用，不得各自维护。 */
+/** 兼容导出：既有代码用于匹配标题文本的宽松正则；正式定位使用 findLedgerSections。 */
 export const LEDGER_HEADINGS = /账本|允许援引|可援引|援引清单|ledger/i;
 
-/**
- * claim 类与抽取正则。类标签只用于把失败输出分组，不改变判定。
- * 反事实基线（例：一个团队半年）没有词汇标记，只能靠「从一个 X 压缩到 Y」这类
- * 句式捕捉；这是本 Gate 已知的召回边界，不要假装它完备。
- *
- * v5.8.0 数值口径（必须先于 score 归一化识别，原文坐标由 maskNoise 保持）：
- * - 数字 = 合法千分位分组（`\d{1,3}(?:,\d{3})+`）或普通十进制（`\d+(?:\.\d+)?`）；
- *   千分位只承认三位一组，`2,5` / `1,23` / `1,2,3` 不当作千分位（避免误吞列表分隔）。
- * - 单位包含 `个百分点` 这类多字单位，必须放在 `个` 之前，否则会被截成 `19.3 个`。
- * - 年限 `1.28 年` 属于时长（denominated duration），不是 `year`；`year` 只匹配四位年份
- *   并且排除带小数的数（`1.28 年` 不是年份）。
- * - 英文量纲（million/billion/thousand/percent）同样进入 quantity。
- * - 分数、比值等无单位裸数字不进 quantity；`\b` 英文边界避免把 `1000 万` 之外截断。
- */
-const QTY_NUMBER = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
-// 时间单位归 duration 类；quantity 只保留量纲/计数单位，避免同一段文本被两个类重复计数。
-// `个` 后紧跟 `月`/`季度` 时属于 duration，不算 quantity。
-const QTY_UNIT = String.raw`(?:个百分点|%|％|万|亿|千|百|PB|TB|GB|MB|KB|倍|家|人|名|个(?!\s*[月季])|台|次)`;
-const EN_NUMBER = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
-const EN_SCALE = String.raw`(?:million|billion|thousand|M|B|K)`;
-const CLAIM_PATTERNS = [
-  {
-    cls: "quantity",
-    source: String.raw`${QTY_NUMBER}\s*${QTY_UNIT}`,
-  },
-  {
-    // 英文量纲：`300 million uses`、`1.5 billion users`、`50 percent`。
-    cls: "quantity",
-    source: String.raw`${EN_NUMBER}\s+${EN_SCALE}(?:\s+(?:uses?|users?|people|persons?|dollars?|yields?|tokens?|hours?|days?|weeks?|months?|years?))?\b`,
-  },
-  {
-    cls: "quantity",
-    source: String.raw`${EN_NUMBER}\s+percent\b`,
-  },
-  {
-    // 时长：`1.28 年`、`10 个月`、`12 个月`。四位整数年份（2024 年）由 year 类负责；
-    // `3 个月` 必须整体匹配，不能先被 quantity 的 `个` 吃掉。
-    cls: "duration",
-    source: String.raw`[几数半][周月年天日]|\d+(?:\.\d+)?\s*(?:周|个月|月|天|小时|分钟|秒|个?季度)|\d+\.\d+\s*年|(?<![\d.])(?!(?:1[89]|2\d)\d{2}\s*年)\d+\s*年`,
-  },
-  {
-    cls: "year",
-    source: String.raw`(?<![\d.])(?:1[89]|2\d)\d{2}\s*年`,
-  },
-  {
-    cls: "state",
-    source: String.raw`都[^，。；\n]{0,8}了|已经[^，。；\n]{0,10}(?:还清|完成|下线|弃用|上线|发布)|即将|尚未|仍未|全部|唯一|首个|首次`,
-  },
-  { cls: "identity", source: String.raw`是同一件事|两种叫法|等同于|就是同一个|同一种东西` },
-  {
-    cls: "counterfactual",
-    source: String.raw`从[^，。\n]{0,25}压缩到|本可以|本来需要|原本需要|从[^，。\n]{0,25}变成`,
-  },
-];
+const EXACT_LEDGER_TITLE = "允许援引的事实";
+// 有边界的既有别名（去掉可选节序号后整标题匹配，避免「信任账本」等叙述标题混入）。
+const BOUNDED_LEDGER_ALIAS_RE = /^(?:(?:事实)?账本|(?:允许|可)援引(?:的事实)?(?:清单)?|援引清单|事实清单|fact\s+ledger|ledger)$/iu;
+const EXACT_LEDGER_ALIAS_SET = new Set([EXACT_LEDGER_TITLE]);
+const NO_ASSERTION_RE = /不(?:产生|包含|涉及)[^\n。]{0,12}可证伪断言|no\s+falsifiable\s+claims/iu;
 
-/** 全角折半角并去掉全部空白，用于覆盖判定；两侧用同一函数保证可比。 */
-export function normalizeClaim(text) {
-  return text
-    .replace(/[！-～]/gu, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-    // 仅整串都是合法三位分组（5,414 / 12,345,678）才等价于无逗号写法；
-    // `1,2` / `1,23` / `1,2,3` / `1234,567` 的逗号不是千分位，保留原样，不视为同一数值。
-    .replace(/\d+(?:,\d+)*/gu, (num) => /^\d{1,3}(?:,\d{3})+$/u.test(num) ? num.replace(/,/gu, "") : num)
-    .replace(/\s+/gu, "");
+function stripOptionalNumbering(title) {
+  return title.trim().replace(/^(?:#{1,6}\s*)?(?:\d{1,2}[.、）)]?\s*)/u, "").trim();
 }
 
-/**
- * 扫描前剥离不承载事实主张的片段。
- * 必须剥掉链接 URL：`https://engineering.fb.com/2014/11/14/...` 会伪造 `2014 年` 命中。
- * 围栏代码块必须先于行内代码剥离，否则 ``` 会被当成行内代码对。
- */
-export function stripDraftNoise(text) {
-  return text
-    .replace(/```[\s\S]*?```/gu, "")
-    .replace(/`[^`\n]*`/gu, "")
-    .replace(/!\[[^\]]*\]\([^)]*\)/gu, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1");
+/** 行扫描预处理：屏蔽围栏代码和 HTML 注释（保留换行与行号位置），返回逐行可解析掩码。 */
+function maskFencesAndComments(text) {
+  const lines = String(text ?? "").split(/\r?\n/u);
+  let fence = null; // { marker, len }
+  let inComment = false;
+  return lines.map((line) => {
+    if (inComment) {
+      const close = line.indexOf("-->");
+      if (close >= 0) { inComment = false; return line.slice(close + 3).replace(/./gu, " "); }
+      return line.replace(/[^\r]/gu, " ");
+    }
+    const trimmed = line.trimStart();
+    if (fence) {
+      const m = /^(`{3,}|~{3,})\s*$/.exec(trimmed);
+      if (m && m[1][0] === fence.ch && m[1].length >= fence.len) fence = null;
+      return line.replace(/[^\r]/gu, " ");
+    }
+    const openFence = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (openFence) { fence = { ch: openFence[1][0], len: openFence[1].length }; return line.replace(/[^\r]/gu, " "); }
+    const openComment = line.indexOf("<!--");
+    if (openComment >= 0) {
+      const closeComment = line.indexOf("-->", openComment + 4);
+      if (closeComment >= 0) return line.slice(0, openComment) + line.slice(openComment, closeComment + 3).replace(/[^\r]/gu, " ") + line.slice(closeComment + 3);
+      inComment = true;
+      return line.slice(0, openComment) + line.slice(openComment).replace(/[^\r]/gu, " ");
+    }
+    return line;
+  });
 }
 
-/** 按 ATX 标题切分，返回 { heading, body } 列表。两个 Gate 共用的唯一实现。 */
+function parseHeadingLine(line) {
+  const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
+  if (!m) return null;
+  return { depth: m[1].length, heading: m[2].trim(), level: m[1].length };
+}
+
+/** 按 ATX 标题切分（排除 H1 以外的围栏/注释干扰），返回 { heading, body, depth, line } 列表。 */
 export function contentSections(text) {
+  const masked = maskFencesAndComments(text);
+  const rawLines = String(text ?? "").split(/\r?\n/u);
   const sections = [];
-  let section;
-  for (const line of text.split(/\r?\n/u)) {
-    const heading = /^#{1,6}\s+(.+?)\s*#*\s*$/u.exec(line);
+  let section = null;
+  for (let i = 0; i < masked.length; i += 1) {
+    const heading = parseHeadingLine(masked[i]);
     if (heading) {
-      section = { heading: heading[1], body: "" };
+      section = { heading: heading.heading, body: "", depth: heading.depth, line: i + 1 };
       sections.push(section);
     } else if (section) {
-      section.body += line + "\n";
+      section.body += rawLines[i] + "\n";
     }
   }
   return sections;
 }
 
+function ledgerTitleTier(heading) {
+  const clean = stripOptionalNumbering(heading);
+  if (EXACT_LEDGER_ALIAS_SET.has(clean)) return 2;
+  if (BOUNDED_LEDGER_ALIAS_RE.test(clean)) return 1;
+  return 0;
+}
+
+/**
+ * 定位正式账本节：排除 H1、围栏与注释；优先精确「允许援引的事实」（含可选节序号），
+ * 其次有边界别名。只在选中的最高优先级层内判断冲突——若有 >=2 个同级候选则返回冲突，
+ * 绝不静默取第一节。节体范围延续到下一个同级或更高级标题（H3 子节包含在内）。
+ */
+export function findLedgerSections(briefText) {
+  const masked = maskFencesAndComments(briefText);
+  const rawLines = String(briefText ?? "").split(/\r?\n/u);
+  const headings = [];
+  for (let i = 0; i < masked.length; i += 1) {
+    const h = parseHeadingLine(masked[i]);
+    if (h) headings.push({ ...h, index: i, line: i + 1 });
+  }
+  const candidates = headings
+    .filter((h) => h.depth >= 2 && ledgerTitleTier(h.heading) > 0)
+    .map((h) => ({ ...h, tier: ledgerTitleTier(h.heading) }));
+  if (!candidates.length) return { sections: [], maxTier: 0, ambiguous: false };
+  const maxTier = Math.max(...candidates.map((c) => c.tier));
+  const top = candidates.filter((c) => c.tier === maxTier);
+  const sections = top.map((c) => {
+    const nextBoundary = headings.find((h) => h.index > c.index && h.depth <= c.depth);
+    const endIndex = nextBoundary ? nextBoundary.index : rawLines.length;
+    const bodyLines = rawLines.slice(c.index + 1, endIndex);
+    return {
+      heading: c.heading,
+      depth: c.depth,
+      line: c.line,
+      endLine: endIndex,
+      bodyStartLine: c.index + 2,
+      body: bodyLines.map((l, offset) => ({ text: l, line: c.index + 2 + offset })),
+    };
+  });
+  return { sections, maxTier, ambiguous: sections.length > 1 };
+}
+
 export function ledgerSection(briefText) {
-  return contentSections(briefText).find((section) => LEDGER_HEADINGS.test(section.heading)) ?? null;
+  const found = findLedgerSections(briefText);
+  if (!found.sections.length || found.ambiguous) return null;
+  const s = found.sections[0];
+  return { heading: s.heading, body: s.body.map((b) => b.text).join("\n"), depth: s.depth, line: s.line };
 }
 
 /**
  * 解析账本行。每行三选一：来源片段 / derived / rhetoric，claim 侧与来源侧以 ← 分隔。
- * 缺分隔符的行是结构错误，不能默认为「无来源」而放过。
- *
- * claim 侧可以是 `|` 分隔的多个等价表述：同一证据允许中英文、不同量纲写法各登记一个
- * 说法，而不必为每个说法重复登记证据行（避免为通过 Gate 而复制事实的 Goodhart 路径）。
- * 每个表述都按上下文口径参与覆盖判定，不是全局 allowlist。
+ * 支持：
+ * - 列表符行 `- ...`（结构错误一律报 MISSING_SOURCE 等明确 code）；
+ * - 节内无列表符的完整箭头行 `<说法> ← <来源>` 或嵌套 H3 下的完整箭头行（既有简写兼容）；
+ * - 绝对 1-based 文件行号；坏行带 code / fix。
+ * 普通叙述说明、围栏示例和注释不会被登记为事实行；显式无断言理由写入 no_assertion。
  */
 export function extractLedgerRows(briefText) {
-  const section = ledgerSection(briefText);
-  if (!section) return { found: false, rows: [], malformed: [] };
+  const found = findLedgerSections(briefText);
+  if (!found.sections.length) return { found: false, rows: [], malformed: [], errors: [], no_assertion: null };
+  if (found.ambiguous) {
+    const lines = found.sections.map((s) => s.line);
+    return {
+      found: false,
+      conflict: true,
+      rows: [],
+      malformed: [],
+      no_assertion: null,
+      errors: found.sections.slice(1).map((s) => ({
+        line: s.line,
+        code: "AMBIGUOUS_LEDGER_SECTION",
+        raw: s.heading,
+        fix: `发现多个同优先级正式账本标题（文件行号 ${lines.join(", ")}）；请合并为一个「## 允许援引的事实」或消除同名歧义后重试。`,
+      })),
+    };
+  }
+  const section = found.sections[0];
+  const maskedLines = maskFencesAndComments(section.body.map((b) => b.text).join("\n"));
   const rows = [];
   const malformed = [];
   const errors = [];
   const facts = new Map();
-  // Line numbers are 1-based within the ledger section body so Main can jump to the row.
-  const lines = section.body.split(/\r?\n/u);
+  const rowLineByRaw = new Map();
+  let noAssertion = null;
   const bad = (raw, line, code, fix) => {
     malformed.push(raw);
     errors.push({ line, code, raw, fix });
   };
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    const lineNo = index + 1;
-    const item = /^\s*[-*]\s+(.*\S)\s*$/u.exec(line);
-    if (!item) continue;
-    const raw = item[1];
+  for (let index = 0; index < section.body.length; index += 1) {
+    const rawLine = section.body[index].text;
+    const lineNo = section.body[index].line;
+    const visible = maskedLines[index] ?? "";
+    if (!visible.trim()) continue;
+    if (parseHeadingLine(visible)) continue; // H3+ subheading inside the ledger section
+    if (!noAssertion && NO_ASSERTION_RE.test(visible)) noAssertion = { reason: rawLine.trim(), line: lineNo };
+    const item = /^\s*[-*+]\s+(.*\S)\s*$/u.exec(visible);
+    const plainArrow = !item && /←|<-/u.test(visible) ? /^\s*(.*\S)\s*$/u.exec(visible) : null;
+    const bracketRow = !item && !plainArrow && /^\s*\[F[^\]]*\]/u.test(visible) ? /^\s*(.*\S)\s*$/u.exec(visible) : null;
+    const selected = item ?? plainArrow ?? bracketRow;
+    if (!selected) continue; // ordinary narrative note in ledger section, not a fact row
+    const raw = selected[1];
     const arrow = /←|<-/u.exec(raw);
     if (!arrow || !raw.slice(0, arrow.index).trim() || !raw.slice(arrow.index + arrow[0].length).trim() || /^(?:derived|rhetoric)\s*:?\s*$/iu.test(raw.slice(arrow.index + arrow[0].length).trim())) {
       bad(raw, lineNo, "MISSING_SOURCE", "每一行必须是 `<说法> ← <来源原文片段>（<来源>）` / `← derived: 推导式` / `← rhetoric: 标记`；缺来源或来源为空都会被拒绝。");
@@ -144,8 +184,6 @@ export function extractLedgerRows(briefText) {
     }
     const left = raw.slice(0, arrow.index).trim();
     const source = raw.slice(arrow.index + arrow[0].length).trim();
-    // Inline ID must be uppercase `[F<digits>]`. Any `[F...]`-shaped prefix that is not
-    // exactly that form is an invalid ID, reported separately from generic parse errors.
     const idShaped = /^\[F[^\]]*\]/u.exec(left);
     const identified = /^\[(F[0-9]+)\]\s+(.+)$/u.exec(left);
     const alias = /^fact:(F[0-9]+)$/u.exec(source);
@@ -170,45 +208,42 @@ export function extractLedgerRows(briefText) {
       continue;
     }
     if (identified && facts.has(identified[1])) {
-      bad(raw, lineNo, "DUPLICATE_ID", "事实 ID 必须全局唯一；同一 ID 已被另一行注册，请改为新 ID 或改用 `fact:` 引用。");
+      bad(raw, lineNo, "DUPLICATE_ID", `事实 ID 必须全局唯一；同一 ID 已被文件第 ${facts.get(identified[1]).line} 行注册，请改为新 ID 或改用 fact: 引用。`);
       continue;
     }
     const claimText = identified ? identified[2] : left;
-    // `|` splits equivalent phrasings; an empty segment is a malformed row, not a pass.
     const alternatives = claimText.split(/\s*\|\s*/u).map(part => part.trim());
     if (alternatives.some(part => !part) || claimText.includes("|") && alternatives.length === 1) {
       bad(raw, lineNo, "EMPTY_ALTERNATIVE", "`|` 并列别名不能有空项；每个替换写法都必须非空。");
       continue;
     }
-    const row = { claim: claimText, alternatives, source, raw, ...(identified ? { id: identified[1] } : {}), ...(alias ? { fact: alias[1] } : {}) };
+    const row = {
+      claim: claimText, alternatives, source, raw, line: lineNo,
+      ...(identified ? { id: identified[1] } : {}),
+      ...(alias ? { fact: alias[1] } : {}),
+    };
     if (identified) facts.set(identified[1], row);
+    if (!rowLineByRaw.has(raw)) rowLineByRaw.set(raw, lineNo);
     rows.push(row);
   }
   const resolved = rows.filter(row => {
     if (!row.fact) return true;
     const fact = facts.get(row.fact);
     if (!fact) {
-      const lineNo = lines.findIndex(line => line.includes(row.raw)) + 1;
-      bad(row.raw, lineNo, "UNKNOWN_REFERENCE", `\`fact:${row.fact}\` 引用了不存在的事实 ID；请先登记 \`[${row.fact}] 说法 ← 来源\` 直接证据行。`);
+      bad(row.raw, row.line, "UNKNOWN_REFERENCE", `\`fact:${row.fact}\` 引用了不存在的事实 ID；请先登记 \`[${row.fact}] 说法 ← 来源\` 直接证据行。`);
       return false;
     }
     row.source = fact.source; // same evidence; never a rhetoric exemption
     return true;
   });
-  return { found: true, rows: resolved, malformed, errors };
+  return { found: true, section_heading: section.heading, section_line: section.line, rows: resolved, malformed, errors, no_assertion: noAssertion };
 }
 
 /**
  * Source types whose attribution must be recoverable from an explicit speaker field.
- * Podcasts, interviews, panels and recorded talks are multi-speaker: a quote is evidence
- * only together with who said it. Plain articles do not need a speaker label.
  */
 const MULTI_SPEAKER_SOURCE = /播客|podcast|访谈|interview|圆桌|panel|对谈|录音|实录|视频|video|webinar|播客单集/giu;
 
-/**
- * Return the multi-speaker source types declared in materials.md's primary-source
- * section, so the understanding Gate can require speaker attribution on quote rows.
- */
 export function multiSpeakerSourceTypes(materialsText) {
   const text = String(materialsText ?? "");
   const section = contentSections(text).find(section => /原始来源|primary|source/iu.test(section.heading));
@@ -216,15 +251,7 @@ export function multiSpeakerSourceTypes(materialsText) {
   return [...scope.matchAll(MULTI_SPEAKER_SOURCE)].map(match => match[0]);
 }
 
-/**
- * Detect ledger rows that attribute a statement to a named speaker. A row is speaker-
- * attributed when its claim side or source side names a speaker ("swyx 说", "Harrison
- * said", "Julia 称") or carries an explicit `speaker:` field. The deterministic Gate
- * checks only that the attribution field is present when the source is multi-speaker;
- * it cannot prove the attribution is true — Main still verifies against the primary
- * source. A row that explicitly says the transcript is unattributed is exempt.
- */
-const ATTRIBUTED_CLAIM = /(?:^|[\s，。、])([\p{L}][\p{L}\p{N}.'’_-]{1,40}?)\s*(?:说|称|表示|认为|指出|提到|强调|说|says|said|argues|notes|thinks)/u;
+const ATTRIBUTED_CLAIM = /(?:^|[\s，。、])([\p{L}][\p{L}\p{N}.'’_-]{1,40}?)\s*(?:说|称|表示|认为|指出|提到|强调|says|said|argues|notes|thinks)/u;
 const SPEAKER_FIELD = /speaker\s*[:：]\s*([^\s；;）)]+)/iu;
 const UNATTRIBUTED_NOTE = /未明确标注说话人|未标注说话人|unattributed|speaker unknown|无法确认说话人/iu;
 
@@ -245,12 +272,6 @@ export function speakerAttribution(row) {
   };
 }
 
-/**
- * Check the conditional speaker contract for a ledger against a multi-speaker source.
- * Returns the rows that attribute a statement to a speaker without declaring it through
- * `speaker:`; these are warnings (a reminder for Main to re-verify attribution), never a
- * hard Gate, because a name mentioned in prose is not proof of who spoke.
- */
 export function checkSpeakerContract(rows, sourceTypes) {
   const multi = Array.isArray(sourceTypes) && sourceTypes.length > 0;
   const missing = [];
@@ -265,51 +286,137 @@ export function checkSpeakerContract(rows, sourceTypes) {
   return { multi_source: multi, source_types: sourceTypes ?? [], missing, ok: missing.length === 0 };
 }
 
-/** Keep offsets/line numbers while masking non-content and approved rhetoric. */
+/** Keep offsets/line numbers while masking non-content (code, link URLs, bare URLs, versions). */
 function maskNoise(text) {
   const mask = s => s.replace(/[^\r\n]/g," ");
   return text.replace(/\x60\x60\x60[\s\S]*?\x60\x60\x60/gu,mask)
+    .replace(/~~~[\s\S]*?~~~/gu,mask)
+    .replace(/<!--[\s\S]*?-->/gu,mask)
     .replace(/\x60[^\x60\n]*\x60/gu,mask)
     .replace(/!\[[^\]]*\]\([^)]*\)/gu,mask)
+    .replace(/https?:\/\/[^\s)\]>"'\u3000-\u303f\uff00-\uffef]+/giu,mask)
+    .replace(/\bv\d+(?:\.\d+)+(?:[-+][\w.-]+)?\b/giu,mask)
     .replace(/\[([^\]]*)\]\([^)]*\)/gu,(s,label)=>" "+label+mask(s.slice(label.length+1)));
 }
 
-/** Fold full-width digits/percent/latin to half-width 1:1 so text length and offsets stay stable. */
-function foldWidth(text) {
-  return text.replace(/[０-９Ａ-Ｚａ-ｚ％．，]/gu, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+export function normalizeClaim(text) {
+  return text
+    .replace(/[！-～]/gu, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/\d+(?:,\d+)*/gu, (num) => /^\d{1,3}(?:,\d{3})+$/u.test(num) ? num.replace(/,/gu, "") : num)
+    .replace(/\s+/gu, "");
 }
+
+export function stripDraftNoise(text) {
+  return text
+    .replace(/```[\s\S]*?```/gu, "")
+    .replace(/<!--[\s\S]*?-->/gu, "")
+    .replace(/`[^`\n]*`/gu, "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/gu, "")
+    .replace(/https?:\/\/[^\s)\]>"'\u3000-\u303f\uff00-\uffef]+/giu, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1");
+}
+
+function foldWidth(text) {
+  return text.replace(/[０-９Ａ-Ｚａ-ｚ％．，￥]/gu, (ch) => ch === "￥" ? "¥" : String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+}
+
+const QTY_NUMBER = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
+const EN_NUMBER = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
+const QTY_UNIT = String.raw`(?:个百分点|%|％|万|亿|千|百|PB|TB|GB|MB|KB|倍|家|人|名|个(?!\s*[月季])|台|次)`;
+const EN_SCALE = String.raw`(?:million|billion|thousand|M|B|K)`;
+const MONEY_SYMBOL = String.raw`[$€£¥]`;
+const MONEY_SUFFIX_UNIT = String.raw`(?:美元|美金|美分|欧元|英镑|人民币|块钱|元)`;
+const MONEY_MAGNITUDE = String.raw`(?:万|亿|千|百|k|K|M|B|million|billion|thousand)`;
+const CN_NUMERAL = String.raw`[一二三四五六七八九十百千万亿零两]{1,}`;
+
+// Explicit range expressions first so the complete range is one span (e.g. `15 到 20 美元`,
+// `$20–$30`, `10–20%`), never emitted as a separate right-endpoint unit match.
+const MONEY_RANGE = String.raw`(?:${MONEY_SYMBOL}\s*)?${QTY_NUMBER}\s*(?:${MONEY_MAGNITUDE})?\s*(?:到|至|[-–—~])\s*(?:${MONEY_SYMBOL}\s*)?${QTY_NUMBER}\s*(?:${MONEY_MAGNITUDE}\s*)?${MONEY_SUFFIX_UNIT}|${MONEY_SYMBOL}\s*${QTY_NUMBER}\s*(?:${MONEY_MAGNITUDE})?\s*(?:到|至|[-–—~])\s*${MONEY_SYMBOL}\s*${QTY_NUMBER}(?:\s*${MONEY_MAGNITUDE})?`;
+
+const CLAIM_PATTERNS = [
+  { cls: "quantity", source: MONEY_RANGE },
+  { cls: "quantity", source: String.raw`${MONEY_SYMBOL}\s*${QTY_NUMBER}\s*(?:${MONEY_MAGNITUDE})?` },
+  { cls: "quantity", source: String.raw`${QTY_NUMBER}\s*(?:万|亿|千|百)\s*${MONEY_SUFFIX_UNIT}|${QTY_NUMBER}\s*${MONEY_SUFFIX_UNIT}` },
+  { cls: "quantity", source: String.raw`${CN_NUMERAL}\s*${MONEY_SUFFIX_UNIT}` },
+  { cls: "quantity", source: String.raw`${EN_NUMBER}\s*(?:k|K|M|B)\s*(?:MRR|ARR)\b` },
+  { cls: "quantity", source: String.raw`${QTY_NUMBER}\s*(?:多|余)\s*(?:名|个)\s*(?:开发者|工程师|用户|客户|研究员|员工)?` },
+  { cls: "quantity", source: String.raw`${QTY_NUMBER}\s*(?:(?:个|条|项)?\s*PRs?|(?:个|条|项)?\s*Bug(?:s)?|代码仓库|仓库|缺陷)` },
+  {
+    cls: "quantity",
+    source: String.raw`${QTY_NUMBER}\s*${QTY_UNIT}`,
+  },
+  {
+    cls: "quantity",
+    source: String.raw`${EN_NUMBER}\s+${EN_SCALE}(?:\s+(?:uses?|users?|people|persons?|dollars?|yields?|tokens?|hours?|days?|weeks?|months?|years?))?\b`,
+  },
+  {
+    cls: "quantity",
+    source: String.raw`${EN_NUMBER}\s+percent\b`,
+  },
+  {
+    cls: "duration",
+    source: String.raw`[几数半][周月年天日]|\d+(?:\.\d+)?\s*(?:周|个月|月|天|小时|分钟|秒|个?季度)|\d+\.\d+\s*年|(?<![\d.])(?!(?:1[89]|2\d)\d{2}\s*年)\d+\s*年`,
+  },
+  {
+    cls: "year",
+    source: String.raw`(?<![\d.])(?:1[89]|2\d)\d{2}\s*年`,
+  },
+  {
+    cls: "state",
+    source: String.raw`都[^，。；\n]{0,8}了|已经[^，。；\n]{0,10}(?:还清|完成|下线|弃用|上线|发布)|即将|尚未|仍未|全部|唯一|首个|首次`,
+  },
+  { cls: "identity", source: String.raw`是同一件事|两种叫法|等同于|就是同一个|同一种东西` },
+  {
+    cls: "counterfactual",
+    source: String.raw`从[^，。\n]{0,25}压缩到|本可以|本来需要|原本需要|从[^，。\n]{0,25}变成`,
+  },
+];
+
+const NUMERIC_CLASSES = new Set(["quantity", "duration", "year"]);
 
 function occurrences(scanned) {
   scanned = foldWidth(scanned);
-  const claims=[];
+  const collected=[];
   for (const {cls,source} of CLAIM_PATTERNS) {
     for (const m of scanned.matchAll(new RegExp(source,"gu"))) {
-      let left=m.index,right=m.index+m[0].length;
-      while(left>0&&!/[。！？；\r\n]/u.test(scanned[left-1]))left--;
-      while(right<scanned.length&&!/[。！？；\r\n]/u.test(scanned[right]))right++;
-      const sentence=scanned.slice(left,right);
-      claims.push({cls,text:m[0],line:scanned.slice(0,m.index).split("\n").length,
-        column:m.index-scanned.lastIndexOf("\n",m.index-1),
-        sentence:sentence.trim(),context:normalizeClaim(sentence),
-        offset:normalizeClaim(scanned.slice(left,m.index)).length});
+      if (/PR|Bug/u.test(m[0]) && m.index > 0 && /[\w-]/u.test(scanned[m.index - 1])) continue;
+      collected.push({ cls, text: m[0], start: m.index, end: m.index + m[0].length });
     }
   }
-  return claims.sort((a,b)=>a.line-b.line||a.column-b.column);
+  // Resolve overlapping numeric spans by longest complete expression first so unit substrings
+  // (`20 个` inside `20 个 PR`, `20 美元` inside `15 到 20 美元`) are never double-reported.
+  const ordered = [...collected].sort((a, b) => {
+    if (NUMERIC_CLASSES.has(a.cls) && NUMERIC_CLASSES.has(b.cls)) {
+      const lenDiff = (b.end - b.start) - (a.end - a.start);
+      if (lenDiff !== 0) return lenDiff;
+    }
+    return a.start - b.start;
+  });
+  const kept = [];
+  for (const c of ordered) {
+    if (NUMERIC_CLASSES.has(c.cls) && kept.some((k) => NUMERIC_CLASSES.has(k.cls) && c.start < k.end && k.start < c.end)) continue;
+    kept.push(c);
+  }
+  kept.sort((a, b) => a.start - b.start);
+  return kept.map((m) => {
+    let left=m.start,right=m.end;
+    while(left>0&&!/[。！？；\r\n]/u.test(scanned[left-1]))left--;
+    while(right<scanned.length&&!/[。！？；\r\n]/u.test(scanned[right]))right++;
+    const sentence=scanned.slice(left,right);
+    return {cls:m.cls,text:m.text,line:scanned.slice(0,m.start).split("\n").length,
+      column:m.start-scanned.lastIndexOf("\n",m.start-1),
+      sentence:sentence.trim(),context:normalizeClaim(sentence),
+      offset:normalizeClaim(scanned.slice(left,m.start)).length};
+  }).sort((a,b)=>a.line-b.line||a.column-b.column);
 }
 
 export function extractClaims(text) {
   return occurrences(maskNoise(text));
 }
 
-// Negation markers that, when they appear in a claim's sentence and are missing from the
-// registered phrasing (or vice versa), indicate a polarity conflict.
 const NEGATION_RE = /没有|没|未|不|无|并非|绝不|never|not\b|no\b|without|doesn['’]t|don['’]t|didn['’]t|isn['’]t|aren['’]t|won['’]t|can['’]t/iu;
-
-// A number adjacent to a range connector is one endpoint of a range: `10–20人`,
-// `95%–100%`. The whole range is the claim; a side covering only one endpoint is not
-// equivalent coverage.
 const RANGE_CONNECTOR = "–—~-至到";
-const NUMBER_TOKEN = String.raw`\d[\d.,]*\s*(?:%|％|个百分点|万|亿|千|百|倍|家|人|名|个|台|次|年|月|天|周|个月|小时|分钟|秒)?`;
+const NUMBER_TOKEN = String.raw`(?:[$€£¥]\s*)?\d[\d.,]*\s*(?:个百分点|%|％|万|亿|千|百|美元|美金|美分|欧元|英镑|块钱|元|PB|TB|GB|MB|KB|倍|家|人|名|个|台|次|年|月|天|周|个月|小时|分钟|秒)?(?:\s*(?:million|billion|thousand|MRR|ARR))?`;
 
 function sideStart(claim,side) {
   const needle=normalizeClaim(claim.text);
@@ -322,29 +429,107 @@ function sideStart(claim,side) {
   return -1;
 }
 
-// Locate the whole range span (start,end in `context`) containing the claim token, if any.
+// Controlled numeric-literal equivalence: ONLY the numeric magnitude inside a dimensioned
+// token is folded (1万 ≡ 10000 ≡ 10k; 一万美元 ≡ 1万美元). Units, verbs, subjects, negation,
+// ranges and milestones still have to match literally in the same order. Never matches a
+// bare numeric-only side (checked separately).
+const CN_SMALL_NUM = new Map([["零",0],["一",1],["二",2],["两",2],["三",3],["四",4],["五",5],["六",6],["七",7],["八",8],["九",9]]);
+function cnNumberToInt(raw) {
+  if (!raw) return null;
+  if (CN_SMALL_NUM.has(raw)) return CN_SMALL_NUM.get(raw);
+  if (raw === "十") return 10;
+  const m = /^([一二三四五六七八九])?十([一二三四五六七八九])?$/.exec(raw);
+  if (!m) return null;
+  return (m[1] ? CN_SMALL_NUM.get(m[1]) : 1) * 10 + (m[2] ? CN_SMALL_NUM.get(m[2]) : 0);
+}
+
+function tokenValueAndUnit(rawNumber, rawUnit) {
+  let num;
+  const clean = rawNumber.replace(/,/gu, "");
+  if (/^\d+(?:\.\d+)?$/.test(clean)) num = Number(clean);
+  else {
+    // Only small standalone Chinese numbers immediately before money magnitude/unit.
+    const cn = cnNumberToInt(clean);
+    if (cn === null) return null;
+    num = cn;
+  }
+  let unit = (rawUnit ?? "").toLowerCase();
+  const mult = { k: 1000, m: 1000000, b: 1000000000, thousand: 1000, million: 1000000, billion: 1000000000, 千: 1000, 万: 10000, 亿: 100000000 };
+  // Leading magnitude in unit (e.g. "万美元", "kMRR", "M" in "$50M").
+  for (const [prefix, factor] of [["百万", 1000000], ["千万", 10000000], ["万", 10000], ["亿", 100000000], ["千", 1000]]) {
+    if (unit.startsWith(prefix)) { num *= factor; unit = unit.slice(prefix.length); break; }
+  }
+  const mPrefix = /^(k|m|b|thousand|million|billion)(?=[a-z\u4e00-\u9fff]*$)/i.exec(unit);
+  if (mPrefix && mult[mPrefix[1].toLowerCase()]) {
+    const rest = unit.slice(mPrefix[1].length);
+    // Only fold Latin suffix scale when attached to MRR/ARR or at end ($50M -> scale M, unit "").
+    if (rest === "" || /^(?:mrr|arr|美元|美金|元|dollars?)$/.test(rest)) {
+      num *= mult[mPrefix[1].toLowerCase()];
+      unit = rest;
+    }
+  }
+  const unitCanon = { "美金": "美元", "块钱": "元", "rmb": "元", "人民币": "元" }[unit] ?? unit;
+  return `<${Number(num.toFixed(4))}:${unitCanon}>`;
+}
+
+// Replace dimensioned numeric expressions with <value:unit> placeholders while keeping other text.
+// `back` maps each position in `text` (template string) back to an index in `normalizeClaim(text)`.
+function numericTemplate(text) {
+  const src = normalizeClaim(text);
+  const outParts = [];
+  const back = [];
+  const re = /(\d+(?:\.\d+)?|[一二三四五六七八九十]{1,3})(亿美元|万美元|万元|亿元|万|亿|kMRR|KMRR|mMRR|k|K|M|B|million|billion|MRR|ARR|美元|美金|美分|欧元|英镑|块钱|元|%|个百分点|倍|人|名|家|个|台|次|年|个月|月|天|小时|分钟|秒)/gu;
+  let cursor = 0;
+  for (const m of src.matchAll(re)) {
+    const start = m.index, end = start + m[0].length;
+    if (/^[一二三四五六七八九十]/.test(m[1]) && !/(?:美元|美金|美分|块钱|万元|亿元)/.test(m[2])) continue;
+    let unit = m[2], fullEnd = end;
+    if (unit.toLowerCase() === "k" && src.slice(end, end + 3).toUpperCase() === "MRR") { unit = "kMRR"; fullEnd = end + 3; }
+    if (unit.toLowerCase() === "m" && src.slice(end, end + 3).toUpperCase() === "MRR") { unit = "mMRR"; fullEnd = end + 3; }
+    const tv = tokenValueAndUnit(m[1], unit);
+    if (!tv) continue;
+    for (let i = cursor; i < start; i += 1) { outParts.push(src[i]); back.push(i); }
+    outParts.push(tv);
+    for (let i = 0; i < tv.length; i += 1) back.push(fullEnd - 1);
+    cursor = fullEnd;
+  }
+  for (let i = cursor; i < src.length; i += 1) { outParts.push(src[i]); back.push(i); }
+  return { text: outParts.join(""), back, srcLen: src.length };
+}
+
+function templateSideStart(claim, sideTemplate) {
+  const ctx = numericTemplate(claim.context);
+  let pos = ctx.text.indexOf(sideTemplate.text);
+  while (pos >= 0) {
+    const origAt = ctx.back[pos] ?? 0;
+    const origEnd = (ctx.back[pos + sideTemplate.text.length - 1] ?? origAt) + 1;
+    const needle = normalizeClaim(claim.text);
+    if (origAt <= claim.offset && origEnd >= claim.offset + needle.length) {
+      return { at: origAt, end: origEnd };
+    }
+    pos = ctx.text.indexOf(sideTemplate.text, pos + 1);
+  }
+  return null;
+}
+
 function rangeSpanFor(claim) {
   const context=claim.context;
   const needle=normalizeClaim(claim.text);
   const right=claim.offset+needle.length;
-  // Left endpoint: `NN<unit><connector>@claim`
   const leftRe=new RegExp("("+NUMBER_TOKEN+")\\s*["+RANGE_CONNECTOR+"]\\s*$","u");
   const before=context.slice(0,claim.offset);
   const leftMatch=leftRe.exec(before);
   if(leftMatch){
     const start=leftMatch.index;
-    // Extend to the right endpoint end (could be this claim's token or beyond).
     const rest=context.slice(claim.offset);
-    const rightEnd=claim.offset+rest.match(new RegExp("^"+NUMBER_TOKEN,"u"))?.[0].length||right;
+    const rightEnd=claim.offset+(rest.match(new RegExp("^"+NUMBER_TOKEN,"u"))?.[0].length||0);
     return [start,Math.max(rightEnd,right)];
   }
-  // Right endpoint: `@claim<connector>NN<unit>`
   const afterStart=right;
   const afterRe=new RegExp("^\\s*["+RANGE_CONNECTOR+"]\\s*("+NUMBER_TOKEN+")","u");
   const afterMatch=afterRe.exec(context.slice(afterStart));
   if(afterMatch){
     const end=afterStart+afterMatch[0].length;
-    // find the left endpoint start for the left number adjacent to the connector
     const beforeMatch=new RegExp("("+NUMBER_TOKEN+")\\s*$","u").exec(before);
     const start=beforeMatch?beforeMatch.index:claim.offset;
     return [start,end];
@@ -352,24 +537,10 @@ function rangeSpanFor(claim) {
   return null;
 }
 
-// Local context around a claim token. Coverage is decided per match position, not by a
-// global clause list: we locate where the side actually sits in the sentence, keep the
-// text before it (subject / negation / approximation), and only treat a side as a generic
-// phrase when the SAME short side lands at multiple independent positions with DIFFERENT
-// preceding subjects. "再"/"也" are NOT subject boundaries: `用户数不再增长29%` keeps the
-// negation attached, and `甲也增长29%，乙也增长29%` keeps 甲也 / 乙也 as distinct subjects.
-//
-// Connectors that DO start a new coordinated segment for subject extraction (`而`, `随后`,
-// etc.); they never cut negation out of the preceding segment.
 const SUBJECT_BOUNDARY_RE = /[，,、；;：:]|并且|而且|但是|不过|同时|随后|然后|接着|之后|后来|另外|以及|还有|而|却|又/gu;
-
-// Approximation qualifiers immediately before a claim token (`约29%`) and approximations
-// immediately after it (`29%左右`) must both be preserved by a covering side.
 const APPROX_RE = /(?:大约|约|将近|近|超过|不到|逾|不少于|不多于|至多|至少|左右|≈|~|≥|≤|>|<)/u;
 const APPROX_POSTFIX_RE = /^(?:左右|上下|前后|以上|以下|以内|以外|之外|出头|开外|余|多|来)/u;
 
-// The subject that precedes a side occurrence: text before the side start, cut at the
-// last punctuation/coordination connector. Empty when the side itself begins the segment.
 function precedingSubject(context, at) {
   const left = context.slice(0, at);
   let lastEnd = 0;
@@ -378,30 +549,88 @@ function precedingSubject(context, at) {
   return left.slice(lastEnd);
 }
 
+// Closed set of high-signal event milestones for timing-conflict protection. Deliberately
+// narrow (YC admission vs Demo Day, acquisition, IPO, launch, funding, founding) so ordinary
+// prose never gets fuzzy-matched on timing; semantic/attribution review stays with Main.
+const MILESTONE_PATTERNS = [
+  ["demo-day", /demo\s*day|毕业路演|路演当天/giu],
+  ["yc-admission", /(?:进|进入|加入|入选|进入|入营|进营)\s*(?:了\s*)?(?:yc(?![A-Za-z])|Y\s*Combinator)|yc\s*入营|入营时|进营时/giu],
+  ["acquisition", /被收购|收购后|收购时|并购/giu],
+  ["ipo", /上市|IPO/giu],
+  ["launch", /上线时|发布时|正式发布/giu],
+  ["funding", /种子轮|A\s*轮|B\s*轮|C\s*轮融资?时?|拿到融资/giu],
+  ["founded", /创立时|成立时|刚成立|创办时/giu],
+];
+
+function milestonesInText(text) {
+  const set = new Set();
+  for (const [id, re] of MILESTONE_PATTERNS) {
+    re.lastIndex = 0;
+    if (re.test(text)) set.add(id);
+  }
+  return set;
+}
+
+// Nearest milestone anchor in the same sentence close to the claim token (<=40 chars).
+function nearbyMilestones(claim) {
+  const context = claim.context; // whitespace-stripped sentence
+  const needle = normalizeClaim(claim.text);
+  const claimStart = claim.offset;
+  const claimEnd = claimStart + needle.length;
+  const best = new Map(); // id -> distance
+  for (const [id, re] of MILESTONE_PATTERNS) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(context)) !== null) {
+      const start = m.index, end = m.index + m[0].length;
+      // Distance from milestone span to claim span (0 when overlapping).
+      const distance = end <= claimStart ? claimStart - end : start >= claimEnd ? start - claimEnd : 0;
+      if (distance <= 40) best.set(id, Math.min(best.get(id) ?? Infinity, distance));
+    }
+  }
+  return best; // Map(id -> minDistance)
+}
+
+function bareNumericSide(side, needle) {
+  if (side.length > needle.length) return false;
+  return /^[0-9.,%$€£¥+\-~≈<>]*(?:个百分点|%|万|亿|千|百|美元|美金|美分|欧元|英镑|元|块钱|PB|TB|GB|MB|KB|倍|家|人|名|个|台|次|年|月|天|周|个月|小时|分钟|秒|k|K|M|B|million|billion|thousand|MRR|ARR)*$/iu.test(side);
+}
+
+function rowSupportsMilestone(row, side, milestoneId) {
+  if (milestonesInText(side).has(milestoneId)) return true;
+  const evidenceScope = (row?.claim ?? "") + " " + (row?.source ?? "");
+  return milestonesInText(evidenceScope).has(milestoneId);
+}
+
 export function uncoveredClaims(draftText, rows) {
   let scanned=maskNoise(draftText);
   const sides=[];
   for(const row of rows){
     if(/^rhetoric\b/iu.test(row.source)){
-      // Every equivalent phrasing registered on a rhetoric row is masked; otherwise
-      // the unmasked alternative would be falsely reported as an uncovered claim.
       for(const phrasing of row.alternatives ?? [row.claim]) {
         if(phrasing)scanned=scanned.split(phrasing).join(phrasing.replace(/[^\r\n]/g," "));
       }
     }else{
       for(const phrasing of row.alternatives ?? [row.claim]) {
-        if(phrasing)sides.push(normalizeClaim(phrasing.replace(/[。！？；]+$/u,"")));
+        if(phrasing){
+          const text = normalizeClaim(phrasing.replace(/[。！？；]+$/u,""));
+          sides.push({ text, template: numericTemplate(text).text, row });
+        }
       }
     }
   }
   const claims=occurrences(scanned);
+  const findMatch = (claim, sideObj) => {
+    const direct = sideStart(claim, sideObj.text);
+    if (direct >= 0) return { at: direct };
+    if (!sideObj.template.includes("<")) return null;
+    return templateSideStart(claim, { text: sideObj.template });
+  };
   // A short side that matches at multiple independent positions with different preceding
-  // subjects is a generic phrase (e.g. "增长29%" under 甲增长29% and 乙增长29%, whether
-  // separated by 、 而 ， or a sentence end, and for 甲也增长29% / 乙也增长29%). It cannot
-  // cover any of them. A single full-sentence side that spans both numbers starts the
-  // sentence (empty preceding subject at every claim) and is NOT generic.
+  // subjects is a generic phrase (cannot cover cross-subject claims).
   const generic=new Set();
-  for(const side of sides){
+  for(const sideObj of sides){
+    const side = sideObj.text;
     const subjects=new Set();
     for(const claim of claims){
       const at=sideStart(claim,side);
@@ -409,97 +638,146 @@ export function uncoveredClaims(draftText, rows) {
     }
     if(subjects.size>1)generic.add(side);
   }
-  const covered=(claim,side)=>{
+  const covered=(claim,sideObj)=>{
+    const side = sideObj.text;
     if(generic.has(side))return false;
     const needle=normalizeClaim(claim.text);
-    // A bare numeric token (e.g. "29%") is never coverage; a complete English phrase
-    // ("300 million uses") that happens to equal the token is. Contextual wording is a
-    // side that is longer than the token OR contains non-numeric words.
-    if(side.length<=needle.length&&/^[0-9.,%]*(?:个百分点|万|亿|千|百|PB|TB|GB|MB|KB|倍|家|人|名|个|台|次|年|月|天|周|个月|小时|分钟|秒)?$/u.test(side))return false;
-    const at=sideStart(claim,side);
-    if(at<0)return false;
-    // Keep omitted qualifiers local to this match. An earlier independent
-    // subject's negation or approximation does not qualify this subject.
+    if(bareNumericSide(side, needle))return false;
+    const match = findMatch(claim, sideObj);
+    if(!match)return false;
+    const at = match.at;
     const left=precedingSubject(claim.context,at);
-    // Direction sign: if a sign immediately precedes the claim token, the side must include
-    // that sign with the token (a positive phrase cannot cover -29%).
     const beforeChar=claim.context[claim.offset-1];
     if(beforeChar&&/[-−+]/u.test(beforeChar)){
       if(!side.includes(beforeChar+needle))return false;
     }
-    // Approximation qualifier immediately before or after the token must be preserved.
     if(APPROX_RE.test(left)&&!APPROX_RE.test(side))return false;
     const afterToken=claim.context.slice(claim.offset+needle.length);
     const postfix=APPROX_POSTFIX_RE.exec(afterToken);
     if(postfix&&!side.includes(postfix[0]))return false;
-    // Range: a side that covers one endpoint must cover the whole range.
     const range=rangeSpanFor(claim);
     if(range){
       const [start,end]=range;
       if(at>start||at+side.length<end)return false;
     }
-    // Negation: a negation before the side (e.g. `用户数不再增长29%`) must be preserved by
-    // the side; a negation only in the side is fine when the sentence includes it. A
-    // negation in a different segment does not taint this match.
     const leftNeg=NEGATION_RE.test(left);
     const sideNeg=NEGATION_RE.test(side);
     if(leftNeg&&!sideNeg)return false;
+    // Timing milestone check: an explicit nearby milestone in the draft must be supported by
+    // the matched evidence row (e.g. Demo Day MRR cannot cover an "at YC admission" claim).
+    const nearby = nearbyMilestones(claim);
+    for (const [milestoneId] of nearby) {
+      if (!rowSupportsMilestone(sideObj.row, side, milestoneId)) return false;
+    }
     return true;
   };
-  const seen=new Map();
+  // Keep EVERY independent position in diagnostics (no sentence-level dedupe that would
+  // collapse 甲增长29% and 乙增长29% inside the same sentence).
+  const seen=new Set();
+  const issues = [];
   for(const claim of claims){
-    if(sides.some(side=>covered(claim,side)))continue;
+    if(sides.some(sideObj=>covered(claim,sideObj)))continue;
+    const key = JSON.stringify([claim.cls, claim.text, claim.line, claim.column, claim.offset]);
+    if(seen.has(key))continue;
+    seen.add(key);
     const {context,offset,...issue}=claim;
-    const key=JSON.stringify([claim.cls,claim.text,context]);
-    if(!seen.has(key))seen.set(key,issue);
+    // Minimal complete phrase hint: local subject + claim token (+ immediate postfix qualifier).
+    const localSubj = precedingSubject(context, offset);
+    const after = context.slice(offset + normalizeClaim(claim.text).length);
+    const postfix = APPROX_POSTFIX_RE.exec(after)?.[0] ?? "";
+    const phrase = (localSubj + claim.text + postfix).trim();
+    const milestoneIds = [...nearbyMilestones(claim).keys()];
+    issues.push({ ...issue, phrase: phrase || claim.text, ...(milestoneIds.length ? { milestones: milestoneIds } : {}) });
   }
-  return [...seen.values()];
+  return issues;
 }
-/** One deterministic coverage decision, shared by diagnostic and atomic freeze.
- * Coverage is not evidence of truth or of an actual native Skill invocation.
- */
-// Pull the numeric value and its unit (`5,414 家`, `19.3 个百分点`, `300 million uses`).
+
 function numericCore(text) {
+  const tpl = numericTemplate(text).text;
+  const m = /^<([^>]+)>/u.exec(tpl);
+  if (m) return m[1];
   const t = normalizeClaim(text);
-  const m = /^(\d+(?:\.\d+)?)([a-zA-Z%\u4e00-\u9fff]*)/u.exec(t);
-  return m ? m[1] + m[2] : t;
+  const n = /(\d+(?:\.\d+)?)/u.exec(t);
+  return n ? n[1] : t;
 }
+
+function numericTokens(text) {
+  const tpl = numericTemplate(text).text;
+  const tokens = [];
+  for (const m of tpl.matchAll(/<([^:>]+):([^>]+)>/gu)) tokens.push({ value: Number(m[1]), unit: m[2] });
+  if (!tokens.length) {
+    const n = normalizeClaim(text).match(/(?<![\d.])\d+(?:\.\d+)?(?![\d.])/gu);
+    for (const v of n ?? []) tokens.push({ value: Number(v), unit: "" });
+  }
+  return tokens;
+}
+
 function candidatesFor(claim, rows) {
   const core = numericCore(claim.text);
+  const claimTokens = numericTokens(claim.text);
   const out = [];
-  const value = /^\d+(?:\.\d+)?/u.exec(core)?.[0] ?? core;
-  const valueRe = new RegExp(`(?<![\\d.])${value.replace(/\./g, "\\.")}(?![\\d.])`, "u");
   for (const row of rows) {
     if (/^rhetoric\b/iu.test(row.source)) continue;
     for (const alt of row.alternatives ?? [row.claim]) {
       const a = normalizeClaim(alt);
-      // Same numeric value and unit in different context is a candidate to inspect,
-      // not an automatic match: a candidate never auto-covers.
-      if (valueRe.test(a) && a.includes(core.slice(value.length))) {
-        // A candidate that omits the claim's surrounding subject is only a lead, not a
-        // same-fact suggestion: the caller must re-check the source before registering
-        // an alias. Flag that ambiguity so --suggest never silently recommends reuse.
-        const candidateSubject = a.slice(0, Math.max(0, a.indexOf(core))).trim();
-        const normalizedSentence = normalizeClaim(claim.sentence ?? "");
-        const claimSubject = normalizedSentence.slice(0, Math.max(0, normalizedSentence.indexOf(normalizeClaim(claim.text)))).trim();
-        const differentSubject = Boolean(claimSubject) && Boolean(candidateSubject) && candidateSubject !== claimSubject;
-        out.push({ id: row.id ?? null, claim: alt, source: row.source, reason: differentSubject ? "same numeric value but different subject context; re-check before reuse" : "same numeric value in different context", ambiguous: differentSubject });
-      }
+      const altTokens = numericTokens(alt);
+      const shared = claimTokens.some((ct) => altTokens.some((at) => ct.value === at.value));
+      if (!shared) continue;
+      const sameUnit = claimTokens.some((ct) => altTokens.some((at) => ct.value === at.value && ct.unit === at.unit));
+      const candidateSubject = a.slice(0, Math.max(0, a.indexOf(core))).trim();
+      const normalizedSentence = normalizeClaim(claim.sentence ?? "");
+      const claimSubject = normalizedSentence.slice(0, Math.max(0, normalizedSentence.indexOf(normalizeClaim(claim.text)))).trim();
+      const differentSubject = Boolean(claimSubject) && Boolean(candidateSubject) && candidateSubject !== claimSubject;
+      const claimMs = new Set(claim.milestones ?? []);
+      const rowMs = milestonesInText(row.claim + " " + row.source);
+      const milestoneConflict = claimMs.size > 0 && [...claimMs].some(m => !rowMs.has(m));
+      const ambiguous = true; // a candidate is always a lead to verify, never auto-proof
+      const reason = milestoneConflict
+        ? "same numeric value at a different event timing (milestone conflict)"
+        : !sameUnit
+          ? "same numeric magnitude with different unit/expression (e.g. 10k MRR vs 1 万美元); verify equivalence before adding alias"
+          : differentSubject
+            ? "same numeric value but different subject context; re-check before reuse"
+            : "same numeric value in different context";
+      out.push({
+        id: row.id ?? null, line: row.line ?? null, claim: alt, source: row.source,
+        reason, ambiguous,
+        ...(milestoneConflict ? { milestone_conflict: true } : {}),
+      });
     }
   }
   return out;
 }
+
+
+function classifyIssueReason(issue, candidates) {
+  if (!candidates.length) return { reason_code: "no-evidence", reason: "no matching ledger row" };
+  // Prefer candidates that do not conflict with the claim's event milestone.
+  const nonMilestoneConflict = candidates.filter(c => !c.milestone_conflict);
+  if ((issue.milestones ?? []).length > 0 && nonMilestoneConflict.length === 0) {
+    return { reason_code: "timing-or-qualifier-conflict", reason: "same value appears in the ledger at a different event timing; verify the milestone against primary source", candidates: nonMilestoneConflict };
+  }
+  if (issue.milestones?.length) {
+    return { reason_code: "qualifier-or-subject-conflict", reason: "ledger has a related phrasing at the matching milestone but different wording/context; re-check equivalence or add a reviewed alias", candidates: nonMilestoneConflict };
+  }
+  return { reason_code: "qualifier-or-subject-conflict", reason: "ledger has same numeric value with different subject/qualifier/expression context; re-check equivalence or add a reviewed alias", candidates: nonMilestoneConflict.length ? nonMilestoneConflict : candidates };
+}
+
 export function checkClaimCoverage(draft, brief, {all = false, suggest = false} = {}) {
   const ledger = extractLedgerRows(brief);
   const fail = (message, extra = {}) => ({ ok: false, errors: [message], ...extra });
-  if (!ledger.found) return fail("understanding-brief.md has no 允许援引的事实 ledger section");
-  if (ledger.malformed.length) {
-    const first = ledger.errors?.[0];
-    const detail = first ? ` (line ${first.line}, ${first.code}: ${first.raw}; fix: ${first.fix})` : " " + ledger.malformed[0];
-    return fail("ledger row missing source span / derived / rhetoric:" + detail, {
-      ledger_errors: ledger.errors ?? [],
+  if (ledger.errors?.length) {
+    const first = ledger.errors[0];
+    const msg = ledger.conflict
+      ? "ambiguous 允许援引的事实 ledger section: " + ledger.errors.map(e => `line ${e.line} (${e.fix})`).join("; ")
+      : "ledger row missing source span / derived / rhetoric:" + ` (line ${first.line}, ${first.code}: ${first.raw}; fix: ${first.fix})`;
+    return fail(msg, {
+      diagnostic_code: ledger.conflict ? "LEDGER_AMBIGUOUS" : "LEDGER_INVALID",
+      ledger_errors: ledger.errors,
+      malformed_count: ledger.malformed?.length ?? ledger.errors.length,
     });
   }
+  if (!ledger.found) return fail("understanding-brief.md has no 允许援引的事实 ledger section", { diagnostic_code: "LEDGER_MISSING" });
   const uncovered = uncoveredClaims(draft, ledger.rows);
   const byClass = {};
   for (const { cls } of uncovered) byClass[cls] = (byClass[cls] ?? 0) + 1;
@@ -507,36 +785,88 @@ export function checkClaimCoverage(draft, brief, {all = false, suggest = false} 
     const summary = Object.entries(byClass).map(([cls, count]) => cls + " " + count).join(", ");
     const issues = uncovered.map(claim => {
       const candidates = candidatesFor(claim, ledger.rows);
+      const classified = classifyIssueReason(claim, candidates);
+      const chosen = classified.candidates ?? candidates;
+      delete classified.candidates;
       return {
         ...claim,
-        reason: candidates.length ? "ledger has same numeric value in different context" : "no matching ledger row",
-        candidates: candidates.slice(0, 6),
-        ambiguous: candidates.some(c => c.ambiguous) || candidates.length > 1,
+        ...classified,
+        candidates: chosen.slice(0, 6),
+        ambiguous: classified.reason_code !== "no-evidence" && classified.reason_code !== "expression-mismatch" || candidates.length > 1,
       };
     });
     const groups = groupIssues(issues);
     return fail(uncovered.length + " claim(s) not covered by the ledger (" + summary + ")", {
+      diagnostic_code: "CLAIM_EVIDENCE_MISSING",
       uncovered: (all ? uncovered : uncovered.slice(0, 5)).map(c => c.cls + ": " + c.text),
       issues: all ? issues : issues.slice(0, 5),
-      groups: suggest ? groups : groups.slice(0, 5),
+      groups: suggest || all ? groups : groups.slice(0, 5),
       uncovered_count: uncovered.length,
+      group_count: groups.length,
       by_class: byClass,
+      by_reason: byReasonCode(issues),
       ledger_rows: ledger.rows.length,
     });
   }
-  return { ok: true, ledger_rows: ledger.rows.length, scanned_claims: extractClaims(draft).length };
+  return { ok: true, ledger_rows: ledger.rows.length, scanned_claims: extractClaims(draft).length, ...(ledger.no_assertion ? { no_assertion: true } : {}) };
 }
+
+function byReasonCode(issues) {
+  const out = {};
+  for (const i of issues) out[i.reason_code] = (out[i.reason_code] ?? 0) + 1;
+  return out;
+}
+
 function groupIssues(issues) {
   const map = new Map();
   for (const issue of issues) {
-    const key = numericCore(issue.text) + "|" + issue.cls;
-    if (!map.has(key)) map.set(key, { value: issue.text, cls: issue.cls, issues: [], candidates: [], ambiguous: false });
+    const key = numericCore(issue.text) + "|" + issue.cls + "|" + issue.reason_code;
+    if (!map.has(key)) map.set(key, { value: issue.text, cls: issue.cls, reason_code: issue.reason_code, issues: [], candidates: [], ambiguous: false });
     const group = map.get(key);
-    group.issues.push({ line: issue.line, column: issue.column, sentence: issue.sentence, text: issue.text });
+    group.issues.push({ line: issue.line, column: issue.column, sentence: issue.sentence, text: issue.text, phrase: issue.phrase });
     if (issue.candidates?.length) {
       for (const c of issue.candidates) if (!group.candidates.some(x => x.claim === c.claim)) group.candidates.push(c);
     }
     if (issue.ambiguous) group.ambiguous = true;
   }
   return [...map.values()];
+}
+
+/**
+ * Shared structural check for the ledger (read-only). Returns null when structurally valid,
+ * or a single root-cause diagnostic { code, message, line, fix } so callers never emit dozens
+ * of downstream "no candidate" errors for one broken ledger.
+ */
+export function validateLedgerStructure(briefText) {
+  const ledger = extractLedgerRows(briefText);
+  if (ledger.errors.length) {
+    const first = ledger.errors[0];
+    return { ok: false, code: ledger.conflict ? "LEDGER_AMBIGUOUS" : first.code, line: first.line, message: `understanding-brief.md line ${first.line} [${first.code}]: ${first.fix}`, ledger_errors: ledger.errors };
+  }
+  if (!ledger.found) {
+    return { ok: false, code: "LEDGER_MISSING", line: null, message: "understanding-brief.md 缺少「## 允许援引的事实」正式账本标题（H2–H6）。" };
+  }
+  if (ledger.rows.length === 0 && !ledger.no_assertion) {
+    const line = ledger.section_line ?? 1;
+    return { ok: false, code: "LEDGER_NO_ROWS", line, message: `「${ledger.section_heading}」节未解析到有效事实行，也无明确无断言理由（文件第 ${line} 行起）；请登记 <说法> ← <来源/derived/rhetoric>，或写明「本项目不产生外部可证伪断言，理由：…」。` };
+  }
+  return { ok: true, ledger_rows: ledger.rows.length, no_assertion: Boolean(ledger.no_assertion), speaker_check_rows: ledger.rows };
+}
+
+// Advisory-only structural count hints (e.g. "三次转向" vs enumerated items). Never blocks.
+const COUNT_WORDS = new Map([["一", 1], ["两", 2], ["二", 2], ["三", 3], ["四", 4], ["五", 5], ["六", 6], ["七", 7], ["八", 8], ["九", 9], ["十", 10]]);
+export function checkEditorialConsistencyHints(text) {
+  const hints = [];
+  const lines = String(text ?? "").split(/\r?\n/u);
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = /([一两二三四五六七八九十])次(?:技术)?转向/u.exec(lines[i]);
+    if (!m) continue;
+    const n = COUNT_WORDS.get(m[1]);
+    const nextWindow = lines.slice(i + 1, i + 12).join("\n");
+    const ordinalCount = new Set([...nextWindow.matchAll(/第([一二三四五六七八九十]{1,2})[次轮]/gu)].map((x) => x[1])).size;
+    if (n >= 3 && ordinalCount > 0 && ordinalCount < n) {
+      hints.push({ line: i + 1, text: m[0], kind: "enumeration-count", suggestion: `本句声称「${m[0]}」，后续附近出现 ${ordinalCount} 个明确序号；请按事件实际起止点统一口径（如改为「几次技术转向」或列清各次节点），不要靠段落数量自动裁定。` });
+    }
+  }
+  return hints;
 }
