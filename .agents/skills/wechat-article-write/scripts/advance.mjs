@@ -398,7 +398,9 @@ function buildLayoutConstraints(base,cursor){
     parent_theme_requirements:{
       note:"Derived from the same rules the parent finalize Gate checks (read-only, theme-scoped; does not replace native gzh-design recipe or native validator). Never mutate frozen source to silence WARNINGs.",
       ...(derived?{selected_theme:derived}:{}),
-      derive_command:`bun -e 'import {readFileSync} from "node:fs"; import {describeGzhThemeRequirements} from "${resolve(skillDir,"scripts/gzh-fidelity-lib.mjs")}"; const args=process.argv.slice(2); console.log(JSON.stringify(describeGzhThemeRequirements(args[0], readFileSync(args[1],"utf8"))))' <theme-id> ${sourceFile}`,
+      derive_script:resolve(skillDir,"scripts/describe-gzh-theme.mjs"),
+      derive_argv:["bun","run",resolve(skillDir,"scripts/describe-gzh-theme.mjs"),"<theme-id>",sourceFile],
+      derive_command:`bun run ${resolve(skillDir,"scripts/describe-gzh-theme.mjs")} <theme-id> ${sourceFile}`,
     },
     read_only_checks:{
       mobile_preview:`bun run ${resolve(skillDir,"scripts/wechat-mobile-preview.mjs")} <preview-html> --out ${resolve(base,".review-previews")}`,

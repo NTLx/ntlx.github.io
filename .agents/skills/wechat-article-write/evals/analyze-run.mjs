@@ -104,18 +104,22 @@ function classifyWindow(r) {
   if (explicitKind === "post_completion_wakeup" || explicitKind === "post-completion-wakeup" || r.post_completion === true || r.after_completion === true) return "post_completion_wakeup";
   if (explicitKind === "unattributed" || r.window === "unknown") return "unattributed";
   const sk = sessionKey(r);
-  const sLimit = r.session_id !== undefined && r.session_id !== null ? terminalSeqBySession.get(sk) : undefined;
-  const limit = sLimit === undefined ? globalTerminalSeq : (globalTerminalSeq === undefined || globalTerminalSeq === null ? sLimit : Math.min(sLimit, globalTerminalSeq));
-  const sTs = r.session_id !== undefined && r.session_id !== null ? terminalTsBySession.get(sk) : undefined;
-  const tLimit = sTs === undefined ? globalTerminalTs : (globalTerminalTs ? Math.min(sTs, globalTerminalTs) : sTs);
   const rEpoch = tsEpoch(r);
-  // Epoch timestamp takes precedence when BOTH the row and the cutoff have valid timestamps (handles timezone offsets
-  // and out-of-order log delivery). Otherwise fall back to file sequence position.
-  // Evaluate EVERY applicable boundary independently: a later session timestamped terminal can NEVER reopen production
-  // after an earlier global sequence boundary already closed it.
-  const afterByTime = Number.isFinite(rEpoch) && typeof tLimit === "number" && Number.isFinite(tLimit) && rEpoch > tLimit;
-  const afterBySeq = limit !== undefined && limit !== null && r._index > limit;
-  if (afterByTime || afterBySeq) return "post_completion_wakeup";
+  const afterAny = (globalSeq, sessionSeq, globalTs, sessionTs) => {
+    const checks = [];
+    // Global boundary:
+    if (globalTs !== undefined && globalTs !== null && globalTs !== undefined && Number.isFinite(globalTs) && Number.isFinite(rEpoch)) checks.push(rEpoch > globalTs);
+    else if (globalSeq !== undefined && globalSeq !== null) checks.push(r._index > globalSeq);
+    // Session-specific boundary:
+    if (sessionSeq !== undefined && sessionSeq !== null) {
+      if (sessionTs !== undefined && sessionTs !== null && Number.isFinite(sessionTs) && Number.isFinite(rEpoch)) checks.push(rEpoch > sessionTs);
+      else checks.push(r._index > sessionSeq);
+    }
+    return checks.some(Boolean);
+  };
+  if (afterAny(globalTerminalSeq, r.session_id !== undefined && r.session_id !== null ? terminalSeqBySession.get(sk) : undefined, globalTerminalTs, r.session_id !== undefined && r.session_id !== null ? terminalTsBySession.get(sk) : undefined)) {
+    return "post_completion_wakeup";
+  }
   return "production";
 }
 const nonTerminal = rawRows.filter((r) => !isTerminalMarker(r));

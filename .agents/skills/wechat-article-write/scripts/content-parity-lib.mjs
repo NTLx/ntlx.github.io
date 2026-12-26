@@ -93,6 +93,31 @@ function decodeEntitiesHtml(v) {
   return String(v ?? "").replace(/&nbsp;/giu, " ").replace(/&amp;/giu, "&").replace(/&lt;/giu, "<").replace(/&gt;/giu, ">").replace(/&quot;/giu, '"').replace(/&#39;/gu, "'");
 }
 
+export function astTableCellText(node) {
+  function collect(n) {
+    if (!n) return "";
+    if (n.type === "inlineCode") return String(n.value ?? "");
+    if (n.type === "html") return "";
+    if (n.type === "text") return n.value ?? "";
+    if (n.type === "break") return " ";
+    if (n.type === "image") return "";
+    if (n.type === "link") {
+      const label = (n.children ?? []).map(collect).join("");
+      const url = n.url ?? "";
+      if (!url || label.trim() === url) return url || label;
+      return `${label}（链接：${url}）`;
+    }
+    if (n.children) return n.children.map(collect).join("");
+    return typeof n.value === "string" ? n.value : "";
+  }
+  return collect(node);
+}
+function nodeHasInlineCode(node) {
+  if (!node) return false;
+  if (node.type === "inlineCode") return true;
+  return (node.children ?? []).some(nodeHasInlineCode);
+}
+
 export function astInlineVisible(node, { linkStyle = "wechat" } = {}) {
   if (!node) return "";
   if (node.type === "text") return node.value ?? "";
@@ -109,13 +134,17 @@ export function astInlineVisible(node, { linkStyle = "wechat" } = {}) {
   return typeof node.value === "string" ? node.value : "";
 }
 
+const INLINE_CODE_MARK = (i) => `\u0005C${i}E\u0005`;
+
 function inlineTextForVisible(node, linkStyle = "wechat") {
-  // AST text values are already-decoded literal text. Strip whitespace consistently on BOTH tracks
-  // (HTML flattenHtml removes whitespace too), while preserving literal '<', '>', '=', ',', quotes and
-  // full-width punctuation (never run tag stripping on already-decoded AST text).
+  const codeSpans = [];
   function collect(n) {
     if (!n) return "";
-    if (n.type === "inlineCode") return String(n.value ?? "");
+    if (n.type === "inlineCode") {
+      codeSpans.push(String(n.value ?? "").replace(/\r?\n/gu, " ").trim());
+      return ` ${INLINE_CODE_MARK(codeSpans.length - 1)} `;
+    }
+    if (n.type === "html") return ""; // inline HTML tags (<strong> etc.) are markup, not literal text
     if (n.type === "text") return n.value ?? "";
     if (n.type === "break") return " ";
     if (n.type === "image") return "";
@@ -128,7 +157,8 @@ function inlineTextForVisible(node, linkStyle = "wechat") {
     if (n.children) return n.children.map(collect).join("");
     return typeof n.value === "string" ? n.value : "";
   }
-  return collect(node).replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/gu, "$1").replace(/~~(?=\S)([\s\S]*?\S)~~/gu, "$1").replace(/\s+/gu, "");
+  const joined = collect(node).replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/gu, "$1").replace(/~~(?=\S)([\s\S]*?\S)~~/gu, "$1").replace(/\s+/gu, "");
+  return joined.replace(new RegExp(`\\u0005C(\\d+)E\\u0005`, "gu"), (_m, i) => String(codeSpans[Number(i)] ?? "").replace(/\s+/gu, ""));
 }
 
 function lineRangeFor(node, bodyFirstLine) {
@@ -171,10 +201,11 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
       return;
     }
     if (node.type === "table") {
-      const rows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => inlineTextForVisible(cell)));
+      const rows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => astTableCellText(cell)));
+      const codeFlags = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => nodeHasInlineCode(cell)));
       const displayRows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => astInlineVisible(cell).replace(/\s+/gu, " ").trim()));
       const flat = rows.flat();
-      if (flat.length) pushEntry(node, "table", flat.join(" "), { rows, display_rows: displayRows });
+      if (flat.length) pushEntry(node, "table", flat.map(c => c.replace(/\s+/gu, "")).join(" "), { rows, display_rows: displayRows, code_flags: codeFlags });
       return;
     }
     if (node.type === "html") {
@@ -233,7 +264,9 @@ function canonicalizeSubstantiveBlocks(markdown) {
       for (const row of entry.rows) {
         // entry.rows contains AST-extracted inline text (inlineCode values preserved verbatim, '<lov-write>' intact).
         // Never run tag-stripping normalizeVisibleText on already-extracted cell text.
-        const key = row.map(cell => normalizePlainCellText(String(cell).replace(LINK_WRAPPER_INLINE_RE, "$1"))).join("|");
+        const rIdx = entry.rows.indexOf(row);
+        const flags = entry.code_flags?.[rIdx] ?? [];
+        const key = row.map((cell, ci) => flags[ci] ? String(cell).replace(LINK_WRAPPER_INLINE_RE, "$1").trim() : String(cell).replace(LINK_WRAPPER_INLINE_RE, "$1").replace(/\s+/gu, "")).join("|");
         if (key) blocks.push(key);
       }
       continue;

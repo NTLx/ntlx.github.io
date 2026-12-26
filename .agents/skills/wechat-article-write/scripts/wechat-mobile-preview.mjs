@@ -258,6 +258,26 @@ async function inspectWidthInNewTarget(cdp, cssWidth, pageUrl, outDir) {
   }
 }
 
+export function summarizeMobileMeasurements(results) {
+  const issues = [];
+  for (const r of results ?? []) {
+    if (!r.viewport_css_px) { issues.push("measurement missing viewport_css_px"); continue; }
+    if (r.requested_width !== undefined && r.viewport_css_px !== r.requested_width) {
+      issues.push(`emulated viewport width is ${r.viewport_css_px}px (expected ${r.requested_width}px)`);
+    }
+    if (r.page_horizontal_overflow) issues.push(`horizontal overflow at ${r.viewport_css_px}px (scrollWidth=${r.document_scroll_width}px)`);
+    if (r.overflowing_elements?.length) issues.push(`${r.overflowing_elements.length}+ non-scrolling elements exceed ${r.viewport_css_px}px viewport (first: <${r.overflowing_elements[0].tag}> width=${r.overflowing_elements[0].width}px)`);
+    // Clipped elements reported by measurement EXCLUDE only genuinely locally-scrollable ancestors (inLocalScroll checked in DOM).
+    // Therefore ANY entry in clipped_elements (including <pre>/<code> inside overflow:hidden) is clipped content the reader cannot scroll to.
+    const clippedReadable = (r.clipped_elements ?? []).filter(el => !["br", "hr"].includes(el.tag));
+    if (clippedReadable.length) {
+      issues.push(`${clippedReadable.length} content element(s) are clipped by a non-scrollable overflow:hidden container at ${r.viewport_css_px}px viewport (first <${clippedReadable[0].tag}> width=${clippedReadable[0].width}px)`);
+    }
+    if (r.unloaded_images?.length) issues.push(`${r.unloaded_images.length} images failed to load at ${r.viewport_css_px}px`);
+  }
+  return issues;
+}
+
 export function validatePreviewWidths(widths) {
   if (!Array.isArray(widths) || widths.length === 0) throw new Error("widths must be a non-empty array of integers (default [375, 390])");
   if (widths.length > 8) throw new Error("at most 8 viewport widths allowed per check");
@@ -294,22 +314,7 @@ export async function checkMobilePreview(htmlPath, { widths = [375, 390], outDir
     cdp = createPipeCdp(proc, loopbackOrigin);
     const results = [];
     for (const w of widths) results.push(await inspectWidthInNewTarget(cdp, w, baseUrl, outDir));
-    const issues = [];
-    for (const r of results) {
-      if (r.viewport_css_px !== r.requested_width) {
-        issues.push(`emulated viewport width is ${r.viewport_css_px}px (expected ${r.requested_width}px)`);
-      }
-      if (r.page_horizontal_overflow) issues.push(`horizontal overflow at ${r.viewport_css_px}px (scrollWidth=${r.document_scroll_width}px)`);
-      if (r.overflowing_elements?.length) issues.push(`${r.overflowing_elements.length}+ non-scrolling elements exceed ${r.viewport_css_px}px viewport (first: <${r.overflowing_elements[0].tag}> width=${r.overflowing_elements[0].width}px)`);
-      // Readable content clipped by an overflow:hidden container is inaccessible to readers -> report as an issue.
-      // (<pre>/<code> horizontally scrollable containers were already excluded via inLocalScroll above.)
-      const clippedText = (r.clipped_elements ?? []).filter(el => (el.text ?? "").trim().length > 0 && !["img", "picture", "pre", "code", "br"].includes(el.tag));
-      const clippedImgs = (r.clipped_elements ?? []).filter(el => el.tag === "img");
-      if (clippedText.length || clippedImgs.length) {
-        issues.push(`${clippedText.length + clippedImgs.length} readable content element(s) are clipped by an overflow:hidden container at ${r.viewport_css_px}px viewport (first width=${(clippedText[0] ?? clippedImgs[0]).width}px)`);
-      }
-      if (r.unloaded_images?.length) issues.push(`${r.unloaded_images.length} images failed to load at ${r.viewport_css_px}px`);
-    }
+    const issues = summarizeMobileMeasurements(results);
     if (results.length !== widths.length || widths.some((w, i) => results[i]?.viewport_css_px !== w)) {
       issues.push("not all requested viewport widths produced matching measurements");
     }

@@ -55,9 +55,9 @@ async function runBounded(base, dir, command, args, timeoutMs) {
   const pgid = child.pid;
   const startMs = Date.now();
   const result = await new Promise((resolvePromise) => {
-    let leaderExited = false, leaderCode = null, leaderSignal = null, spawnErrorCode = null;
+    let leaderCode = null, leaderSignal = null, spawnErrorCode = null;
     let timedOut = false, abortedByWrapper = false;
-    let timeoutTimer = null, graceTimer = null, hardCeiling = null, pollTimer = null;
+    let graceTimer = null, hardCeiling = null, pollTimer = null, leaderExitedFlag = false;
     let finished = false;
     const cleanupTimers = () => { for (const t of [timeoutTimer, graceTimer, hardCeiling, pollTimer]) if (t) { clearTimeout(t); clearInterval(t); } };
     const finishOnce = (errCode = null) => {
@@ -66,31 +66,35 @@ async function runBounded(base, dir, command, args, timeoutMs) {
       cleanupTimers();
       resolvePromise({ childCode: leaderCode, childSignal: leaderSignal, timedOut, abortedByWrapper, errorCode: errCode ?? spawnErrorCode });
     };
-    // Pure liveness check: NEVER send signals to a naturally-running group. Poll until group exits or timeout cancels it.
+    const groupGoneNow = () => process.platform === "win32" || !groupAlive(pgid);
+
+    // Independent timeout deadline — fires AT timeoutMs, NOT on polling cadence. Never cancelled by leader exit
+    // while group is still alive on POSIX; on Windows runs until direct child exits.
+    const timeoutTimer = timeoutMs ? setTimeout(() => {
+      // If group already gone (or win32 leader already exited), do nothing — exit/child handler will finish.
+      if (process.platform === "win32" ? leaderExitedFlag : groupGoneNow()) { finishOnce(); return; }
+      timedOut = true; abortedByWrapper = true;
+      signalGroup(pgid, "SIGTERM");
+      graceTimer = setTimeout(() => {
+        signalGroup(pgid, "SIGKILL");
+        hardCeiling = setTimeout(() => finishOnce(), 1500);
+      }, 600);
+    }, timeoutMs) : null;
+
+    // Pure liveness poller (never signals): confirms group completion when all members naturally exit.
     pollTimer = setInterval(() => {
-      const gone = process.platform === "win32" || !groupAlive(pgid);
-      if (gone) finishOnce();
-      else if (timeoutMs && !timedOut && Date.now() - startMs >= timeoutMs) {
-        timedOut = true; abortedByWrapper = true;
-        clearTimeout(timeoutTimer);
-        signalGroup(pgid, "SIGTERM");
-        graceTimer = setTimeout(() => {
-          signalGroup(pgid, "SIGKILL");
-          hardCeiling = setTimeout(() => finishOnce(), 1500);
-        }, 600);
-      }
-    }, 50);
+      const done = process.platform === "win32" ? leaderExitedFlag : groupGoneNow();
+      if (done) finishOnce();
+    }, 25);
 
     child.once("exit", (code, signal) => {
-      leaderExited = true; leaderCode = code; leaderSignal = signal;
-      // Do NOT signal remaining group on normal leader exit: background workers spawned by the command get their natural
-      // time to finish within timeoutMs. Timeout (above) handles hung workers.
-      const gone = process.platform === "win32" || !groupAlive(pgid);
-      if (gone) finishOnce();
+      leaderExitedFlag = true; leaderCode = code; leaderSignal = signal;
+      if (process.platform === "win32") { finishOnce(); return; }
+      if (groupGoneNow()) finishOnce();
     });
     child.once("error", (err) => {
       spawnErrorCode = err.code ?? "SPAWN_ERROR";
-      leaderExited = true; leaderCode = null; leaderSignal = null;
+      leaderExitedFlag = true; leaderCode = null; leaderSignal = null;
       finishOnce(spawnErrorCode);
     });
   });
