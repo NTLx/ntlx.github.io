@@ -47,78 +47,59 @@ async function runBounded(base, dir, command, args, timeoutMs) {
       cwd: process.cwd(), stdio: ["ignore", out, errFd], shell: false,
       detached: process.platform !== "win32",
     });
-  } catch (e) {
-    spawnSyncErr = e;
-  } finally {
-    closeSync(out);
-    if (errFd !== undefined) closeSync(errFd);
-  }
+  } catch (e) { spawnSyncErr = e; }
+  finally { closeSync(out); if (errFd !== undefined) closeSync(errFd); }
   if (spawnSyncErr) {
-    return { id, stdout, stderr, childCode: null, childSignal: null, timedOut: false, errorCode: spawnSyncErr.code ?? "SPAWN_ERROR", groupExited: null, elapsedMs: 0 };
+    return { id, stdout, stderr, childCode: null, childSignal: null, timedOut: false, abortedByWrapper: false, errorCode: spawnSyncErr.code ?? "SPAWN_ERROR", groupExited: null, elapsedMs: 0 };
   }
   const pgid = child.pid;
   const startMs = Date.now();
   const result = await new Promise((resolvePromise) => {
     let leaderExited = false, leaderCode = null, leaderSignal = null, spawnErrorCode = null;
-    let timedOut = false, graceTimer = null, killLoop = null, hardCeiling = null, pollTimer = null;
+    let timedOut = false, abortedByWrapper = false;
+    let timeoutTimer = null, graceTimer = null, hardCeiling = null, pollTimer = null;
     let finished = false;
-    const cleanupTimers = () => {
-      for (const t of [timeoutTimer, graceTimer, killLoop, hardCeiling, pollTimer]) if (t) { clearTimeout(t); clearInterval(t); }
-    };
-    const finishOnce = (extraError = null) => {
+    const cleanupTimers = () => { for (const t of [timeoutTimer, graceTimer, hardCeiling, pollTimer]) if (t) { clearTimeout(t); clearInterval(t); } };
+    const finishOnce = (errCode = null) => {
       if (finished) return;
       finished = true;
       cleanupTimers();
-      resolvePromise({ childCode: leaderCode, childSignal: leaderSignal, timedOut, errorCode: extraError ?? spawnErrorCode });
+      resolvePromise({ childCode: leaderCode, childSignal: leaderSignal, timedOut, abortedByWrapper, errorCode: errCode ?? spawnErrorCode });
     };
-    const checkGroupAndMaybeFinish = () => {
-      if (process.platform === "win32") { finishOnce(); return; }
-      if (!groupAlive(pgid)) { finishOnce(); return; }
-      // Group still has orphan members: keep polling/killing so wrapper NEVER hangs without a receipt and never
-      // leaves orphaned background workers alive.
-      if (!killLoop) {
-        const sig = timedOut ? "SIGKILL" : "SIGTERM";
-        signalGroup(pgid, sig);
-        killLoop = setInterval(() => {
-          if (!groupAlive(pgid)) { finishOnce(); return; }
-          signalGroup(pgid, timedOut ? "SIGKILL" : "SIGTERM");
-        }, 100);
+    // Pure liveness check: NEVER send signals to a naturally-running group. Poll until group exits or timeout cancels it.
+    pollTimer = setInterval(() => {
+      const gone = process.platform === "win32" || !groupAlive(pgid);
+      if (gone) finishOnce();
+      else if (timeoutMs && !timedOut && Date.now() - startMs >= timeoutMs) {
+        timedOut = true; abortedByWrapper = true;
+        clearTimeout(timeoutTimer);
+        signalGroup(pgid, "SIGTERM");
+        graceTimer = setTimeout(() => {
+          signalGroup(pgid, "SIGKILL");
+          hardCeiling = setTimeout(() => finishOnce(), 1500);
+        }, 600);
       }
-    };
+    }, 50);
+
     child.once("exit", (code, signal) => {
       leaderExited = true; leaderCode = code; leaderSignal = signal;
-      // Keep timeoutTimer active if group still alive (Codex 5059839603): leader exit alone must NOT cancel monitoring.
-      checkGroupAndMaybeFinish();
+      // Do NOT signal remaining group on normal leader exit: background workers spawned by the command get their natural
+      // time to finish within timeoutMs. Timeout (above) handles hung workers.
+      const gone = process.platform === "win32" || !groupAlive(pgid);
+      if (gone) finishOnce();
     });
     child.once("error", (err) => {
       spawnErrorCode = err.code ?? "SPAWN_ERROR";
       leaderExited = true; leaderCode = null; leaderSignal = null;
-      // Spawn failed: no process group exists -> finish immediately with errorCode (preserve ENOENT!).
       finishOnce(spawnErrorCode);
     });
-    const timeoutTimer = timeoutMs ? setTimeout(() => {
-      timedOut = true;
-      signalGroup(pgid, "SIGTERM");
-      graceTimer = setTimeout(() => {
-        signalGroup(pgid, "SIGKILL");
-        hardCeiling = setTimeout(() => finishOnce(), 1500);
-        checkGroupAndMaybeFinish();
-      }, 600);
-    }, timeoutMs) : null;
   });
 
   let groupGone = process.platform === "win32" ? null : !groupAlive(pgid);
-  if (groupGone !== null) {
-    const groupDeadline = Date.now() + 800;
-    while (groupGone === false && Date.now() < groupDeadline) {
-      await new Promise((r) => setTimeout(r, 50));
-      groupGone = !groupAlive(pgid);
-    }
-  }
   return {
     id, stdout, stderr,
     childCode: result.childCode, childSignal: result.childSignal,
-    timedOut: result.timedOut,
+    timedOut: result.timedOut, abortedByWrapper: result.abortedByWrapper,
     errorCode: result.errorCode,
     groupExited: result.errorCode ? null : groupGone,
     elapsedMs: Date.now() - startMs,
@@ -140,7 +121,7 @@ async function main(argv){
   mkdirSync(dir,{recursive:true,mode:0o700});
   if(realpathSync(dir)!==dir)throw Error("unsafe native log directory");
   const r = await runBounded(base, dir, command, args, timeoutMs);
-  const ok = r.childCode === 0 && !r.childSignal && !r.errorCode && !r.timedOut;
+  const ok = r.childCode === 0 && !r.childSignal && !r.errorCode && !r.timedOut && !r.abortedByWrapper;
   const exitCodeOut = r.childCode ?? null;
   const processExitCode = ok ? 0 : (r.timedOut ? 2 : (exitCodeOut !== null && exitCodeOut > 0 && exitCodeOut <= 125 ? exitCodeOut : 2));
   console.log(JSON.stringify({
@@ -148,7 +129,7 @@ async function main(argv){
     log_id: r.id, command: String(command),
     // exit_code and signal report the DIRECT CHILD's real exit status even if a timeout occurred:
     exit_code: exitCodeOut, signal: r.childSignal ?? null,
-    timed_out: Boolean(r.timedOut), elapsed_ms: r.elapsedMs,
+    timed_out: Boolean(r.timedOut), aborted_by_wrapper: Boolean(r.abortedByWrapper), elapsed_ms: r.elapsedMs,
     task_handle:{
       log_id: r.id,
       direct_child_exit_code: exitCodeOut,

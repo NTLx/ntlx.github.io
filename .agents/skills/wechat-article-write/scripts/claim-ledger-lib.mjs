@@ -36,7 +36,8 @@ function isExplicitNoAssertion(text) {
   if (colonSplit) {
     const cleanReason = String(reason ?? "").replace(/^[\s:：,，、。.；;]+|[\s:：,，、。.；;]+$/gu, "");
     if (cleanReason.length < 2) return false;
-    if (/^(?:待确认|待定|稍候|稍后|待补|TODO|TBD)(?:$|[，,：:])/iu.test(cleanReason)) return false;
+    const compactReason = cleanReason.replace(/[\s，,、：:。.!！?？；;（）()]+/gu, "");
+    if (/^(?:待确认.*|待定.*|待补充.*|稍候.*|稍后.*|TODO.*|TBD.*)$/iu.test(compactReason)) return false;
   } else if (refSplit) {
     const cleanRef = String(refSplit[2] ?? "").replace(/[\s:：,，、。.；;]/gu, "");
     if (cleanRef.length < 1) return false;
@@ -645,20 +646,32 @@ function isPureTimeAdverbial(seg) {
 
 const SOURCE_ATTRIBUTION_RE = /^(?:根据|据|据其|依据)([^，。]{1,20})(?:财报|报表|披露|公开资料|财报显示|数据|说法|口径)?$/u;
 
-function nearbyMilestones(claim) {
-  const context = claim.context; // whitespace-stripped sentence (punctuation kept except whitespace)
-  // Split sentence into (punctuation, text) segments so we preserve exact positions.
-  const parts = context.split(/([，,、；;])/u).filter(s => s.length > 0);
-  // Rebuild segments with their delimiters: [{ text, sepBefore }]
-  const segments = [];
-  let curText = "", curSep = "";
-  for (const part of parts) {
-    if (/^[，,、；;]$/u.test(part)) { segments.push({ text: curText, sepAfter: part }); curText = ""; }
-    else curText += part;
+// Distinguish three roles for a preceding segment relative to the claim:
+// - "event-time": explicit time anchor directly governing the claim ("进 YC 时", "到 Demo Day 时", "Demo Day 当天").
+// - "source-or-relative-ref": mentions a milestone ONLY as a publication source ("根据 Demo Day 公布的财报")
+//   or a relative-time benchmark ("距离 Demo Day 还有两个月") — NOT when the fact occurred.
+// - "other": ordinary clause with its own action.
+function milestoneClauseRole(seg) {
+  const ms = new Set();
+  for (const [id, re] of MILESTONE_PATTERNS) { re.lastIndex = 0; if (re.test(seg)) ms.add(id); }
+  if (!ms.size) return { role: "other", milestones: ms };
+  if (/^(?:根据|据|依据)/u.test(seg) || /距离.{0,16}(?:还有|还剩|过去|已|仅|只有)/u.test(seg)) {
+    return { role: "source-or-relative-ref", milestones: ms };
   }
-  if (curText) segments.push({ text: curText, sepAfter: "" });
+  return { role: "event-time", milestones: ms };
+}
 
-  // Locate which segment index contains the claim token:
+function nearbyMilestones(claim) {
+  const context = claim.context; // whitespace-stripped sentence (punctuation kept)
+  const rawParts = context.split(/([，,、；;])/u).filter(Boolean);
+  const segments = [];
+  let buf = "", sep = "";
+  for (const part of rawParts) {
+    if (/^[，,、；;]$/u.test(part)) { segments.push({ text: buf, sepAfter: part }); buf = ""; }
+    else buf += part;
+  }
+  if (buf) segments.push({ text: buf, sepAfter: "" });
+
   const needle = normalizeClaim(claim.text);
   let claimSegIdx = segments.findIndex((s, idx) => {
     const beforeLen = segments.slice(0, idx).reduce((n, x) => n + x.text.length + x.sepAfter.length, 0);
@@ -666,41 +679,31 @@ function nearbyMilestones(claim) {
   });
   if (claimSegIdx < 0) claimSegIdx = 0;
 
-  // Determine claim segment's own milestones:
-  const msOf = (text) => {
-    const out = new Set();
-    for (const [id, re] of MILESTONE_PATTERNS) { re.lastIndex = 0; if (re.test(text)) out.add(id); }
-    return out;
-  };
-  const ownMs = msOf(segments[claimSegIdx].text);
-  const hasOwnNumericClaim = occurrences(segments[claimSegIdx].text).some(c => c.cls === "quantity" || c.cls === "year");
-  if (ownMs.size > 0) return ownMs; // Claim segment already has an explicit milestone anchor of its own.
+  const ownMs = new Set();
+  for (const [id, re] of MILESTONE_PATTERNS) { re.lastIndex = 0; if (re.test(segments[claimSegIdx].text)) ownMs.add(id); }
+  // Milestone in claim's OWN segment that is only a source/relative reference ("根据 Demo Day 公布的财报，公司已有 10k MRR"):
+  // treat its role: if whole segment starts with 根据/据/依据 or 距离, it is NOT a direct time anchor -> look left.
+  const claimSegRole = milestoneClauseRole(segments[claimSegIdx].text);
+  if (ownMs.size > 0 && claimSegRole.role === "event-time") return ownMs;
+  // If claim's own segment has a milestone ONLY as source/reference, do not adopt it from ownMs.
+  ownMs.clear();
 
-  // Walk left over non-milestone adverbial / attribution / preparatory clauses up to the nearest milestone clause.
-  // Stop if an intervening clause carries an INDEPENDENT narrative claim (e.g. "团队进 YC 时仍在打磨原型" is separated
-  // from "到 Demo Day 时" by a milestone that DOES precede the claim -> ownMs of later clause wins above!).
-  // Here ownMs of claimSeg is empty, so check previous segments:
-  // - If previous segment has NO milestone and is a short attribution/modifier (e.g. "根据财务报表", "进 YC 时" prefix modifier),
-  //   continue left to inherit an earlier time anchor.
-  // - If previous segment HAS a milestone AND is not a standalone event action sentence? Rule: a milestone in an immediately preceding
-  //   clause governs a following short assertion ONLY when intervening text before it is pure modifier/source; if previous milestone
-  //   clause is a full independent predicate (e.g. "进 YC 时已有 10k MRR" — contains a quantity!) then STOP (it belongs to its own claim).
+  // Walk left: skip pure attribution modifiers (regardless of whether they mention a benchmark milestone as source),
+  // stop at nearest real event-time anchor unless that segment has its own quantity fact.
   for (let i = claimSegIdx - 1; i >= 0; i--) {
     const segText = segments[i].text.trim();
-    const ms = msOf(segText);
-    if (ms.size > 0) {
-      // Does this preceding segment itself assert its own numeric fact? If yes, its milestone belongs to IT, not to our claim.
+    const roleInfo = milestoneClauseRole(segText);
+    if (roleInfo.role === "event-time") {
       const segHasNumeric = occurrences(segText).some(c => c.cls === "quantity");
       if (segHasNumeric) break;
-      // Preceding segment is a milestone phrase without its own numeric claim (e.g. "进 YC 时", "进 YC 当天"):
-      for (const m of ms) ownMs.add(m);
-      break; // Nearest applicable time anchor found -> stop inheriting from earlier unrelated periods.
+      for (const m of roleInfo.milestones) ownMs.add(m);
+      break;
     }
-    // No milestone in preceding segment: allow inheriting ONLY through pure source-attribution / modifier phrases
-    // (e.g. "根据财务报表") — never across an independent substantive action statement.
-    const isAttributionOnly = /^(?:根据|据|依据)[^，。]{1,18}$/u.test(segText)
-      || (segText.length <= 16 && !occurrences(segText).length && !/(?:说|称|认为|推出|发布|收购|融资|增长|下降|增加|减少|上线|创立|成立)/u.test(segText));
-    if (!isAttributionOnly) break;
+    // Attribution / relative-ref / short non-substantive modifier: keep walking left without adopting its milestones.
+    const isSourceOrRelative = roleInfo.role === "source-or-relative-ref";
+    const isShortModifier = segText.length <= 20 && !occurrences(segText).some(c => c.cls === "quantity")
+      && !/(?:说|称|认为|推出|发布|收购|融资|增长|下降|增加|减少|上线|创立|成立|打磨)/u.test(segText);
+    if (!isSourceOrRelative && !isShortModifier) break;
   }
   return ownMs;
 }

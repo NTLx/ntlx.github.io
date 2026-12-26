@@ -111,11 +111,11 @@ function classifyWindow(r) {
   const rEpoch = tsEpoch(r);
   // Epoch timestamp takes precedence when BOTH the row and the cutoff have valid timestamps (handles timezone offsets
   // and out-of-order log delivery). Otherwise fall back to file sequence position.
-  if (Number.isFinite(rEpoch) && typeof tLimit === "number" && Number.isFinite(tLimit)) {
-    if (rEpoch > tLimit) return "post_completion_wakeup";
-    return "production";
-  }
-  if (limit !== undefined && limit !== null && r._index > limit) return "post_completion_wakeup";
+  // Evaluate EVERY applicable boundary independently: a later session timestamped terminal can NEVER reopen production
+  // after an earlier global sequence boundary already closed it.
+  const afterByTime = Number.isFinite(rEpoch) && typeof tLimit === "number" && Number.isFinite(tLimit) && rEpoch > tLimit;
+  const afterBySeq = limit !== undefined && limit !== null && r._index > limit;
+  if (afterByTime || afterBySeq) return "post_completion_wakeup";
   return "production";
 }
 const nonTerminal = rawRows.filter((r) => !isTerminalMarker(r));

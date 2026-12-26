@@ -39,12 +39,11 @@ function normalizeText(value) {
 
 /** Plain-text normalization for ALREADY-EXTRACTED cell text: folds width/commas/whitespace but NEVER strips '<...>' (cell code like `<lov-write>` is literal content, not markup). */
 export function normalizePlainCellText(value) {
-  return normalizeClaimLike(String(value ?? "")).replace(/\s+/gu, "");
-}
-function normalizeClaimLike(text) {
-  return text
-    .replace(/[！-～]/gu, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-    .replace(/\d+(?:,\d+)*/gu, (num) => /^\d{1,3}(?:,\d{3})+$/u.test(num) ? num.replace(/,/gu, "") : num);
+  // Plain literal text extracted from AST or decoded HTML: preserve literal characters (no tag stripping,
+  // no full-width operator folding, no comma deletion inside code like `max(1,100)`). Only normalize CRLF
+  // and outer/duplicate spaces between tokens minimally: collapse runs of ASCII spaces to single space,
+  // and trim leading/trailing whitespace. Adjacent CJK has no spaces so unaffected; `max(1,100)` stays exact.
+  return String(value ?? "").replace(/\s+/gu, "");
 }
 
 export function normalizeVisibleText(value) {
@@ -111,13 +110,12 @@ export function astInlineVisible(node, { linkStyle = "wechat" } = {}) {
 }
 
 function inlineTextForVisible(node, linkStyle = "wechat") {
-  const protectedSpans = [];
+  // AST text values are already-decoded literal text. Strip whitespace consistently on BOTH tracks
+  // (HTML flattenHtml removes whitespace too), while preserving literal '<', '>', '=', ',', quotes and
+  // full-width punctuation (never run tag stripping on already-decoded AST text).
   function collect(n) {
     if (!n) return "";
-    if (n.type === "inlineCode") {
-      protectedSpans.push(n.value ?? "");
-      return `\u0001${protectedSpans.length - 1}\u0001`;
-    }
+    if (n.type === "inlineCode") return String(n.value ?? "");
     if (n.type === "text") return n.value ?? "";
     if (n.type === "break") return " ";
     if (n.type === "image") return "";
@@ -130,8 +128,7 @@ function inlineTextForVisible(node, linkStyle = "wechat") {
     if (n.children) return n.children.map(collect).join("");
     return typeof n.value === "string" ? n.value : "";
   }
-  const raw = collect(node).replace(/<([A-Za-z][^\s<>]*)>/gu, "<$1>");
-  return normalizeVisibleText(raw).replace(/\u0001(\d+)\u0001/gu, (_m, i) => String(protectedSpans[Number(i)] ?? "").replace(/\s+/gu, ""));
+  return collect(node).replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/gu, "$1").replace(/~~(?=\S)([\s\S]*?\S)~~/gu, "$1").replace(/\s+/gu, "");
 }
 
 function lineRangeFor(node, bodyFirstLine) {

@@ -5,7 +5,7 @@
  * Each test name carries the GitHub discussion_id.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -142,21 +142,20 @@ describe("Round-4 8 P2 findings", () => {
     }
   }, 15000);
 
-  test("5059839603: leader exits normally before timeout while worker keeps running -> wrapper still reaps group and emits JSON receipt", () => {
+  test("5059839603 + 5059968141: leader exits normally while worker finishes naturally within timeout -> worker completes, receipt reports success", () => {
     const root = tempDir("leader-exit-");
     const slug = "2026-12-26-leader-exit";
     mkdirSync(join(root, slug), { recursive: true });
     const marker = join(root, "leader-worker.txt");
-    // Parent spawns unreferenced 2s worker and exits immediately with code 0. Wrapper must NOT return exit 0 with worker alive;
-    // it must terminate worker and emit JSON receipt.
-    const script = `const {spawn}=require("child_process");spawn("node",["-e","setTimeout(()=>require('fs').writeFileSync('${marker}','late'),2000)"],{stdio:"ignore"}).unref();process.exit(0);`;
-    const r = runBun("scripts/native-command.mjs", ["--timeout-ms", "1000", slug, "--", "node", "-e", script], { PIPELINE_POSTS_ROOT: root });
+    // Worker finishes at 460ms (< timeout 1500ms); wrapper must NOT abort it on leader exit.
+    const script = `const {spawn}=require("child_process");spawn("node",["-e","setTimeout(()=>require('fs').writeFileSync('${marker}','completed'),460)"],{stdio:"ignore"}).unref();process.exit(0);`;
+    const r = runBun("scripts/native-command.mjs", ["--timeout-ms", "1500", slug, "--", "node", "-e", script], { PIPELINE_POSTS_ROOT: root });
     expect(r.stdout.trim().length).toBeGreaterThan(0);
     const out = JSON.parse(r.stdout);
+    expect(out.status).toBe("success");
     expect(out.task_handle.process_group_exited).toBe(true);
-    const t0 = Date.now();
-    while (Date.now() - t0 < 2200) spawnSync("sleep", ["0.1"]);
-    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(marker)).toBe(true);
+    expect(readFileSync(marker, "utf8")).toBe("completed");
   }, 15000);
 
   test("5059839607: generic `cached` field respected when --input-mode explicit; cached_tokens respected in excludes-cached", () => {

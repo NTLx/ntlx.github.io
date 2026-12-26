@@ -301,6 +301,13 @@ export async function checkMobilePreview(htmlPath, { widths = [375, 390], outDir
       }
       if (r.page_horizontal_overflow) issues.push(`horizontal overflow at ${r.viewport_css_px}px (scrollWidth=${r.document_scroll_width}px)`);
       if (r.overflowing_elements?.length) issues.push(`${r.overflowing_elements.length}+ non-scrolling elements exceed ${r.viewport_css_px}px viewport (first: <${r.overflowing_elements[0].tag}> width=${r.overflowing_elements[0].width}px)`);
+      // Readable content clipped by an overflow:hidden container is inaccessible to readers -> report as an issue.
+      // (<pre>/<code> horizontally scrollable containers were already excluded via inLocalScroll above.)
+      const clippedText = (r.clipped_elements ?? []).filter(el => (el.text ?? "").trim().length > 0 && !["img", "picture", "pre", "code", "br"].includes(el.tag));
+      const clippedImgs = (r.clipped_elements ?? []).filter(el => el.tag === "img");
+      if (clippedText.length || clippedImgs.length) {
+        issues.push(`${clippedText.length + clippedImgs.length} readable content element(s) are clipped by an overflow:hidden container at ${r.viewport_css_px}px viewport (first width=${(clippedText[0] ?? clippedImgs[0]).width}px)`);
+      }
       if (r.unloaded_images?.length) issues.push(`${r.unloaded_images.length} images failed to load at ${r.viewport_css_px}px`);
     }
     if (results.length !== widths.length || widths.some((w, i) => results[i]?.viewport_css_px !== w)) {

@@ -253,14 +253,17 @@ function extractMarkdownTableModel(entry) {
   return { header: entry.rows[0] ?? [], rows: entry.rows.slice(1), display_rows: entry.display_rows ?? entry.rows };
 }
 
-function cellHtmlText(cellInner) {
-  // Strip REAL markup tags first, then decode entities while shielding literal '<', '>', '&' so code like &lt;lov-write&gt; survives.
+function decodePlainHtmlText(cellInner) {
   const stripped = String(cellInner ?? "").replace(/<!--[\s\S]*?-->/gu, "").replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, " ");
   const decoded = decodeHtmlEntities(stripped)
     .replace(/</gu, "\u0002").replace(/>/gu, "\u0003").replace(/&/gu, "\u0004");
-  const norm = normalizePlainCellText(decoded).replace(LINK_WRAPPER_RE, "$1");
-  return norm.replace(/\u0002/gu, "<").replace(/\u0003/gu, ">").replace(/\u0004/gu, "&");
+  return normalizePlainCellText(decoded).replace(/\u0002/gu, "<").replace(/\u0003/gu, ">").replace(/\u0004/gu, "&");
 }
+
+function cellHtmlText(cellInner) {
+  return decodePlainHtmlText(cellInner).replace(LINK_WRAPPER_RE, "$1").trim();
+}
+
 
 function extractHtmlTablesInSlice(rawSlice) {
   const source = String(rawSlice ?? "");
@@ -301,11 +304,11 @@ function extractHtmlCardContainers(rawSlice, htmlTables) {
     const pieces = [];
     const childRe = /<(p|li|h[3-6])\b[^>]*>([\s\S]*?)<\/\1>/giu;
     for (const c of m[2].matchAll(childRe)) {
-      const t = normalizeVisibleText(decodeHtmlEntities(c[2].replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, " ")));
+      const t = decodePlainHtmlText(c[2]);
       if (t) pieces.push(t);
     }
     if (!pieces.length) {
-      const t = normalizeVisibleText(decodeHtmlEntities(m[2].replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, " ")));
+      const t = decodePlainHtmlText(m[2]);
       if (t) pieces.push(t);
     }
     if (pieces.length) containers.push({ start: m.index, end: m.index + m[0].length, pieces });
@@ -316,7 +319,7 @@ function extractHtmlCardContainers(rawSlice, htmlTables) {
   for (const m of masked.matchAll(/<(p|li)\b[^>]*>([\s\S]*?)<\/\1>/giu)) {
     const inside = contPiecesMask.some(c => c.start <= m.index && (m.index + m[0].length) <= c.end);
     if (inside) continue;
-    const t = normalizeVisibleText(decodeHtmlEntities(m[2].replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, " ")));
+    const t = decodePlainHtmlText(m[2]);
     if (t) containers.push({ start: m.index, end: m.index + m[0].length, pieces: [t] });
   }
   containers.sort((a, b) => a.start - b.start);
@@ -332,182 +335,226 @@ function normalizeSign(s) {
 
 /** Units kept intact inside a single value token: 10k MRR, 10GB, 10 万美元, 50ms, 29%, -29%. */
 const CELL_UNIT_RE = "(?:kMRR|mMRR|kmrr|mmrr|万亿元|亿美元|万英镑|万欧元|万亿美元|万亿元人民币|万美元|万元|亿元|万英镑|亿欧元|万亿|MRR|ARR|个百分点|人民币|美元|美金|美分|欧元|英镑|块钱|TB|PB|GB|MB|KB|TBps|Gbps|ms|%|万|亿|千|百|元|倍|人|名|家|个|台|次|年|个月|月|天|小时|分钟|秒|s|m|h|k|K|M|B)";
-function valueTokens(text) {
-  const norm = normalizeSign(text).replace(/\s+/gu, "").replace(/\d{1,3}(?:,\d{3})+/gu, (n) => n.replace(/,/gu, ""));
-  const re = new RegExp("[-+]?\\d+(?:\\.\\d+)?(?:" + CELL_UNIT_RE + ")?", "g");
-  return [...norm.matchAll(re)].map(m => normalizeCell(normalizeSign(m[0])));
+const UNIT_TOK = "(?:kMRR|mMRR|MRR|ARR|个百分点|万美元|亿元|万元|美元|美金|美分|欧元|英镑|块钱|人民币|TBps|GBps|MBps|Gbps|TB|PB|GB|MB|KB|ms|%|万|亿|千|百|元|倍|人|名|家|个|台|次|年|个月|月|天|小时|分钟|秒|k|K|M|B|s|m|h|g|kg)";
+// Extract complete value spans (with full suffix units like TBps, ms, GB/s, 万美元) AND their character offsets in text.
+function valueSpansIn(rawText) {
+  const rawS = normalizeSign(String(rawText ?? "")).replace(/\s+/gu, "");
+  // Canonicalize ONLY valid three-digit comma groups so 1,500 -> 1500 while max(1,100) is NEVER treated as thousand (1 followed by 3 digits is a list comma,
+  // so require comma groups to be separated from leading 1 by... actually 1,500 IS a valid thousand group vs max(1,100) is inside parentheses!
+  // Since we check code separately via raw literal compare, for numeric span values accept both canonical form with or without comma:
+  const text = rawS;
+  const out = [];
+  const re = new RegExp("[-+]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?(?:" + UNIT_TOK + ")?(?:/[A-Za-z]+)?", "g");
+  for (const m of text.matchAll(re)) {
+    void m;
+    // Reject partial unit truncation: check character right after match — if it is a Latin letter (unit continuation like `s` in `TBps`), skip?
+    // Since UNIT_TOK is longest-first above (TBps before TB, ms before m), regex takes longest match; for unknown suffix like `10GB/s`
+    // our optional `/[A-Za-z]+` captures `/s` so `10GB/s` != `10GB`!
+    const start = m.index, end = start + m[0].length;
+    const before = start > 0 ? text[start - 1] : "";
+    const after = end < text.length ? text[end] : "";
+    // Skip match starting inside an alphanumeric identifier (e.g. `v5` in `v5.2` or `win10`) when preceded by a Latin letter.
+    if (/[A-Za-z]/u.test(before)) continue;
+    // If next char is a Latin letter directly attached, extend to consume the full Latin unit run so `10TBps` never matches `10TB`:
+    let realEnd = end;
+    let unitExt = m[0];
+    const tailLetters = /^[A-Za-z/]+/u.exec(text.slice(end));
+    if (tailLetters) { unitExt += tailLetters[0]; realEnd += tailLetters[0].length; }
+    void after;
+    const normU = normalizeSign(unitExt);
+    const numPart = /^[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/u.exec(normU)?.[0] ?? "";
+    const cleanNum = /^[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/u.test(numPart) ? numPart.replace(/,/gu, "") : numPart;
+    out.push({ text: normalizeCell(cleanNum + normU.slice(numPart.length)), start, end: realEnd });
+  }
+  return out;
 }
 
-function pieceHasExactValue(pieceText, value) {
-  const p = normalizeCell(normalizeSign(pieceText));
-  const v = normalizeCell(normalizeSign(value));
-  if (!v) return true;
-  if (p === v) return true;
-  // For numeric/dimensioned values, match via value tokens with unit awareness: v is 29% vs piece `10k MRR`?
-  // Tokenizer keeps `10k MRR` -> `10kMRR`, `10 万美元` -> `10万美元`, `10GB` -> `10GB`, `50ms` -> `50ms`, `-29%` -> `-29%`.
-  if (/^[\d\-+]/u.test(v)) {
-    return valueTokens(p).some(tok => tok === v);
+// Unified EXACT text-value equality for non-numeric labels (no substring `支持` inside `不支持`, no `A` inside `AB`):
+function textEqualsBounded(piece, expectedLabel) {
+  const p = normalizeCell(piece), e = normalizeCell(expectedLabel);
+  if (!p || !e) return false;
+  if (p === e) return true;
+  // Allow surrounding context punctuation/labels in prose like "产品：甲，" or "Product: AB,":
+  // Find e bounded by non-identifier delimiters on BOTH sides.
+  let at = p.indexOf(e);
+  while (at >= 0) {
+    const before = at > 0 ? p[at - 1] : "";
+    const after = at + e.length < p.length ? p[at + e.length] : "";
+    // Preceding negative word check: if the char right before is 不/未/无/非 (e.g. 不支持), reject!
+    const negBefore = /[不未无非没]/u.test(before);
+    const asciiBefore = /[A-Za-z0-9]/u.test(before);
+    // After cannot be ASCII letter (AB vs A) or negate/invert meaning? After for CJK: allow punctuation/digit/space/end,
+    // reject another CJK word character directly glued to the label unless after is punctuation/digit? `不支持` starts with 不 so negBefore catches.
+    // For `不支持` when searching `支持`: before = `不` -> negBefore catches! Also `支持率` would have 率 after -> reject if directly glued CJK letter:
+    const cjkAfter = /[\u4e00-\u9fff]/u.test(after);
+    const badAfter = /^[A-Za-z]/u.test(e) ? /[A-Za-z0-9]/u.test(after) || cjkAfter : /[A-Za-z]/u.test(after) || (cjkAfter && e.length <= 2);
+    // Before CJK letter (like `不支持` handled by negBefore; `状态支持`? Not likely in value scope which is cut at label boundary).
+    const cjkBefore = /[\u4e00-\u9fff]/u.test(before);
+    if (!negBefore && !asciiBefore && !badAfter && !(cjkBefore && !/[：:,，、\s]/u.test(before))) return true;
+    at = p.indexOf(e, at + 1);
   }
-  return p.includes(v);
+  return false;
 }
 
 /**
- * Match one source row to ONE card's ordered pieces.
- * Rules (per reviewer convergence):
- * 1. Every explicit column label present in pieces binds to its IMMEDIATELY ADJACENT following value
- *    (within the same piece before the next label, OR the next piece if it starts with that value without a
- *    conflicting number first). Never skip past a conflicting value to find a later matching one.
- * 2. A label's bound value position is consumed and cannot serve any other column.
- * 3. Remaining unbound non-empty values must match remaining unconsumed pieces: when a card has NO labels at all
- *    and >=2 numeric values, they must appear in the SAME ORDER as the source columns (value-first single-metric
- *    cards like `<section><p>29%</p><p>甲</p></section>` have only ONE numeric value and pass regardless of position).
+ * Find the SINGLE adjacent value slot immediately after a label occurrence inside a piece (and optionally next piece).
+ * Returns { kind: "value", value, tokenIndex } | { kind: "text", value } | { kind: "none" } — never skips past a conflicting value!
  */
-function rowMatchesCardPieces(pieces, expRow, headerCells) {
-  const cells = expRow.map(c => normalizeCell(normalizeSign(c)));
-  const labels = headerCells.map(h => normalizeCell(h));
-  const consumedPieces = new Array(pieces.length).fill(false);
-  const boundCols = new Set();
-  const usedValueOccurrences = []; // list of [pieceIndex, tokenIndex] consumed so values cannot be double-allocated
+function adjacentValueAfterLabel(pieces, labelIdx, labelPos, expectedVal) {
+  const label = pieces[labelIdx].slice(Math.max(0, labelPos - pieces[labelIdx].length));
+  void label;
+  const fullPiece = pieces[labelIdx];
+  const labelStr = String(arguments.length >= 5 ? "" : "");
+  void labelStr;
+  return null;
+}
 
-  // Token positions within pieces for exact numeric consumption:
-  const tokensByPiece = pieces.map(p => valueTokens(p));
-  const consumedTokens = new Set(); // "pieceIdx:tokenIdx"
-  const consumeTokenAt = (pi, tokVal) => {
-    const arr = tokensByPiece[pi] ?? [];
-    for (let ti = 0; ti < arr.length; ti++) {
-      const key = `${pi}:${ti}`;
-      if (!consumedTokens.has(key) && arr[ti] === tokVal) { consumedTokens.add(key); return true; }
+function bindLabelToAdjacent(pieces, labelStr, expectedVal, consumedTokens) {
+  for (let pi = 0; pi < pieces.length; pi++) {
+    const p = pieces[pi];
+    const at = p.indexOf(labelStr);
+    if (at < 0) continue;
+    // Slice text right after this label up to the next label in the piece:
+    const after = p.slice(at + labelStr.length).replace(/^[：:\s]+/u, "");
+    // First value segment: before the first comma/parenthesis (so `（上期 29%）` NEVER becomes the value for the current label!).
+    const firstClause = after.split(/[，、；;。]|,(?!\d{3}(?:\D|$))/u)[0].replace(/[（(].*$/u, "").trim();
+    const nextLabelCut = headerLabelsCutIndex(firstClause, labelStr);
+    const slotText = firstClause.slice(0, nextLabelCut >= 0 ? nextLabelCut : firstClause.length).trim();
+
+    if (slotText) {
+      // Slot has text: it MUST match expectedVal exactly in THIS slot (never look later in this piece).
+      if (matchesValueInSlot(slotText, expectedVal, consumedTokens, pi)) return { ok: true, boundPi: pi, matchedPieces: [pi] };
+      return { ok: false }; // Conflict in adjacent slot -> reject immediately!
     }
-    return false;
-  };
+    // Empty slot in this piece (e.g. `<p>增长率</p><p>15%</p>`): look ONLY at the immediately next piece (its FIRST value/clause).
+    if (pi + 1 < pieces.length) {
+      const nextP = pieces[pi + 1];
+      // If next piece begins with another column label, then this label has NO value -> conflict.
+      if (allLabels.some(l => l && l !== labelStr && nextP.startsWith(l))) return { ok: false };
+      const nextSlot = nextP.split(/[，,、；;。]/u)[0].replace(/^[（(]|[）)]$/gu, "").trim();
+      if (matchesValueInSlot(nextSlot, expectedVal, consumedTokens, pi + 1)) return { ok: true, boundPi: pi + 1, matchedPieces: [pi, pi + 1] };
+      return { ok: false };
+    }
+    return { ok: false };
+  }
+  return { ok: null }; // label not present in this card
+}
 
-  // Helper: find label occurrence and bind ONLY the immediately adjacent value.
+function headerLabelsCutIndex(text, selfLabel) {
+  let best = -1;
+  for (const l of allLabels) {
+    if (!l || l === selfLabel) continue;
+    const i = text.indexOf(l);
+    if (i >= 0 && (best < 0 || i < best)) best = i;
+  }
+  return best;
+}
+let allLabels = [];
+
+function matchesValueInSlot(slot, expectedVal, consumedTokens, pieceIdx) {
+  const cleanSlot = slot.replace(/^\s*(?:指标|数值|值)\s*[：:]\s*/u, "").trim();
+  const eRaw = normalizeCell(normalizeSign(expectedVal));
+  const eNorm = eRaw.replace(/\s+/gu, "");
+  if (/^[\d\-+]/u.test(eNorm)) {
+    const spans = valueSpansIn(cleanSlot);
+    if (!spans.length) return false;
+    if (spans[0].text !== eNorm.replace(/,/gu, "")) return false;
+    const exactKey = `${pieceIdx}:${spans[0].start}:${spans[0].end}:${spans[0].text}`;
+    if (consumedTokens.has(exactKey)) return false;
+    consumedTokens.add(exactKey);
+    return true;
+  }
+  const tail = cleanSlot.includes("：") || cleanSlot.includes(":") ? cleanSlot.split(/[：:]/u).pop().trim() : cleanSlot;
+  if (tail === eNorm) return true;
+  return textEqualsBounded(cleanSlot, eRaw);
+}
+
+function labelValInProse(piece, labelVal) {
+  return textEqualsBounded(piece, labelVal);
+}
+
+function rowMatchesCardPieces(pieces, expRow, headerCells) {
+  allLabels = headerCells.map(h => normalizeCell(h));
+  const cells = expRow.map(c => normalizeCell(normalizeSign(c)));
+  const labels = allLabels;
+  const consumedTokens = new Set();
+  const boundCols = new Set();
+  const claimedPieces = new Set();
+
+  // 1) Explicit labels bind ONLY their immediately adjacent value slot.
   for (let li = 0; li < labels.length; li++) {
     const label = labels[li];
     if (!label) continue;
-    const expectedVal = cells[li];
-    for (let pi = 0; pi < pieces.length; pi++) {
-      const at = pieces[pi].indexOf(label);
-      if (at < 0) continue;
-      // Immediate text right after the label in the same piece (before any other label or sentence end).
-      let immediate = pieces[pi].slice(at + label.length);
-      // Cut at first punctuation that separates items (，,、；;。) OR next known label, UNLESS value hasn't started yet (skip leading :： whitespace).
-      immediate = immediate.replace(/^[：:,\s]+/u, "");
-      const nextLabelIdx = labels.reduce((min, o) => {
-        if (!o || o === label) return min;
-        const oi = immediate.indexOf(o);
-        return oi >= 0 ? Math.min(min, oi) : min;
-      }, immediate.length);
-      immediate = immediate.slice(0, nextLabelIdx).split(/[，,、；;。]/u)[0].trim();
-      let foundHere = false;
-      if (immediate && pieceHasExactValue(immediate, expectedVal)) {
-        // Consume numeric token from this piece (for numeric values):
-        if (!expectedVal || !/^[\d\-+]/u.test(expectedVal) || consumeTokenAt(pi, normalizeCell(normalizeSign(expectedVal)))) {
-          foundHere = true;
+    const res = bindLabelToAdjacent(pieces, label, cells[li], consumedTokens);
+    if (res.ok === true) { boundCols.add(li); for (const p of res.matchedPieces) claimedPieces.add(p); }
+    else if (res.ok === false) return false;
+  }
+
+  // 2) Build remaining value pool per piece = numeric spans NOT already bound to an explicit label.
+  const numericUnbound = [], labelUnbound = [];
+  for (let ci = 0; ci < cells.length; ci++) {
+    if (boundCols.has(ci) || !cells[ci]) continue;
+    if (/^[\d\-+]/u.test(cells[ci])) numericUnbound.push(ci); else labelUnbound.push(ci);
+  }
+  const remainingSpansByPiece = pieces.map((p) => {
+    const remaining = [...valueSpansIn(p)];
+    for (const li of boundCols) {
+      const label = labels[li], bVal = cells[li];
+      if (!/[\d]/u.test(bVal)) continue;
+      for (let at = p.indexOf(label); at >= 0; at = p.indexOf(label, at + 1)) {
+        const m = valueSpansIn(p.slice(at + label.length))[0];
+        if (m && m.text === bVal.replace(/,/gu, "")) {
+          const absStart = at + label.length + m.start;
+          const kIdx = remaining.findIndex(sp => sp.start === absStart && sp.text === m.text);
+          if (kIdx >= 0) { remaining.splice(kIdx, 1); break; }
         }
-      }
-      // If value is in its own dedicated following piece (`<p>增长率</p><p>15%</p>`), check ONLY the immediately next unconsumed piece:
-      if (!foundHere && (!immediate || !/^[\d\-+]/u.test(expectedVal ?? "")) && pi + 1 < pieces.length) {
-        const nextP = pieces[pi + 1];
-        const hasOtherLabel = labels.some(o => o && o !== label && nextP.includes(o));
-        if (!hasOtherLabel && pieceHasExactValue(nextP, expectedVal)) {
-          const tok = normalizeCell(normalizeSign(expectedVal));
-          if (!expectedVal || !/^[\d\-+]/u.test(expectedVal) || consumeTokenAt(pi + 1, tok)) {
-            consumedPieces[pi + 1] = true;
-            foundHere = true;
-          }
-        }
-      }
-      if (foundHere) { boundCols.add(li); break; }
-      else {
-        // Label IS present but its adjacent value conflicts -> DO NOT continue searching later pieces to rescue it.
-        // However another piece could be a separate row's label — check only within this card: conflict means this card fails this row.
-        return false;
       }
     }
-  }
+    return remaining;
+  });
 
-  // Every explicitly present label must be bound:
-  for (let li = 0; li < labels.length; li++) {
-    if (labels[li] && !boundCols.has(li) && pieces.some(p => p.includes(labels[li]))) return false;
-  }
+  const normNum = (v) => normalizeCell(normalizeSign(v)).replace(/^(\d{1,3}(?:,\d{3})+)(.*)$/u, (full, p1, p2) => p1.replace(/,/gu, "") + p2);
 
-  // Remaining unbound columns: if >=2 numeric values remain unbound (multi-value unlabelled card), they must match
-  // the remaining unconsumed tokens IN SOURCE ORDER. Single-value cards can be value-first or label-first.
-  const unboundNumericCols = [];
-  for (let ci = 0; ci < cells.length; ci++) {
-    if (boundCols.has(ci)) continue;
-    const v = cells[ci];
-    if (v && /^[\d\-+]/u.test(v)) unboundNumericCols.push(v);
-  }
-  if (unboundNumericCols.length) {
-    if (unboundNumericCols.length >= 2) {
-      // Collect remaining unconsumed tokens in piece order and require exact sequence equality with expected order.
-      const remaining = [];
-      for (let pi = 0; pi < tokensByPiece.length; pi++) {
-        for (let ti = 0; ti < tokensByPiece[pi].length; ti++) {
-          if (!consumedTokens.has(`${pi}:${ti}`)) remaining.push(tokensByPiece[pi][ti]);
-        }
-      }
-      for (const ev of unboundNumericCols) {
-        const idx = remaining.indexOf(ev);
-        if (idx < 0) return false;
-        remaining.splice(idx, 1);
-      }
-      // Also enforce order: positions of expected values in the remaining list must be strictly increasing.
-      const orderPos = [];
-      const tmp = [...remaining]; // recompute on fresh copy for index checks
-      const flat = [];
-      for (let pi = 0; pi < tokensByPiece.length; pi++) {
-        for (let ti = 0; ti < tokensByPiece[pi].length; ti++) if (!consumedTokens.has(`${pi}:${ti}`)) flat.push(tokensByPiece[pi][ti]);
-      }
-      let searchFrom = 0;
-      for (const ev of unboundNumericCols) {
-        const p = flat.indexOf(ev, searchFrom);
-        if (p < 0) return false;
-        searchFrom = p + 1;
-      }
-    } else {
-      const ev = unboundNumericCols[0];
-      let foundOne = false;
-      for (let pi = 0; pi < tokensByPiece.length && !foundOne; pi++) {
-        if (consumeTokenAt(pi, ev)) foundOne = true;
-      }
-      if (!foundOne) return false;
+  if (numericUnbound.length >= 2) {
+    // Unlabelled multiple numeric columns: respect source order in remaining spans (per single-card sequence).
+    const flat = remainingSpansByPiece.flat().map(sp => sp.text);
+    let from = 0;
+    for (const ci of numericUnbound) {
+      const at = flat.indexOf(normNum(cells[ci]), from);
+      if (at < 0) return false;
+      from = at + 1;
     }
+  } else if (numericUnbound.length === 1) {
+    // Single unbound numeric cell: must appear as the leading numeric span of some unconsumed scope in the card.
+    const vNorm = normNum(cells[numericUnbound[0]]);
+    let found = false;
+    for (let pi = 0; pi < pieces.length && !found; pi++) {
+      // Match against first clause of piece (before comma separating parenthetical/secondary metrics), after row-key prefix:
+      const firstClause = remainingSpansByPiece[pi][0];
+      if (firstClause && firstClause.text === vNorm) found = true;
+    }
+    if (!found) return false;
   }
 
-  // Non-numeric row label cells (e.g. `甲`, `A`, `AB`) must match an ENTIRE piece or identifier-bounded run in prose —
-  // never substring `A` inside `AB`!
-  for (let ci = 0; ci < cells.length; ci++) {
-    if (boundCols.has(ci)) continue;
-    const labelVal = cells[ci];
-    if (!labelVal || /^[\d\-+]/u.test(labelVal)) continue;
-    const exactInPiece = pieces.some((p, pi) => p === labelVal || p === `产品：${labelVal}` || p === `名称：${labelVal}`);
-    const boundedProse = !exactInPiece && pieces.some(p => labelValInProse(p, labelVal, labels));
-    if (!exactInPiece && !boundedProse) return false;
+  // Row-key labels: match before any column label in each piece (or whole piece when no label claimed it).
+  const usedRowPieces = new Set();
+  for (const ci of labelUnbound) {
+    const vNorm = cells[ci];
+    let found = false;
+    for (let pi = 0; pi < pieces.length && !found; pi++) {
+      if (usedRowPieces.has(pi)) continue;
+      let scope = pieces[pi];
+      if (claimedPieces.has(pi)) {
+        const cutIdx = labels.reduce((m, lb) => { const i = scope.indexOf(lb); return i >= 0 && (m < 0 || i < m) ? i : m; }, -1);
+        if (cutIdx >= 0) scope = scope.slice(0, cutIdx);
+      }
+      const stripped = scope.replace(/^\s*(?:产品|名称|项目|功能)\s*[：:]\s*/u, "").trim();
+      const ok = (stripped === vNorm || (stripped.startsWith(vNorm) && (stripped.length === vNorm.length || !/[A-Za-z]/u.test(stripped[vNorm.length] ?? "")))) || textEqualsBounded(stripped, vNorm);
+      if (ok) { usedRowPieces.add(pi); found = true; }
+    }
+    if (!found) return false;
   }
   return true;
-}
-
-function labelValInProse(piece, labelVal, knownLabels) {
-  const isAsciiLabel = /^[A-Za-z0-9_-]+$/u.test(labelVal);
-  let at = piece.indexOf(labelVal);
-  while (at >= 0) {
-    const before = at > 0 ? piece[at - 1] : "";
-    const after = at + labelVal.length < piece.length ? piece[at + labelVal.length] : "";
-    // `A` inside `AB` has Latin letter after it -> reject. `甲29%` has digit after CJK label -> valid label+value adjacency.
-    const badBefore = isAsciiLabel ? /[A-Za-z]/u.test(before) : false;
-    const badAfter = /[A-Za-z]/u.test(after);
-    // Avoid `B` matching the trailing letter of an English word like `Product B`: also reject ASCII-alphanumeric before for ASCII labels when no separator.
-    const badBeforeWord = /^[A-Za-z]$/u.test(labelVal) && /[A-Za-z0-9]/u.test(before) && !/^[\d\u4e00-\u9fff]+$/u.test(labelVal);
-    // Simplify: for ASCII label, before cannot be ASCII letter or digit; after cannot be ASCII letter.
-    const ok = isAsciiLabel ? (!/[A-Za-z0-9]/u.test(before) && !/[A-Za-z]/u.test(after)) : (!/[A-Za-z]/u.test(after));
-    void badBefore; void badAfter; void badBeforeWord;
-    if (ok) return true;
-    at = piece.indexOf(labelVal, at + 1);
-  }
-  return false;
 }
 
 function checkHtmlTableModel(tableModel, actual) {
@@ -835,30 +882,85 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
     const rawSlice = String(html ?? "").slice(rawStart, rawEnd);
     const htmlTables = extractHtmlTablesInSlice(rawSlice);
     // Monotonically map non-table source blocks to raw HTML positions (never wrap backward to 0).
-    // Build plain text + raw-index map of rawSlice once:
-    const chars = [], map = [];
-    let last = 0;
-    for (const m of rawSlice.matchAll(/<[^>]+>/gu)) {
-      for (let i = last; i < m.index; i++) { chars.push(rawSlice[i]); map.push(i); }
-      last = m.index + m[0].length;
+    // Decode HTML to plain text with exact raw-index mapping (handles &amp; -> &, &lt; -> <, entities decoded identically to entries).
+    const rawCharMap = []; // each plain char has { ch, rawIndex }
+    {
+      let cursor = 0;
+      const cleanHtml = rawSlice.replace(/<!--[\s\S]*?-->/gu, (m) => " ".repeat(m.length));
+      const tagRe = /<[^>]+>/gu;
+      const emitSegment = (seg, segRawStart) => {
+        for (const m of decodeHtmlEntities(seg).matchAll(/[\s\S]/gu)) { void m; }
+        // Character-level entity decoding with source-position tracking:
+        let i = 0;
+        while (i < seg.length) {
+          if (seg[i] === "&") {
+            const semi = seg.indexOf(";", i + 1);
+            if (semi > i && semi - i <= 12) {
+              const ent = seg.slice(i, semi + 1);
+              const dec = decodeHtmlEntities(ent);
+              for (const ch of dec) rawCharMap.push({ ch, raw: segRawStart + i });
+              i = semi + 1;
+              continue;
+            }
+          }
+          rawCharMap.push({ ch: seg[i], raw: segRawStart + i });
+          i += 1;
+        }
+      };
+      for (const m of cleanHtml.matchAll(tagRe)) {
+        emitSegment(cleanHtml.slice(cursor, m.index), cursor);
+        cursor = m.index + m[0].length;
+      }
+      emitSegment(cleanHtml.slice(cursor), cursor);
     }
-    for (let i = last; i < rawSlice.length; i++) { chars.push(rawSlice[i]); map.push(i); }
-    const plainChars = [], plainMap = [];
-    for (let i = 0; i < chars.length; i++) if (!/\s/u.test(chars[i])) { plainChars.push(chars[i]); plainMap.push(map[i]); }
+    const plainChars = rawCharMap.map(c => c.ch).filter(ch => !/\s/u.test(ch));
+    const plainMap = rawCharMap.filter(c => !/\s/u.test(c.ch)).map(c => c.raw);
     const plainText = plainChars.join("");
 
+    // HTML paragraph/list blocks in raw order (preferred anchors for source prose — NEVER card <section> wrappers):
+    // Build card container spans first so <p> inside a card is NEVER used as a prose anchor.
+    const cardSpans = [];
+    for (const cm of rawSlice.matchAll(/<(?:section|div)\b[^>]*>(?:(?!<\/?(?:section|div)\b)[\s\S])*?<\/(?:section|div)>/giu)) {
+      cardSpans.push([cm.index, cm.index + cm[0].length]);
+    }
+    const htmlParaBlocks = [];
+    for (const m of rawSlice.matchAll(/<(p|li)\b[^>]*>([\s\S]*?)<\/\1>/giu)) {
+      const insideCard = cardSpans.some(([cs, ce]) => cs <= m.index && (m.index + m[0].length) <= ce);
+      if (insideCard) continue;
+      const txt = decodePlainHtmlText(m[2]).replace(/\s+/gu, "");
+      if (txt) htmlParaBlocks.push({ start: m.index, end: m.index + m[0].length, text: txt });
+    }
+
     const srcList = sourceBlocksBySection[sIdx] ?? [];
-    let searchFromChar = 0;
+    let paraIdx = 0;
+    let globalFrom = 0;
     const anchored = srcList.map((e) => {
       if (e.kind === "table") return { kind: "table", entry: e };
       if (e.kind === "code") return { kind: "code", entry: e };
-      const frag = normalizeVisibleText(String(e.display_text || e.text).slice(0, 24)).slice(0, 24);
-      const pos = frag ? plainText.indexOf(frag, searchFromChar) : -1;
-      if (pos >= 0) {
-        const startRaw = plainMap[pos];
-        const endRaw = plainMap[Math.min(plainMap.length - 1, pos + frag.length - 1)] + 1;
-        searchFromChar = Math.min(plainMap.length, pos + frag.length);
-        return { kind: "anchor", startRaw, endRaw };
+      const needlePlain = String(e.text ?? "").replace(/\s+/gu, "");
+      // Find the next unconsumed HTML <p>/<li> block whose text contains this source paragraph's plain text.
+      for (let pi = paraIdx; pi < htmlParaBlocks.length; pi++) {
+        if (htmlParaBlocks[pi].text.includes(needlePlain)) {
+          const hit = htmlParaBlocks[pi];
+          paraIdx = pi + 1;
+          globalFrom = Math.max(globalFrom, plainText.indexOf(needlePlain, globalFrom) + needlePlain.length);
+          // Expand startRaw back to enclosing <section> if `<p>` is inside a card wrapper so [lb, ub) bounds the whole card:
+          const beforeP = rawSlice.slice(0, hit.start);
+          const lastSecOpen = beforeP.lastIndexOf("<section");
+          const lastSecClose = beforeP.lastIndexOf("</section>");
+          let anchorStart = hit.start;
+          if (lastSecOpen > lastSecClose) {
+            const gt = rawSlice.indexOf(">", lastSecOpen);
+            if (gt >= 0 && gt < hit.start) anchorStart = lastSecOpen;
+          }
+          return { kind: "anchor", startRaw: anchorStart, endRaw: hit.end };
+        }
+      }
+      const gPos = plainText.indexOf(needlePlain, globalFrom);
+      if (gPos >= 0) {
+        const sRaw = plainMap[gPos], eRaw = plainMap[Math.min(plainMap.length - 1, gPos + needlePlain.length - 1)] + 1;
+        globalFrom = gPos + needlePlain.length;
+        return { kind: "anchor", startRaw: sRaw, endRaw: eRaw };
       }
       return { kind: "unlocated-anchor", entry: e };
     });
@@ -868,25 +970,28 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
     };
   }
 
-  let codeIndex = 0;
   // Assign each source table entry a stable [lb, ub) interval bounded by its neighboring non-table source anchors.
   const tableIntervalByEntry = new WeakMap();
   for (const [sIdx, sec] of Object.entries(sectionData)) {
     const list = sec.anchored;
     for (let i = 0; i < list.length; i++) {
       if (list[i].kind !== "table") continue;
-      let lb = 0;
+      let lb = 0, hasLb = true;
       for (let j = i - 1; j >= 0; j--) {
         if (list[j].endRaw !== undefined) { lb = list[j].endRaw; break; }
+        if (list[j].kind === "unlocated-anchor") { hasLb = false; break; }
       }
       let ub = sec.rawSlice.length;
       for (let j = i + 1; j < list.length; j++) {
         if (list[j].startRaw !== undefined) { ub = list[j].startRaw; break; }
+        if (list[j].kind === "unlocated-anchor") { ub = lb; break; }
       }
+      if (!hasLb) ub = lb;
       tableIntervalByEntry.set(list[i].entry, { lb, ub });
     }
   }
 
+  let codeIndex = 0;
   for (const [index, entry] of sourceEntries.entries()) {
     if (entry.kind === "code") {
       const actual = htmlCodeBlocks[codeIndex++];
