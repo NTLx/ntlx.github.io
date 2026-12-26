@@ -90,3 +90,11 @@ no commit or push is retried. A verify failure after an authorized update write 
 on the next run from the saved target/content hash (not misread as third-party drift). An
 update whose rendered content is byte-identical to the live article records the existing
 commit and does not create a new commit.
+
+
+## 结束前的后台任务清点与用量复盘口径
+
+在报告 `DONE` 前，清点本次运行创建、归属明确且已被替代的后台任务（重复生成、废弃抓取等），通过宿主原生任务句柄确认退出；对正在写外部平台或结果未知的操作先核实，绝不打断重发，也不按进程名批量 kill。能减少的由废弃后台任务触发的发布后模型唤醒应降为 0；宿主自身的通知机制无法完全观测时如实说明，不承诺拦截全部通知。
+
+离线复盘计量（可选，绝不写入 `.pipeline-state.json`）：
+- 用 `evals/normalize-host-jsonl.mjs` 只提取会话/请求 ID、时间戳与 token 字段，再用 `evals/analyze-run.mjs` 分开统计主任务生产、完成后唤醒（post-completion wakeup）与复盘窗口；缓存读、未命中、缓存写、输出分别列出，按字段对账，只对全部四个核心字段都匹配的结果标 `independently_verified: true`。未完成对账时不报任何节省百分比。

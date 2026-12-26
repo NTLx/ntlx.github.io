@@ -1,58 +1,14 @@
+import { unified } from "unified";
+import remarkParse from "remark-parse";
+import remarkFrontmatter from "remark-frontmatter";
+import remarkGfm from "remark-gfm";
 import { extractBody } from "./frontmatter-lib.mjs";
 import { collectMarkdownImages, collectSubstantiveSections, normalizeSourceImageKey } from "./markdown-structure-lib.mjs";
 
+const mdParser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]).use(remarkGfm);
 const IMAGE_RENDERED_FENCES = new Set(["mermaid", "plantuml"]);
+const LINK_WRAPPER_INLINE_RE = /（链接：([^）]*)）/gu;
 
-function findClosingBracket(value, start) {
-  let depth = 0;
-  for (let index = start; index < value.length; index += 1) {
-    if (value[index] === "\\") {
-      index += 1;
-      continue;
-    }
-    if (value[index] === "[") depth += 1;
-    if (value[index] === "]") {
-      depth -= 1;
-      if (depth === 0) return index;
-    }
-  }
-  return -1;
-}
-
-function replaceMarkdownLinks(value) {
-  let output = "";
-  let index = 0;
-  while (index < value.length) {
-    if (value[index] !== "[") {
-      output += value[index];
-      index += 1;
-      continue;
-    }
-    const labelEnd = findClosingBracket(value, index);
-    const destinationStart = labelEnd + 1;
-    const destinationEnd = value[destinationStart] === "("
-      ? value.indexOf(")", destinationStart + 1)
-      : -1;
-    if (labelEnd !== -1 && destinationEnd !== -1) {
-      output += `${value.slice(index + 1, labelEnd)} ${value.slice(destinationStart + 1, destinationEnd)}`;
-      index = destinationEnd + 1;
-      continue;
-    }
-    output += value[index];
-    index += 1;
-  }
-  return output;
-}
-
-// Inline code spans and URLs carry literal `_`, `*`, `~` and backtick characters.
-// They are protected before emphasis stripping so only real Markdown markup is removed.
-// The URL branch must stop at CJK/fullwidth punctuation and ideographs: the WeChat
-// track renders `label（链接：url）`, so without those exclusions a URL swallows the
-// following prose (including `**` emphasis) and the two tracks diverge.
-const PROTECTED_SPAN_RE = /`([^`\n]*)`|(https?:\/\/[^\s)\]>"'\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+)/giu;
-const PROTECTED_PLACEHOLDER_RE = /\u0000P(\d+)\u0000/gu;
-
-/** Remove Markdown emphasis/strikethrough markup, keep literal characters. */
 function stripEmphasisMarkup(text) {
   return text
     .replace(/\*\*\*(?=\S)([\s\S]*?\S)\*\*\*/gu, "$1")
@@ -69,38 +25,37 @@ function normalizeText(value) {
     .replace(/<!--[^]*?-->/gu, "")
     .replace(/!\[[^\]]*\]\([^)]*\)/gu, "");
   const protectedSpans = [];
-  const withPlaceholders = text.replace(PROTECTED_SPAN_RE, (_match, code, url) => {
+  const withPlaceholders = text.replace(/`([^`\n]*)`|(https?:\/\/[^\s)\]>"'　-〿＀-￯一-鿿]+)/giu, (_match, code, url) => {
     protectedSpans.push(code ?? url);
     return `\u0000P${protectedSpans.length - 1}\u0000`;
   });
-  return stripEmphasisMarkup(replaceMarkdownLinks(withPlaceholders))
+  return stripEmphasisMarkup(withPlaceholders)
     .replace(/<[^>]+>/gu, "")
     .replace(/\\(?=\s|$)/gu, "")
-    .replace(PROTECTED_PLACEHOLDER_RE, (_match, index) => protectedSpans[Number(index)])
+    .replace(/\u0000P(\d+)\u0000/gu, (_match, index) => protectedSpans[Number(index)])
     .replace(/\s+/gu, " ")
     .trim();
+}
+
+/** Plain-text normalization for ALREADY-EXTRACTED cell text: folds width/commas/whitespace but NEVER strips '<...>' (cell code like `<lov-write>` is literal content, not markup). */
+export function normalizePlainCellText(value) {
+  // Plain literal text extracted from AST or decoded HTML: preserve literal characters (no tag stripping,
+  // no full-width operator folding, no comma deletion inside code like `max(1,100)`). Only normalize CRLF
+  // and outer/duplicate spaces between tokens minimally: collapse runs of ASCII spaces to single space,
+  // and trim leading/trailing whitespace. Adjacent CJK has no spaces so unaffected; `max(1,100)` stays exact.
+  return String(value ?? "").replace(/\s+/gu, "");
 }
 
 export function normalizeVisibleText(value) {
   return normalizeText(value).replace(/\s+/gu, "");
 }
 
-/** Split at clause boundaries without dropping their literal punctuation.
- * A theme may move an intact clause to a callout in the same section, but
- * splitting must not silently normalize half/full-width punctuation or omit
- * short source fragments. Commas remain part of the surrounding clause.
- */
 export function splitBlockFragments(block) {
   const text = String(block ?? "");
   return (text.match(/[^。！？；：!?;:]+[。！？；：!?;:]*|[。！？；：!?;:]+/gu) ?? [])
     .map(part => part.trim()).filter(Boolean);
 }
 
-/**
- * Mask multiline HTML comments before Markdown block extraction while preserving
- * offsets and fenced-code contents. Internal pipeline metadata such as
- * ORIGINALITY_CHECK must not become publishable prose or parity requirements.
- */
 function maskHtmlCommentsOutsideFences(body) {
   const lines = String(body ?? "").match(/[^\r\n]*(?:\r?\n|$)/gu) ?? [];
   let inFence = false;
@@ -108,35 +63,25 @@ function maskHtmlCommentsOutsideFences(body) {
   return lines.map((rawLine) => {
     const newline = rawLine.match(/\r?\n$/u)?.[0] ?? "";
     const line = newline ? rawLine.slice(0, -newline.length) : rawLine;
-    if (!inComment && /^\s*```/u.test(line)) {
+    if (!inComment && /^\s*(?:```|~~~)/u.test(line)) {
       inFence = !inFence;
       return rawLine;
     }
     if (inFence) return rawLine;
-
     let masked = "";
     let cursor = 0;
     while (cursor < line.length) {
       if (inComment) {
         const close = line.indexOf("-->", cursor);
-        if (close < 0) {
-          masked += " ".repeat(line.length - cursor);
-          cursor = line.length;
-          continue;
-        }
+        if (close < 0) { masked += " ".repeat(line.length - cursor); cursor = line.length; continue; }
         masked += " ".repeat(close + 3 - cursor);
         cursor = close + 3;
         inComment = false;
         continue;
       }
       const open = line.indexOf("<!--", cursor);
-      if (open < 0) {
-        masked += line.slice(cursor);
-        cursor = line.length;
-        continue;
-      }
-      masked += line.slice(cursor, open);
-      masked += " ".repeat(4);
+      if (open < 0) { masked += line.slice(cursor); cursor = line.length; continue; }
+      masked += line.slice(cursor, open) + " ".repeat(4);
       cursor = open + 4;
       inComment = true;
     }
@@ -144,110 +89,165 @@ function maskHtmlCommentsOutsideFences(body) {
   }).join("");
 }
 
-/**
- * Extract paragraphs, list items and code blocks together with the substantive
- * section each belongs to. Each protected code fence remains one literal
- * sequence so its syntax and line order are checked as a unit. Section indices
- * follow collectSubstantiveSections, so 0 is the lead area before the first
- * substantive H2.
- */
+function decodeEntitiesHtml(v) {
+  return String(v ?? "").replace(/&nbsp;/giu, " ").replace(/&amp;/giu, "&").replace(/&lt;/giu, "<").replace(/&gt;/giu, ">").replace(/&quot;/giu, '"').replace(/&#39;/gu, "'");
+}
+
+export function astTableCellText(node) {
+  function collect(n) {
+    if (!n) return "";
+    if (n.type === "inlineCode") return String(n.value ?? "");
+    if (n.type === "html") return "";
+    if (n.type === "text") return n.value ?? "";
+    if (n.type === "break") return " ";
+    if (n.type === "image") return "";
+    if (n.type === "link") {
+      const label = (n.children ?? []).map(collect).join("");
+      const url = n.url ?? "";
+      if (!url || label.trim() === url) return url || label;
+      return `${label}（链接：${url}）`;
+    }
+    if (n.children) return n.children.map(collect).join("");
+    return typeof n.value === "string" ? n.value : "";
+  }
+  return collect(node);
+}
+function nodeHasInlineCode(node) {
+  if (!node) return false;
+  if (node.type === "inlineCode") return true;
+  return (node.children ?? []).some(nodeHasInlineCode);
+}
+
+export function astInlineVisible(node, { linkStyle = "wechat" } = {}) {
+  if (!node) return "";
+  if (node.type === "text") return node.value ?? "";
+  if (node.type === "inlineCode") return node.value ?? "";
+  if (node.type === "break") return " ";
+  if (node.type === "image") return "";
+  if (node.type === "link") {
+    const label = (node.children ?? []).map((c) => astInlineVisible(c, { linkStyle })).join("");
+    const url = node.url ?? "";
+    if (!url || label.trim() === url) return url || label;
+    return linkStyle === "wechat" ? `${label}（链接：${url}）` : `${label} ${url}`;
+  }
+  if (node.children) return node.children.map((c) => astInlineVisible(c, { linkStyle })).join("");
+  return typeof node.value === "string" ? node.value : "";
+}
+
+const INLINE_CODE_MARK = (i) => `\u0005C${i}E\u0005`;
+
+function inlineTextForVisible(node, linkStyle = "wechat") {
+  const codeSpans = [];
+  function collect(n) {
+    if (!n) return "";
+    if (n.type === "inlineCode") {
+      codeSpans.push(String(n.value ?? "").replace(/\r?\n/gu, " ").trim());
+      return ` ${INLINE_CODE_MARK(codeSpans.length - 1)} `;
+    }
+    if (n.type === "html") return ""; // inline HTML tags (<strong> etc.) are markup, not literal text
+    if (n.type === "text") return n.value ?? "";
+    if (n.type === "break") return " ";
+    if (n.type === "image") return "";
+    if (n.type === "link") {
+      const label = (n.children ?? []).map(collect).join("");
+      const url = n.url ?? "";
+      if (!url || label.trim() === url) return url || label;
+      return linkStyle === "wechat" ? `${label}（链接：${url}）` : `${label} ${url}`;
+    }
+    if (n.children) return n.children.map(collect).join("");
+    return typeof n.value === "string" ? n.value : "";
+  }
+  const joined = collect(node).replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/gu, "$1").replace(/~~(?=\S)([\s\S]*?\S)~~/gu, "$1").replace(/\s+/gu, "");
+  return joined.replace(new RegExp(`\\u0005C(\\d+)E\\u0005`, "gu"), (_m, i) => String(codeSpans[Number(i)] ?? "").replace(/\s+/gu, ""));
+}
+
+function lineRangeFor(node, bodyFirstLine) {
+  const s = node.position?.start?.line ?? 1;
+  const e = node.position?.end?.line ?? s;
+  return [bodyFirstLine + s - 1, bodyFirstLine + e - 1];
+}
+
 export function extractSubstantiveMarkdownBlockEntries(markdown) {
   const fullText = String(markdown ?? "");
-  const body = maskHtmlCommentsOutsideFences(extractBody(fullText));
-  // Source line offset of the body relative to the original file, so block `lines`
-  // point back into article-wechat-source.md.
-  const bodyOffsetInFile = Math.max(0, fullText.length - body.length);
-  const lineAtOffset = (offset) => fullText.slice(0, bodyOffsetInFile + offset).split("\n").length;
+  const rawBody = extractBody(fullText);
+  const bodyPrefixLen = fullText.length - rawBody.length;
+  const bodyFirstLine = fullText.slice(0, bodyPrefixLen).split("\n").length;
+  const body = maskHtmlCommentsOutsideFences(rawBody);
   const sections = collectSubstantiveSections(body);
-  const sectionIndexAt = (offset) => sections.filter((section) => section.start <= offset).length;
+  const sectionIndexAtOffset = (bodyOffset) => sections.filter((s) => s.start <= bodyOffset).length;
+  const tree = mdParser.parse(body);
   const entries = [];
-  let paragraph = [];
-  let paragraphStart = 0;
-  let fence = null;
-  let codeLines = [];
-  let codeStart = 0;
-  let offset = 0;
-  const flush = () => {
-    const rawText = paragraph.join("\n");
-    const text = normalizeVisibleText(rawText);
-    if (text) entries.push({
-      text,
-      kind: "paragraph",
-      display_text: rawText.replace(/\s+/gu, " ").trim(),
-      section_index: sectionIndexAt(paragraphStart),
-      lines: [lineAtOffset(paragraphStart), lineAtOffset(offset)],
+
+  const pushEntry = (node, kind, text, extra = {}, rangeNode = node) => {
+    if (!text) return;
+    const displayText = kind === "code"
+      ? String(extra.code ?? text)
+      : astInlineVisible(node).replace(/\s+/gu, " ").trim().slice(0, 200);
+    entries.push({
+      text, kind, display_text: displayText,
+      section_index: sectionIndexAtOffset(node.position?.start?.offset ?? 0),
+      lines: lineRangeFor(rangeNode, bodyFirstLine),
+      ...extra,
     });
-    paragraph = [];
   };
-  const flushCode = () => {
-    const text = codeLines.join("\n").replace(/\r\n?/gu, "\n");
-    if (text.trim()) entries.push({ text, kind: "code", section_index: sectionIndexAt(codeStart), lines: [lineAtOffset(codeStart), lineAtOffset(offset)] });
-    codeLines = [];
-  };
-  for (const rawLine of body.match(/[^\r\n]*(?:\r?\n|$)/gu) ?? []) {
-    const lineStart = offset;
-    offset += rawLine.length;
-    const current = rawLine.replace(/\r?\n$/u, "");
-    const fenceMatch = /^\s*```(.*)$/u.exec(current);
-    if (fenceMatch) {
-      flush();
-      if (fence) {
-        if (fence.protect) flushCode();
-        fence = null;
-      } else {
-        const lang = fenceMatch[1].trim().toLowerCase();
-        // Mermaid/PlantUML are rendered to images downstream, so their fence body
-        // legitimately has no text counterpart in the HTML track.
-        fence = { protect: !IMAGE_RENDERED_FENCES.has(lang) };
-        codeStart = lineStart;
+
+  function visitBlock(node, insideListItem = false) {
+    if (!node) return;
+    if (node.type === "code") {
+      const lang = (node.lang ?? "").trim().toLowerCase();
+      if (IMAGE_RENDERED_FENCES.has(lang)) return;
+      const literal = String(node.value ?? "").replace(/\r\n?/gu, "\n");
+      pushEntry(node, "code", literal, { code: literal, lang: node.lang ?? null });
+      return;
+    }
+    if (node.type === "table") {
+      const rows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => astTableCellText(cell)));
+      const codeFlags = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => nodeHasInlineCode(cell)));
+      const displayRows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => astInlineVisible(cell).replace(/\s+/gu, " ").trim()));
+      const flat = rows.flat();
+      if (flat.length) pushEntry(node, "table", flat.map(c => c.replace(/\s+/gu, "")).join(" "), { rows, display_rows: displayRows, code_flags: codeFlags });
+      return;
+    }
+    if (node.type === "html") {
+      // Raw HTML blocks carry visible text; strip real markup FIRST, then decode entities while protecting
+      // decoded literal `<`/`>` (from &lt;/&gt;) so they are never re-interpreted and deleted as HTML tags.
+      const raw = String(node.value ?? "");
+      const tagsStripped = raw.replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, "").replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, "").replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, " ");
+      const decodedProtected = decodeEntitiesHtml(tagsStripped)
+        .replace(/</gu, "\u0002").replace(/>/gu, "\u0003").replace(/&/gu, "\u0004");
+      const text = normalizeVisibleText(decodedProtected)
+        .replace(/\u0002/gu, "<").replace(/\u0003/gu, ">").replace(/\u0004/gu, "&");
+      if (text) pushEntry(node, "paragraph", text, { display_text: text.replace(/\s+/gu, " ").trim().slice(0, 200) });
+      return;
+    }
+    if (node.type === "heading" || node.type === "thematicBreak") return;
+    if (node.type === "paragraph") {
+      const meaningful = (node.children ?? []).filter((c) => !(c.type === "text" && String(c.value ?? "").trim() === ""));
+      if (meaningful.length === 1 && meaningful[0].type === "image") return;
+      pushEntry(node, insideListItem ? "list" : "paragraph", inlineTextForVisible(node));
+      return;
+    }
+    if (node.type === "list") {
+      for (const item of node.children ?? []) {
+        const blocks = (item.children ?? []).filter((c) => c.type !== "paragraph" || c.children?.some((x) => !(x.type === "text" && x.value.trim() === "")));
+        if (blocks.length === 1 && blocks[0].type === "paragraph") {
+          pushEntry(blocks[0], "list", inlineTextForVisible(blocks[0]), {}, item);
+        } else {
+          for (const child of blocks) visitBlock(child, true);
+        }
       }
-      continue;
+      return;
     }
-    if (fence) {
-      if (!fence.protect) continue;
-      // Code lines keep their literal characters: only whitespace is folded, so
-      // `Array<int>` is not mistaken for an HTML tag the way prose normalization
-      // would strip it.
-      codeLines.push(current);
-      continue;
-    }
-    const line = current.trim();
-    if (!line) { flush(); continue; }
-    if (/^#{1,6}\s+/u.test(line)) { flush(); continue; }
-    if (/^[-*+]\s+/u.test(line) || /^\d+[.)]\s+/u.test(line)) {
-      flush();
-      const item = normalizeVisibleText(line.replace(/^(?:[-*+]\s+|\d+[.)]\s+)/u, ""));
-      if (item) entries.push({
-        text: item,
-        kind: "list",
-        display_text: line.replace(/^(?:[-*+]\s+|\d+[.)]\s+)/u, "").trim(),
-        section_index: sectionIndexAt(lineStart),
-        lines: [lineAtOffset(lineStart), lineAtOffset(lineStart)],
-      });
-      continue;
-    }
-    if (paragraph.length === 0) paragraphStart = lineStart;
-    paragraph.push(line);
+    if (node.children) for (const child of node.children) visitBlock(child, insideListItem || node.type === "listItem");
   }
-  if (fence?.protect) flushCode();
-  flush();
+  for (const child of tree.children ?? []) visitBlock(child, false);
   return entries;
 }
 
-/** Extract paragraphs and list items; headings and image-only blocks are not text protection targets. */
 export function extractSubstantiveMarkdownBlocks(markdown) {
   return extractSubstantiveMarkdownBlockEntries(markdown).map((entry) => entry.text);
 }
 
-// wechat-link-normalizer rewrites `[label](url)` as inline `label（链接：url）`;
-// older artifacts also split it into two adjacent visible lines (label, then URL).
-// Both forms must canonicalize to the blog track's `label url`, otherwise any
-// article carrying an external link mismatches at block 1.
-// Markdown↔Markdown parity only: the Markdown→HTML gate compares source against
-// HTML rendered from that same source, so both sides already carry the wrapper.
-// remark-stringify rewrites GFM table delimiter widths while building the WeChat
-// source. Delimiter width is presentation syntax, not visible article content,
-// so preserve alignment colons but canonicalize the run of dashes before comparing.
 function normalizeTableSyntax(value) {
   return value.replace(/\|(:?-{3,}:?)(?=\|)/gu, (_match, cell) => {
     const left = cell.startsWith(":") ? ":" : "";
@@ -258,12 +258,26 @@ function normalizeTableSyntax(value) {
 
 function canonicalizeSubstantiveBlocks(markdown) {
   const blocks = [];
-  for (const raw of extractSubstantiveMarkdownBlocks(markdown)) {
-    const block = normalizeTableSyntax(raw.replace(/（链接：([^）]*)）/gu, "$1"));
-    if (/^https?:\/\//iu.test(block) && blocks.length > 0) {
-      blocks[blocks.length - 1] += block;
-    } else {
-      blocks.push(block);
+  const entries = extractSubstantiveMarkdownBlockEntries(markdown);
+  for (const entry of entries) {
+    if (entry.kind === "table" && entry.rows) {
+      for (const row of entry.rows) {
+        // entry.rows contains AST-extracted inline text (inlineCode values preserved verbatim, '<lov-write>' intact).
+        // Never run tag-stripping normalizeVisibleText on already-extracted cell text.
+        const rIdx = entry.rows.indexOf(row);
+        const flags = entry.code_flags?.[rIdx] ?? [];
+        const key = row.map((cell, ci) => flags[ci] ? String(cell).replace(LINK_WRAPPER_INLINE_RE, "$1").trim() : String(cell).replace(LINK_WRAPPER_INLINE_RE, "$1").replace(/\s+/gu, "")).join("|");
+        if (key) blocks.push(key);
+      }
+      continue;
+    }
+    // Use the FULL normalized block text (entry.text), never truncated display_text,
+    // so long paragraphs differing after char 200 still fail parity.
+    const text = entry.text.replace(LINK_WRAPPER_INLINE_RE, "$1");
+    if (/^https?:\/\//iu.test(text) && blocks.length > 0) {
+      blocks[blocks.length - 1] += text;
+    } else if (text) {
+      blocks.push(text);
     }
   }
   return blocks;
@@ -289,7 +303,6 @@ function imageTopology(markdown, imageMap) {
   }));
 }
 
-/** Compare blog Markdown and WeChat source without comparing CDN/local URL spelling. */
 export function validateMarkdownParity(articleMarkdown, wechatSourceMarkdown, imageMap = {}) {
   const errors = [];
   const articleBody = extractBody(articleMarkdown);

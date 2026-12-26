@@ -21,6 +21,7 @@ import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import { postDir } from "./path-resolver.mjs";
+import { collectSubstantiveSections, NON_SUBSTANTIVE_HEADINGS } from "./markdown-structure-lib.mjs";
 
 const parser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]).use(remarkGfm);
 
@@ -80,6 +81,18 @@ function lineRange(node) {
   return [start ?? null, end ?? null];
 }
 
+function substantiveCount(tree, beforeHeading) {
+  let count = 0;
+  for (const n of tree.children ?? []) {
+    if (n.type === "heading" && n.depth === 2) {
+      const title = (n.children ?? []).map(c => c.value ?? "").join("");
+      if (title === beforeHeading) break;
+      if (!NON_SUBSTANTIVE_HEADINGS.has(title)) count += 1;
+    }
+  }
+  return count;
+}
+
 function blockType(node) {
   if (node.type === "heading") return "heading";
   if (node.type === "list") return "list";
@@ -121,16 +134,27 @@ export function buildWechatContentBlocks(markdown, { includeLines = true } = {})
   const tree = parser.parse(text);
   const blocks = [];
   let sectionHeading = null;
+  let sectionDepth = 0;
   let currentSection = -1;
+  let substantiveSectionIndex = 0; // 0 = lead; 1..N = substantive H2 (matches parity lib)
   for (const node of tree.children ?? []) {
     if (node.type === "yaml") continue;
     if (node.type === "heading") {
       sectionHeading = (node.children ?? []).map((child) => inlineText(child)).join("");
+      sectionDepth = node.depth ?? 2;
       currentSection += 1;
-      const level = node.depth ?? 2;
+      const level = sectionDepth;
+      if (level === 2) {
+        if (NON_SUBSTANTIVE_HEADINGS.has(sectionHeading)) substantiveSectionIndex = -1; // tail non-substantive
+        else substantiveSectionIndex += 1;
+      }
+      const role = level === 2 ? (NON_SUBSTANTIVE_HEADINGS.has(sectionHeading) ? "references" : "substantive-h2") : "subheading";
       blocks.push({
         index: blocks.length,
         section_index: currentSection,
+        substantive_section_index: substantiveSectionIndex < 0 ? substantiveCount(tree, sectionHeading) : substantiveSectionIndex,
+        section_role: role,
+        depth: level,
         section: sectionHeading,
         type: "heading",
         depth: level,
@@ -145,6 +169,8 @@ export function buildWechatContentBlocks(markdown, { includeLines = true } = {})
     const block = {
       index: blocks.length,
       section_index: Math.max(0, currentSection),
+      substantive_section_index: substantiveSectionIndex < 0 ? substantiveCount(tree, sectionHeading) : substantiveSectionIndex,
+      section_role: sectionDepth === 2 ? (substantiveSectionIndex < 0 ? "references" : "substantive-h2") : "subheading",
       section: sectionHeading,
       type: blockType(node),
       text: inlineText(node),

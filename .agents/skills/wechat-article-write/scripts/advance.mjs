@@ -2,7 +2,7 @@
 /** Article-specific controller. Execute registered deterministic commands, yield one semantic task.
  * The cursor is resumable control state, NOT a Skill invocation receipt or an authorization token.
  */
-import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, dirname, basename } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { initState, readState, saveState, nextStep } from "./state-lib.mjs";
@@ -10,14 +10,14 @@ import { postDir, repoRoot, assertProjectCwd } from "./path-resolver.mjs";
 import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STRATEGIES, skillDir, frozenDraftProblem } from "./workflow-lib.mjs";
 import { assertFinalizedArtifactFreshness, assertStep4Freshness, sha256File } from "./artifact-integrity-lib.mjs";
 import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "./humanizer-body-lib.mjs";
-import { checkClaimCoverage } from "./claim-ledger-lib.mjs";
+import { checkClaimCoverage, validateLedgerStructure } from "./claim-ledger-lib.mjs";
 import { resolveUpdateTarget, buildUpdateIdentity, updateIdentityProblem, existingArtifactMismatch } from "./same-source-lib.mjs";
 import { extractPrimarySourceUrlsFromMaterials, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet } from "./source-provenance-lib.mjs";
 import { validateLeadPlacement, validateIllustratorCompletion, collectVisualImages, assertUsableRaster } from "./visual-draft-lib.mjs";
 import { extractBody, parseFrontmatter } from "./frontmatter-lib.mjs";
-import { registeredGzhThemes } from "./gzh-fidelity-lib.mjs";
+import { registeredGzhThemes, describeGzhThemeRequirements } from "./gzh-fidelity-lib.mjs";
 import { assertCoverPixelAspect } from "./image-asset-lib.mjs";
-import { syncCompressionResults } from "./visual-asset-sync.mjs";
+import { syncCompressionResults, assessCompressionCandidates } from "./visual-asset-sync.mjs";
 import { acquireProcessLock,lockedSpawnSync as spawnSync } from "./process-lock-lib.mjs";
 
 const commands = new Set(["step1-collect.mjs","select-related-articles.mjs","validate-understanding.mjs","step2-write.mjs","step3-polish.mjs","step4-images.mjs","step5-build.mjs","publish-blog.mjs","reconcile-blog-deploy.mjs","publish-wechat.mjs"]);
@@ -25,7 +25,8 @@ const FAILURE_CLASSES = new Set(["native-validator/content","native-validator/st
 const NATIVE_FAILURE_CLASSES = new Set([...FAILURE_CLASSES].filter(value => value.startsWith("native-validator/")));
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
+const handoffLogName = ".handoff-events.jsonl";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--reuse-source-images | --no-reuse-source-images] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
@@ -36,6 +37,8 @@ function parse(argv) {
     if(seen.has(k)) throw Error("duplicate option: "+k);
     seen.add(k);
     if(k==="--confirmed-draft"){o.confirmed=true;continue;}
+    if(k==="--reuse-source-images"){o.reuseSourceImages=true;continue;}
+    if(k==="--no-reuse-source-images"){o.reuseSourceImages=false;continue;}
     if(k==="--handoff-after-freeze"){o.handoff=true;continue;}
     if(k==="--handoff-after-visuals"){o.handoffVisuals=true;continue;}
     if(k==="--validator-passed"){o.validatorPassed=true;continue;}
@@ -82,17 +85,28 @@ function runCommand(action,args=action.args) {
   return {ok:r.status===0,stdout:r.stdout??"",stderr:r.stderr??"",error:r.error?.message??null,code:r.status};
 }
 function diagnostic(r){return [r.error,r.stderr,r.stdout].filter(Boolean).join("\n").trim().slice(-2400)||"command failed: "+r.code;}
+
 // Small errors are complete; large ones are preserved locally, with a bounded first page.
 function claimDiagnostic(base,coverage) {
-  const groups=(coverage.groups??[]).slice(0,6).map(g=>({value:g.value,cls:g.cls,issues:(g.issues??[]).slice(0,3).map(i=>({line:i.line,column:i.column,sentence:(i.sentence??"").slice(0,160)})),candidates:(g.candidates??[]).slice(0,3).map(c=>({id:c.id,claim:c.claim})),ambiguous:Boolean(g.ambiguous)}));
-  const result={code:"CLAIM_EVIDENCE_MISSING",owner:"draft",error:coverage.errors[0],issues:coverage.issues??[],groups,uncovered_count:coverage.uncovered_count??0,by_class:coverage.by_class??{},...(coverage.ledger_errors?{ledger_errors:coverage.ledger_errors}:{})};
-  if(JSON.stringify(result).length>10000){
-    const path=resolve(base,".claim-diagnostic.json");
-    writeFileSync(path,JSON.stringify(result,null,2)+"\n",{mode:0o600});
-    result.issues=result.issues.slice(0,12).map(i=>({...i,sentence:i.sentence.slice(0,280)}));
-    result.groups=result.groups.slice(0,8);
-    result.details_file=path;
+  const full={code:coverage.diagnostic_code??"CLAIM_EVIDENCE_MISSING",owner:coverage.diagnostic_code&&coverage.diagnostic_code.startsWith("LEDGER_")?"research.understand":"draft",error:coverage.errors[0],
+    issues:coverage.issues??[],groups:coverage.groups??[],uncovered_count:coverage.uncovered_count??0,group_count:coverage.group_count??(coverage.groups??[]).length,
+    by_class:coverage.by_class??{},...(coverage.by_reason?{by_reason:coverage.by_reason}:{}),...(coverage.ledger_errors?{ledger_errors:coverage.ledger_errors}:{})};
+  // Build bounded first page; whenever ANY issue or candidate is dropped by slicing (not just size),
+  // persist the complete diagnostic file FIRST so no location is ever lost.
+  const mapCandidate=c=>({id:c.id,claim:c.claim,...(c.line?{line:c.line}:{}),...(c.reason?{reason:c.reason}:{})});
+  const groups=full.groups.slice(0,6).map(g=>({value:g.value,cls:g.cls,...(g.reason_code?{reason_code:g.reason_code}:{}),issues:(g.issues??[]).slice(0,4).map(i=>({line:i.line,column:i.column,sentence:(i.sentence??"").slice(0,160),...(i.phrase?{phrase:i.phrase.slice(0,80)}:{})})),candidates:(g.candidates??[]).slice(0,3).map(mapCandidate),ambiguous:Boolean(g.ambiguous)}));
+  const issues=full.issues.slice(0,12).map(i=>({...i,sentence:(i.sentence??"").slice(0,280),...(i.candidates?{candidates:i.candidates.slice(0,3).map(mapCandidate)}:{})}));
+  const droppedPositions = issues.length < full.issues.length || groups.length < full.groups.length
+    || full.issues.some(i => (i.candidates ?? []).length > 3)
+    || full.groups.some(g => (g.issues??[]).length > 4 || (g.candidates??[]).length > 3)
+    || full.issues.some(i => issues.some(si => si === i || (si.line === i.line && si.column === i.column && (si.candidates ?? []).length < (i.candidates ?? []).length)));
+  let detailsPath=null;
+  if(droppedPositions || JSON.stringify(full).length>10000){
+    detailsPath=resolve(base,".claim-diagnostic.json");
+    writeFileSync(detailsPath,JSON.stringify(full,null,2)+"\n",{mode:0o600});
   }
+  const result={...full,issues,groups};
+  if(detailsPath)result.details_file=detailsPath;
   return result;
 }
 // Progress-aware recovery. The constraint is a bounded total repair budget (not one
@@ -297,6 +311,12 @@ function absoluteWechatCapsule(base,raw){
   const c=JSON.parse(raw.trim().split("\n").at(-1));
   return {...c,input:resolve(base,"article-wechat.html"),cover:resolve(base,basename(c.cover))};
 }
+function recordHandoffCapsule(base, payload) {
+  try {
+    const line = JSON.stringify({ ts: new Date().toISOString(), event: "capsule-issued", workflow_revision: revision, ...payload }) + "\n";
+    appendFileSync(resolve(base, handoffLogName), line, { mode: 0o600 });
+  } catch {}
+}
 function handoffBoundary(stage, state) {
   // Advertise the opt-in boundary flag on the first semantic task of the stage that
   // begins after a verified checkpoint; never switch context automatically. Pure read
@@ -340,7 +360,56 @@ function handoffReadyCursor(state, stage, firstAction) {
   if (!state.workflow_cursor) return true;
   return isBoundaryCursor(state.workflow_cursor, stage, firstAction);
 }
-function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
+function collectOriginalSourceAssets(base){
+  const materialDir=resolve(base,"material");
+  if(!existsSync(materialDir))return [];
+  const found=[];
+  const walk=(dir,depth)=>{
+    if(depth>3)return;
+    for(const entry of readdirSync(dir,{withFileTypes:true})){
+      if(entry.name.startsWith("."))continue;
+      const full=resolve(dir,entry.name);
+      if(entry.isDirectory()){if(entry.name!=="candidates")walk(full,depth+1);}
+      else if(/\.(?:png|jpe?g|webp|gif)$/iu.test(entry.name)){
+        const postRel="material/"+full.slice(materialDir.length+1).split("/").join("/");
+        const reviewArgv=["bun","run",resolve(skillDir,"scripts/review-image.mjs"),basename(base),postRel];
+        found.push({post_relative_path:postRel,absolute_path:full,size_bytes:statSync(full).size,review_argv:reviewArgv});
+      }
+    }
+  };
+  try{walk(materialDir,0);}catch{}
+  return found;
+}
+function buildLayoutConstraints(base,cursor){
+  const themes=registeredGzhThemes();
+  const sourceFile=resolve(base,"article-wechat-source.md");
+  const sourceText=existsSync(sourceFile)?readFileSync(sourceFile,"utf8"):"";
+  let themeId=cursor?.recovery?.diagnostic?.match(/\(([a-z0-9-]+)\)\.html/u)?.[1]??null;
+  if(!themeId&&existsSync(base)){
+    const clean=readdirSync(base).filter(n=>/^article-wechat-source_排版_.+\([a-z0-9-]+\)\.html$/u.test(n)&&!n.endsWith("_预览.html"));
+    if(clean.length===1)themeId=clean[0].match(/\(([a-z0-9-]+)\)\.html$/u)?.[1]??null;
+  }
+  let derived=null;
+  if(themeId){
+    try{derived=describeGzhThemeRequirements(themeId,sourceText);}catch{}
+  }
+  return {
+    registered_themes:themes,
+    parent_theme_requirements:{
+      note:"Derived from the same rules the parent finalize Gate checks (read-only, theme-scoped; does not replace native gzh-design recipe or native validator). Never mutate frozen source to silence WARNINGs.",
+      ...(derived?{selected_theme:derived}:{}),
+      derive_script:resolve(skillDir,"scripts/describe-gzh-theme.mjs"),
+      derive_argv:["bun","run",resolve(skillDir,"scripts/describe-gzh-theme.mjs"),"<theme-id>",sourceFile],
+      derive_command:`bun run ${resolve(skillDir,"scripts/describe-gzh-theme.mjs")} <theme-id> ${sourceFile}`,
+    },
+    read_only_checks:{
+      mobile_preview:`bun run ${resolve(skillDir,"scripts/wechat-mobile-preview.mjs")} <preview-html> --out ${resolve(base,".review-previews")}`,
+      attribute_preflight_note:"HTML start-tag attributes require ASCII quote delimiters (' or \"); Chinese punctuation and real quotes inside text are fine. Inline literal '>' in prose is fine.",
+    },
+    completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>.",
+  };
+}
+async function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
   const missing=missingSkills(repoRoot(),[
     ...(action.skill?[action.skill]:[]),
     ...(["visuals.cover","visuals.infographic","visuals.illustrate"].includes(action.id)?["baoyu-image-gen"]:[])
@@ -357,6 +426,13 @@ function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
   // cursor is empty or holds just the freshly dispatched, not-yet-executed first task.
   // A later re-query of an already dispatched task, or a cursor past its boundary, must not
   // point the caller at a flag that would be ignored.
+  // F1: never enter draft writing with a structurally invalid ledger — report root cause once.
+  if(action.id==="draft.write"){
+    const briefFile=resolve(base,"understanding-brief.md");
+    const briefText=existsSync(briefFile)?readFileSync(briefFile,"utf8"):"";
+    const structure=validateLedgerStructure(briefText);
+    if(!structure.ok)return {status:"BLOCKED",stage:stage.id,error:structure.message,code:structure.code,owner:"research.understand",line:structure.line??null,ledger_errors:structure.ledger_errors??[]};
+  }
   const boundary=!resumed&&!state?.failed_step?handoffBoundary(stage,state):null;
   const handoff=boundary&&action.id===firstAction&&handoffReadyCursor(state,stage,firstAction)?boundary:null;
   return {status:"ACTION_REQUIRED",stage:stage.id,action:{
@@ -368,11 +444,37 @@ function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
     ...(action.capsule?{capsule:action.capsule}:{}),...(action.when?{when:action.when}:{}),
     ...(handoff?{handoff}:{}),
     ...(state?.update_existing?{update_existing:state.update_existing}:{}),
-    ...(action.id==="build.layout"?{registered_themes:registeredGzhThemes(),completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>."}:{}),
+    ...(state?.image_preferences?{explicit_user_preferences:{reuse_source_images:state.image_preferences.reuse_source_images}}:{}),
+    ...(action.id==="build.layout"?buildLayoutConstraints(base,cursor):{}),
     ...(action.id==="build.layout"&&cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts,total_repairs:cursor.recovery.total_repairs,progress:cursor.recovery.progress,repair_allowed:cursor.recovery.repair_allowed,issues:cursor.recovery.active?.issues??[],diagnostic:cursor.recovery.history.find(x=>x.failure_class===cursor.recovery.failure_class)?.diagnostic}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
+    ...(action.id==="draft.write"||action.id==="humanization.editorial-review"?{
+      claim_precheck:{
+        ledger_rules:"Claim phrases must carry subject + metric (not bare numbers); keep negation, approximation and ranges local; use | for equivalent phrasings or fact:F<ID> after re-verifying subject/unit/timing/attribution. High-risk amounts ($50M, 10k MRR, 一万美元) and nearby event milestones (e.g. Demo Day vs YC admission) must match the same evidence. Check title, summary and body.",
+        read_only_command:`bun run ${resolve(skillDir,"scripts/validate-claims.mjs")} ${basename(base)} --json --suggest${action.id==="draft.write"?" --draft <draft-path>":""}`,
+        link_and_structure:"Prefer specific link labels (YouTube 原片 / 评测方法) over bare '链接' labels or adjacent duplicate '链接'; verify structural count promises (e.g. '三次转向') match the distinct milestones actually presented.",
+        note:"Read-only self-check; never reruns Step 1.8 (which would move last_complete_step back to 1).",
+      },
+    }:{}),
     ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft --native-mode browser only for browser mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
     ...(resumed?{resume:"Existing task was already dispatched. Inspect existing output; reuse it if valid. Do not repeat an uncertain external effect. For WeChat, reconcile the existing draft before acknowledgement; if creation cannot be ruled out, stop."}:{}),
+    ...(action.id==="visuals.compress"?{compression_assessment:await assessCompressionCandidates(base)}:{}),
+    ...(action.id==="visuals.illustrate"?{
+      original_source_assets:collectOriginalSourceAssets(base),
+      reuse_guidance:"Project default is to prefer readable original evidence figures when they explain the claim (pass their paths and what each explains to native baoyu-article-illustrator). When action.explicit_user_preferences.reuse_source_images is present, that explicit user choice overrides the project default (e.g. false = do not force source-image reuse). Never select density yourself or override image_count. Generate new body images only for explanation gaps.",
+    }:{}),
+    ...(action.id==="research.collect"?{
+      material_paths:{
+        repo_root:repoRoot(), post_dir:base, material_dir:resolve(base,"material"),
+        path_conventions:{
+          "source-cache.mjs":"paths relative to material/",
+          "review-image.mjs":"paths relative to post_dir (e.g. material/fig1.png)",
+          "cross-tool / subprocess calls":"always pass absolute paths",
+        },
+        batch_download_rule:"Bounded concurrency, explicit timeouts, validate non-empty files. Record succeeded/failed/missing separately; retry ONLY failed items, and switch route after repeated 403/timeouts.",
+      },
+    }:{}),
+    context_economy:"For same-session continuation: read only action-scoped references and targeted spans of large transcripts/logs (grep by phrase/timestamp, never re-read unchanged files). Do not re-read gzh theme libraries or candidate image galleries when only one HTML block or final raster needs inspection.",
     evidence:"Task acknowledgement records control progress only; it does not prove native invocation or semantic quality."
   }};
 }
@@ -387,6 +489,13 @@ async function main(o){
     if(!state&&!o.strategy)throw Error("initialize with --strategy reader-response|tutorial|news-digest");
     if(o.strategy&&state?.strategy&&state.strategy!==o.strategy)throw Error("existing strategy cannot be silently changed");
     state=initState(o.slug,o.strategy);
+    // Explicit user visual preference (distinct from project default). Once set, cannot be silently flipped
+    // in the same workspace without explicit user re-authorization.
+    if(o.reuseSourceImages!==undefined){
+      const prevPref=state.image_preferences;
+      if(prevPref&&prevPref.source==="explicit-user"&&prevPref.reuse_source_images!==o.reuseSourceImages)throw Error("explicit source-image preference already recorded; cannot be silently changed without explicit user re-authorization");
+      if(!prevPref||prevPref.source!=="explicit-user"){state.image_preferences={reuse_source_images:o.reuseSourceImages,source:"explicit-user"};saveState(o.slug,state);state=readState(o.slug);}
+    }
     // Authorized in-place update of an existing article. The identity is recorded once
     // and bound to the target path, original date, primary sources, original file digest
     // and authorized channels; changing the target later requires re-verification.
@@ -453,19 +562,28 @@ async function main(o){
       state=readState(o.slug);
       let step=nextStep(o.slug);
       if(o.handoff&&step===4&&state.last_complete_step===3&&!state.failed_step){
+        if(state.workflow_cursor?.pending&&state.workflow_cursor.revision!==revision)throw Error("unfinished task was issued by another workflow revision; finish or explicitly reconcile it before handoff");
         const vStage=stageFor(4),vRoute=selectActions(vStage,{slug:o.slug,state,postDir:base,channels:o.channels});
         if(handoffReadyCursor(state,vStage,firstSemanticAction(vRoute))){
           if(request)throw Error("no pending task at the freeze boundary");
           const problem=frozenDraftProblem(base,state);if(problem)return blocked("visuals",problem);
           if(state.workflow_cursor)saveCursor(o.slug,null);
-          return emit({status:"HANDOFF_READY",stage:"visuals",slug:o.slug,project_root:repoRoot(),post_dir:base,
-            frozen_draft:resolve(base,"draft.md"),draft_sha256:state.step3_draft_sha256,
+          const resumeArgv=["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])];
+          const capsule = {status:"HANDOFF_READY",stage:"visuals",boundary:"after-freeze",slug:o.slug,project_root:repoRoot(),workdir:repoRoot(),post_dir:base,workflow_revision:revision,
+            frozen_draft:resolve(base,"draft.md"),draft_sha256:state.step3_draft_sha256,artifact_identity_verified:true,
             ...(state.update_existing?{update_existing:state.update_existing}:{}),
-            channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
-            instruction:"Optional native fresh-context handoff after freeze. Preserve the actual user authorization, revision identity and explicit visual/platform requirements; transfer this capsule, not full history. The receiving context resumes the same controller; read relevant source evidence only as needed. No external effect has been authorized by this capsule itself. This return does not by itself clear model history."});
+            explicit_user_preferences:{reuse_source_images:state.image_preferences?.source==="explicit-user"?state.image_preferences.reuse_source_images:null},
+            visual_preference_policy:{project_default:"prefer readable original source figures when they explain the claim",note:"Project default applies only when explicit_user_preferences.reuse_source_images is null; when true/false is present it is the user's explicit instruction and must override the project default."},
+            channels:o.channels,resume_argv:resumeArgv,
+            observability:{event_recorded:"capsule-issued (not proof that context history was cleared)",handoff_log:resolve(base,handoffLogName),host_context_recycled:"observable only by the receiving Harness (measure first post-resume input tokens)"},
+            task_cleanup:"Before handing off, cancel obsolete background tasks owned by this run via their native task handles; never cancel tasks with external writes or unknown outcomes, and never kill by process name.",
+            instruction:"Optional native fresh-context handoff after freeze. Start a genuinely fresh context and give it ONLY this capsule (paths + hashes + resume_argv), actual user authorization, revision identity and outstanding visual/platform requirements — never the full prior history. The receiving context verifies workflow_revision and draft_sha256 match, then runs resume_argv (which intentionally omits the handoff flag). If the Harness only supports native history compaction rather than a new context, compact at this verified boundary using controller state + hashes and report compaction separately from a fresh session. If only same-session continuation is possible, continue without this flag and do not claim context was recycled. This return alone does not clear model history."};
+          recordHandoffCapsule(base, { boundary: capsule.boundary, stage: "visuals", draft_sha256: capsule.draft_sha256 });
+          return emit(capsule);
         }
       }
       if(o.handoffVisuals&&step===5&&state.last_complete_step===4&&!state.failed_step){
+        if(state.workflow_cursor?.pending&&state.workflow_cursor.revision!==revision)throw Error("unfinished task was issued by another workflow revision; finish or explicitly reconcile it before handoff");
         const bStage=stageFor(5),bRoute=selectActions(bStage,{slug:o.slug,state,postDir:base,channels:o.channels});
         if(handoffReadyCursor(state,bStage,firstSemanticAction(bRoute))){
           if(request)throw Error("no pending task at the visual boundary");
@@ -473,11 +591,18 @@ async function main(o){
           if(!state.step4_visual_identity)return blocked("build","Step 4 identity missing; validate visuals before requesting a fresh-context handoff.");
           assertStep4Freshness(base,state);
           if(state.workflow_cursor)saveCursor(o.slug,null);
-          return emit({status:"HANDOFF_READY",stage:"build",slug:o.slug,project_root:repoRoot(),post_dir:base,
-            visual_draft:resolve(base,"visual-draft.md"),visual_identity:state.step4_visual_identity,
+          const resumeArgv=["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])];
+          const capsule = {status:"HANDOFF_READY",stage:"build",boundary:"after-visuals",slug:o.slug,project_root:repoRoot(),workdir:repoRoot(),post_dir:base,workflow_revision:revision,
+            visual_draft:resolve(base,"visual-draft.md"),visual_identity:state.step4_visual_identity,artifact_identity_verified:true,
             ...(state.update_existing?{update_existing:state.update_existing}:{}),
-            channels:o.channels,resume_argv:["bun","run",resolve(skillDir,"scripts/advance.mjs"),o.slug,...(o.channels.length?["--channels",o.channels.join(",")]:[])],
-            instruction:"Optional native fresh-context handoff after verified visuals. Preserve actual user authorization, revision identity and requirements. Resume without the handoff flag; do not regenerate verified visuals. No external effect is authorized by this capsule itself. This return does not by itself clear model history."});
+            explicit_user_preferences:{reuse_source_images:state.image_preferences?.source==="explicit-user"?state.image_preferences.reuse_source_images:null},
+            visual_preference_policy:{project_default:"prefer readable original source figures when they explain the claim",note:"Project default applies only when explicit_user_preferences.reuse_source_images is null; when true/false is present it is the user's explicit instruction and must override the project default."},
+            channels:o.channels,resume_argv:resumeArgv,
+            observability:{event_recorded:"capsule-issued (not proof that context history was cleared)",handoff_log:resolve(base,handoffLogName),host_context_recycled:"observable only by the receiving Harness (measure first post-resume input tokens)"},
+            task_cleanup:"Before handing off, cancel obsolete background tasks owned by this run via their native task handles; never cancel tasks with external writes or unknown outcomes, and never kill by process name.",
+            instruction:"Optional native fresh-context handoff after verified visuals. Start a fresh context with ONLY this capsule, actual user authorization, revision identity and outstanding requirements; receiving context verifies workflow_revision and visual_identity, then runs resume_argv (no handoff flag). Never regenerate verified visuals or replay hosting/Step 5 prepare once their manifest is still fresh. Prefer native compaction or same-session continuation when a fresh context is unsupported, and never claim recycling without host evidence. This return alone does not clear model history."};
+          recordHandoffCapsule(base, { boundary: capsule.boundary, stage: "build", visual_identity_sha256: createHash("sha256").update(JSON.stringify(state.step4_visual_identity)).digest("hex") });
+          return emit(capsule);
         }
       }
       if(step==="done"){if(request)throw Error("no pending action");if(state.workflow_cursor)saveCursor(o.slug,null);return emit({status:"DONE",publish:state.publish});}
@@ -586,7 +711,7 @@ async function main(o){
         }
         if(a.id==="publish.wechat"&&!request&&c.pending.notAttempted===true)return blocked(stage.id,"Native prerequisite failed before draft creation; resolve it before retry.",{action:a.id,token:c.pending.token,external_effect:"not_attempted",retryable:true,retry_args:["--retry",c.pending.token]});
         if(a.id==="publish.wechat"&&!request)return blocked(stage.id,"WeChat draft creation outcome is unknown. Inspect existing native receipts first; acknowledge actual existing success with --complete TOKEN and media id/confirmed draft, or --retry TOKEN only after independently establishing no draft was created.",{action:a.id,token:c.pending.token});
-        if(!request){const result=taskPayload(stage,a,base,c,true,state,firstSemanticAction(route));return emit(result,result.status==="BLOCKED"?2:0);}
+        if(!request){const result=await taskPayload(stage,a,base,c,true,state,firstSemanticAction(route));return emit(result,result.status==="BLOCKED"?2:0);}
         if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion, permitted skip, or a supported failure report");
         if((o.complete??o.skip)!==c.pending.token)throw Error("stale or mismatched task token");
         if(request==="skip"&&!a.skippable)throw Error("mandatory task cannot be skipped");
@@ -652,7 +777,7 @@ async function main(o){
           if(!c.wechatCapsule||!c.wechatManifest||c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("fresh WeChat preparation required before dispatch");
         }
         c.pending={id:action.id,token:randomUUID(),kind:"semantic"};
-        const result=taskPayload(stage,action,base,c,false,state,firstSemanticAction(route));
+        const result=await taskPayload(stage,action,base,c,false,state,firstSemanticAction(route));
         if(result.status==="BLOCKED")return emit(result,2);
         if(action.id==="humanization.humanize")c.pending.original_sha256=prepareHumanizerBody(base,c.pending.token);
         saveCursor(o.slug,c);return emit(result);
@@ -668,7 +793,8 @@ async function main(o){
         args=[...args,"--confirmed-draft",...(c.wechatConfirmation.mediaId?["--media-id",c.wechatConfirmation.mediaId]:[])];
       }
       if(action.id==="publish.prepare-wechat"&&!["done","blocked"].includes(state.publish.blog))throw Error("blog is neither verified nor explicitly blocked");
-      const result=runCommand(action,args);
+      const cmdArgs=action.id==="research.validate-understanding"?[...args,"--json"]:args;
+      const result=runCommand(action,cmdArgs);
       const after=readState(o.slug);
       if(!result.ok){
         // Only known pre-write failures can be retried without an ambiguous external-write acknowledgement.
@@ -680,7 +806,19 @@ async function main(o){
         saveCursor(o.slug,c);
         let detail;
         if(action.id==="humanization.freeze"){
-          try{const data=JSON.parse(result.stdout.trim().split("\n").at(-1));if(data.code==="CLAIM_EVIDENCE_MISSING")detail=claimDiagnostic(base,data);}catch{}
+          try{const data=JSON.parse(result.stdout.trim().split("\n").at(-1));if(data.code==="CLAIM_EVIDENCE_MISSING"||String(data.diagnostic_code??"").startsWith("LEDGER_"))detail=claimDiagnostic(base,data);}catch{}
+          if(!detail){
+            const ledgerIssue=/understanding-brief\.md line (\d+) \[([A-Z_]+)\]: ([^\n]+)/u.exec(result.stderr);
+            if(ledgerIssue)detail={code:"LEDGER_STRUCTURE_INVALID",owner:"research.understand",line:Number(ledgerIssue[1]),ledger_code:ledgerIssue[2],error:ledgerIssue[3],next_step:`修复 understanding-brief.md 第 ${ledgerIssue[1]} 行后重跑 advance.mjs（不重跑会回写 Step 1 进度的命令）；若已改账本行，请先在账本补齐来源，再继续冻结。`};
+          }
+        }
+        if(action.id==="research.validate-understanding"){
+          try{
+            const data=JSON.parse(result.stdout.trim().split("\n").at(-1));
+            if(Array.isArray(data.ledger_errors)&&data.ledger_errors.length||data.diagnostic_code){
+              detail={code:"LEDGER_STRUCTURE_INVALID",owner:data.diagnostic_code?data.diagnostic_code.includes("MISSING")?"research.understand":"research.understand":"research.understand",error:data.errors?.[0]??diagnostic(result),...(data.ledger_errors?{ledger_errors:data.ledger_errors}:{}),...(data.line?{line:data.line}:{})};
+            }
+          }catch{}
         }
         if(action.id==="publish.blog"&&result.code===3){
           try{const line=result.stderr.split("\n").find(l=>l.startsWith("publish-blog: VERIFY_FAILED "));const data=JSON.parse(line.slice("publish-blog: VERIFY_FAILED ".length));detail={code:"BLOG_VERIFY_FAILED",error:"Repository verification failed before commit; repair the reported check and resume.",log:data.log,summary:data.summary};}catch{}
