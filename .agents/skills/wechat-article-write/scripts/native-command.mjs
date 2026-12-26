@@ -43,7 +43,6 @@ async function runBounded(base, dir, command, args, timeoutMs) {
   let errFd, child, spawnErr = null;
   try {
     errFd = openSync(stderr, "wx", 0o600);
-    // detached: true on POSIX makes child a process-group leader so we can terminate its whole tree.
     child = spawn(command, args, {
       cwd: process.cwd(), stdio: ["ignore", out, errFd], shell: false,
       detached: process.platform !== "win32",
@@ -55,71 +54,67 @@ async function runBounded(base, dir, command, args, timeoutMs) {
     if (errFd !== undefined) closeSync(errFd);
   }
   if (spawnErr) {
-    return { id, stdout, stderr, status: null, signal: null, timedOut: false, errorCode: spawnErr.code ?? "SPAWN_ERROR", groupExited: null, directExited: false };
+    return { id, stdout, stderr, childCode: null, childSignal: null, timedOut: false, errorCode: spawnErr.code ?? "SPAWN_ERROR", groupExited: null };
   }
   const pgid = child.pid;
   const startMs = Date.now();
-  const exited = await new Promise((resolvePromise) => {
-    let timer = null;
-    let graceTimer = null;
-    let settled = false;
-    let timedOut = false;
+  const result = await new Promise((resolvePromise) => {
+    let leaderExited = false, leaderCode = null, leaderSignal = null, leaderSettledAt = null;
+    let timedOut = false, timer = null, graceTimer = null, killLoop = null, hardCeiling = null;
+    let finished = false;
+    const cleanupTimers = () => { for (const t of [timer, graceTimer, killLoop, hardCeiling]) if (t) { clearTimeout(t); clearInterval(t); } };
+    const tryFinish = () => {
+      if (finished) return;
+      // Finish ONLY when BOTH direct child has exited AND process group is confirmed gone (or unverifiable on win32).
+      const groupGone = process.platform === "win32" ? true : !groupAlive(pgid);
+      if (leaderExited && groupGone) {
+        finished = true;
+        cleanupTimers();
+        resolvePromise({ childCode: leaderCode, childSignal: leaderSignal, timedOut, childExitMs: leaderSettledAt - startMs });
+      }
+    };
     child.once("exit", (code, signal) => {
-      // Do NOT cancel the group SIGKILL escalation merely because the leader exited:
-      // grandchildren that ignored SIGTERM may still be running in this process group.
-      if (graceTimer) return;
+      leaderExited = true; leaderCode = code; leaderSignal = signal; leaderSettledAt = Date.now();
+      // Never clear graceTimer here: orphan grandchildren may still need SIGKILL after leader exit.
       if (!timedOut && timer) { clearTimeout(timer); timer = null; }
-      if (settled) return;
-      settled = true;
-      resolvePromise({ code, signal, timedOut });
+      tryFinish();
     });
     child.once("error", (e) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (graceTimer) clearTimeout(graceTimer);
-      resolvePromise({ code: null, signal: null, timedOut, errorCode: e.code });
+      leaderExited = true; leaderCode = null; leaderSignal = null; leaderSettledAt = Date.now();
+      if (!timer && !graceTimer) { finished = true; cleanupTimers(); resolvePromise({ childCode: null, childSignal: null, timedOut, errorCode: e.code }); }
+      tryFinish();
     });
     if (timeoutMs) {
       timer = setTimeout(() => {
         timedOut = true;
-        // Stage 1: SIGTERM the process group (grace period up to 600 ms).
         signalGroup(pgid, "SIGTERM");
         graceTimer = setTimeout(() => {
-          // Stage 2: SIGKILL any remaining group members until the process group is confirmed gone.
           signalGroup(pgid, "SIGKILL");
-          const killLoop = setInterval(() => {
-            if (!groupAlive(pgid)) {
-              clearInterval(killLoop);
-              if (!settled) { settled = true; resolvePromise({ code: null, signal: "SIGKILL", timedOut }); }
-              return;
-            }
+          killLoop = setInterval(() => {
+            if (!groupAlive(pgid)) { tryFinish(); return; }
             signalGroup(pgid, "SIGKILL");
           }, 100);
-          // Hard ceiling for group confirmation: 1.5s max, then report truthfully via groupExited=false.
-          setTimeout(() => {
-            clearInterval(killLoop);
-            if (!settled) { settled = true; resolvePromise({ code: null, signal: "SIGKILL", timedOut }); }
+          // Hard ceiling: if direct child still hasn't exited after repeated SIGKILL, report what is known.
+          hardCeiling = setTimeout(() => {
+            finished = true;
+            cleanupTimers();
+            resolvePromise({ childCode: leaderCode, childSignal: leaderSignal, timedOut, childExitMs: leaderSettledAt ? leaderSettledAt - startMs : null });
           }, 1500);
         }, 600);
       }, timeoutMs);
     }
-    // Safety: if child ignores SIGKILL or never exits, resolve after a hard ceiling once timed out.
   });
-  // After exit/timeout, verify the entire process group is gone (no lingering grandchildren).
   let groupGone = process.platform === "win32" ? null : !groupAlive(pgid);
-  const groupDeadline = Date.now() + 1500;
+  const groupDeadline = Date.now() + 800;
   while (groupGone === false && Date.now() < groupDeadline) {
     await new Promise((r) => setTimeout(r, 50));
     groupGone = !groupAlive(pgid);
   }
   return {
     id, stdout, stderr,
-    status: exited.code, signal: exited.signal,
-    timedOut: exited.timedOut,
-    rawExitCode: exited.code, rawSignal: exited.signal,
-    errorCode: exited.errorCode,
-    directExited: true,
+    childCode: result.childCode, childSignal: result.childSignal,
+    timedOut: result.timedOut,
+    errorCode: result.errorCode,
     groupExited: groupGone,
     elapsedMs: Date.now() - startMs,
   };
@@ -134,35 +129,37 @@ async function main(argv){
     argv = argv.slice(2);
   }
   const [slug,separator,command,...args]=argv;
-  if(!/^(\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+)$/u.test(slug??"")||separator!=="--"||!command)
+  if(!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug??"")||separator!=="--"||!command)
     throw Error("usage: native-command.mjs [--timeout-ms N] <date-slug> -- <native executable> [args...]");
   const base=realpathSync(postDir(slug)),dir=resolve(base,".native-logs");
   mkdirSync(dir,{recursive:true,mode:0o700});
   if(realpathSync(dir)!==dir)throw Error("unsafe native log directory");
-  const startedAt = Date.now();
   const r = await runBounded(base, dir, command, args, timeoutMs);
-  const elapsedMs = Date.now() - startedAt;
-  const timedOut = Boolean(r.timedOut);
-  const ok = r.rawExitCode === 0 && !r.signal && !r.errorCode && !timedOut;
-  const descendantsProven = r.groupExited !== false;
-  const okExitCode = timedOut ? 2 : (r.status > 0 && r.status <= 125 ? r.status : (r.status === 0 && !ok ? 2 : (r.status ?? 2)));
-  console.log(JSON.stringify({status:ok?"success":(timedOut?"timeout":"failure"),log_id:r.id,command:String(command),
-    exit_code:r.status,signal:r.signal??null,
-    timed_out:Boolean(timedOut),elapsed_ms:elapsedMs,
+  const ok = r.childCode === 0 && !r.childSignal && !r.errorCode && !r.timedOut;
+  const exitCodeOut = r.childCode ?? null;
+  const processExitCode = ok ? 0 : (r.timedOut ? 2 : (exitCodeOut !== null && exitCodeOut > 0 && exitCodeOut <= 125 ? exitCodeOut : 2));
+  console.log(JSON.stringify({
+    status: ok ? "success" : (r.timedOut ? "timeout" : "failure"),
+    log_id: r.id, command: String(command),
+    // exit_code and signal report the DIRECT CHILD's real exit status even if a timeout occurred:
+    exit_code: exitCodeOut, signal: r.childSignal ?? null,
+    timed_out: Boolean(r.timedOut), elapsed_ms: r.elapsedMs,
     task_handle:{
-      log_id:r.id,
-      direct_child_exited:r.directExited,
-      process_group_exited:r.groupExited, // true = OS confirmed no member of the process group remains; false = still alive; null = platform cannot verify (win32)
-      all_descendants_verified_gone:r.groupExited,
+      log_id: r.id,
+      direct_child_exit_code: exitCodeOut,
+      direct_child_signal: r.childSignal ?? null,
+      process_group_exited: r.groupExited,
+      all_descendants_verified_gone: r.groupExited,
       note: r.groupExited === true
-        ? "OS confirmed (process group signal 0 check) that no child or grandchild of this command remains running."
+        ? "Direct child exit reported separately from process-group liveness; OS confirmed no group members remain."
         : r.groupExited === false
-          ? "DIRECT child exited, but process-group check could not confirm descendants exited within grace period — inspect and cancel by known handle; do NOT assume background grandchildren stopped."
+          ? "Direct child exited, but descendants in the process group were still alive — inspect/cancel by known handle; do NOT assume background grandchildren stopped."
           : "Platform does not support POSIX process-group verification — descendant exit is UNKNOWN.",
     },
     ...(r.errorCode?{error_code:r.errorCode}:{}),
     stdout_file:r.stdout,stderr_file:r.stderr,stdout_bytes:statSync(r.stdout).size,stderr_bytes:statSync(r.stderr).size,
-    instruction:"Inspect only required native result fields or relevant failure lines. Exit success is not artifact validation or proof of remote delivery. Only trust descendant cleanup when process_group_exited is true (or all_descendants_verified_gone)."}));
-  process.exitCode = ok ? 0 : okExitCode;
+    instruction:"Inspect only required native result fields or relevant failure lines. Exit success is not artifact validation or proof of remote delivery.",
+  }));
+  process.exitCode = processExitCode;
 }
 if(import.meta.main){main(process.argv.slice(2)).catch(error=>{console.error("native-command: "+error.message);process.exitCode=2;});}

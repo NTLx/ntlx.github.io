@@ -171,12 +171,16 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
       return;
     }
     if (node.type === "html") {
-      // Raw HTML blocks carry visible text (e.g. <p>结论</p>) that must NOT be silently dropped from
-      // parity checks; strip tags to keep reader-visible text (ignoring pure <script>/<style> blocks).
+      // Raw HTML blocks carry visible text; strip real markup FIRST, then decode entities while protecting
+      // decoded literal `<`/`>` (from &lt;/&gt;) so they are never re-interpreted and deleted as HTML tags.
       const raw = String(node.value ?? "");
       if (/<(?:script|style)\b/iu.test(raw)) return;
-      const text = normalizeVisibleText(decodeEntitiesHtml(raw.replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, " ")));
-      if (text) pushEntry(node, "paragraph", text);
+      const tagsStripped = raw.replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, "").replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, "").replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, " ");
+      const decodedProtected = decodeEntitiesHtml(tagsStripped)
+        .replace(/</gu, "\u0002").replace(/>/gu, "\u0003").replace(/&/gu, "\u0004");
+      const text = normalizeVisibleText(decodedProtected)
+        .replace(/\u0002/gu, "<").replace(/\u0003/gu, ">").replace(/\u0004/gu, "&");
+      if (text) pushEntry(node, "paragraph", text, { display_text: text.replace(/\s+/gu, " ").trim().slice(0, 200) });
       return;
     }
     if (node.type === "heading" || node.type === "thematicBreak") return;

@@ -83,15 +83,18 @@ for (const r of rawRows) {
     terminalSeqBySession.set(sk, Math.min(terminalSeqBySession.get(sk) ?? Infinity, r._index));
   }
 }
+const tsEpoch = (r) => typeof r.ts === "string" && r.ts ? Date.parse(r.ts) : NaN;
 const terminalTsBySession = new Map();
 let globalTerminalTs = null;
 for (const r of rawRows) {
-  if (!isTerminalMarker(r) || typeof r.ts !== "string" || !r.ts) continue;
-  if (r.session_id === undefined || r.session_id === null) globalTerminalTs = globalTerminalTs === null ? r.ts : (r.ts < globalTerminalTs ? r.ts : globalTerminalTs);
+  if (!isTerminalMarker(r)) continue;
+  const epoch = tsEpoch(r);
+  if (!Number.isFinite(epoch)) continue;
+  if (r.session_id === undefined || r.session_id === null) globalTerminalTs = globalTerminalTs === null ? epoch : Math.min(globalTerminalTs, epoch);
   else {
     const sk = sessionKey(r);
     const prev = terminalTsBySession.get(sk);
-    terminalTsBySession.set(sk, prev === undefined || r.ts < prev ? r.ts : prev);
+    terminalTsBySession.set(sk, prev === undefined ? epoch : Math.min(prev, epoch));
   }
 }
 
@@ -103,10 +106,16 @@ function classifyWindow(r) {
   const sk = sessionKey(r);
   const sLimit = r.session_id !== undefined && r.session_id !== null ? terminalSeqBySession.get(sk) : undefined;
   const limit = sLimit === undefined ? globalTerminalSeq : (globalTerminalSeq === undefined || globalTerminalSeq === null ? sLimit : Math.min(sLimit, globalTerminalSeq));
-  if (limit !== undefined && limit !== null && r._index > limit) return "post_completion_wakeup";
   const sTs = r.session_id !== undefined && r.session_id !== null ? terminalTsBySession.get(sk) : undefined;
-  const tLimit = sTs === undefined ? globalTerminalTs : (globalTerminalTs ? (sTs && sTs < globalTerminalTs ? sTs : globalTerminalTs) : sTs);
-  if (tLimit && typeof r.ts === "string" && r.ts > tLimit) return "post_completion_wakeup";
+  const tLimit = sTs === undefined ? globalTerminalTs : (globalTerminalTs ? Math.min(sTs, globalTerminalTs) : sTs);
+  const rEpoch = tsEpoch(r);
+  // Epoch timestamp takes precedence when BOTH the row and the cutoff have valid timestamps (handles timezone offsets
+  // and out-of-order log delivery). Otherwise fall back to file sequence position.
+  if (Number.isFinite(rEpoch) && tLimit !== undefined) {
+    if (rEpoch > tLimit) return "post_completion_wakeup";
+    return "production";
+  }
+  if (limit !== undefined && limit !== null && r._index > limit) return "post_completion_wakeup";
   return "production";
 }
 const nonTerminal = rawRows.filter((r) => !isTerminalMarker(r));
@@ -146,13 +155,23 @@ if (declarations.cumulative) {
     const nextVal = {};
     const nextPrev = { ...prev };
     for (const k of (hasCacheWrite || hasNum(r, "cache_write") ? [...USAGE_FIELDS, "cache_write"] : USAGE_FIELDS)) {
-      if (!hasNum(r, k)) { nextVal[k] = r[k]; continue; }
+      if (!hasNum(r, k)) { nextVal[k] = r[k]; nextPrev[k] = prev[k]; continue; }
       let delta = r[k] - prev[k];
       if (delta < 0) { cumulativeAnomalies += 1; delta = r[k]; }
       nextVal[k] = delta;
       nextPrev[k] = r[k];
     }
     prevBySession.set(sk, nextPrev);
+    // Post-differencing consistency: under includes-cached, cached delta cannot exceed total input delta
+    // (partial counter reset). Mark uncached as null / omit input from verifiable sums by flagging inconsistency.
+    let partialReset = false;
+    if (!inputExcludesCached && Number.isFinite(nextVal.cached) && Number.isFinite(nextVal.input) && nextVal.cached > nextVal.input) {
+      partialReset = true; cumulativeAnomalies += 1;
+    }
+    if (partialReset) {
+      // Unknown uncached input: remove cached and input from clean totals by marking them incomplete.
+      return { ...r, input: undefined, cached: undefined, output: nextVal.output, _partial_reset: true, cache_write: nextVal.cache_write };
+    }
     return { ...r, ...nextVal };
   });
 }
@@ -165,7 +184,7 @@ const unattributed = rows.filter((r) => r._window === "unattributed");
 function recordUsage(r) {
   const rawInput = hasNum(r, "input") ? r.input : 0;
   const cached = hasNum(r, "cached") ? r.cached : 0;
-  const uncached = inputExcludesCached ? rawInput : rawInput - cached;
+  const uncached = inputExcludesCached ? rawInput : Math.max(0, rawInput - cached);
   const totalInput = inputExcludesCached ? rawInput + cached : rawInput;
   return { totalInput, uncached, cached, output: hasNum(r, "output") ? r.output : 0 };
 }
@@ -176,7 +195,12 @@ function summarize(records) {
   const percentile = (p) => (inputs.length ? inputs[Math.ceil(p * inputs.length) - 1] : null);
   const sum = (fn) => usage.reduce((n, u) => n + fn(u), 0);
   const missing = { input: 0, cached: 0, output: 0 };
-  for (const r of records) for (const k of USAGE_FIELDS) if (!hasNum(r, k)) missing[k] += 1;
+  let incompleteRows = 0;
+  for (const r of records) {
+    let rowMissing = false;
+    for (const k of USAGE_FIELDS) if (!hasNum(r, k)) { missing[k] += 1; rowMissing = true; }
+    if (rowMissing) incompleteRows += 1;
+  }
   const out = {
     requests: records.length,
     input: sum((u) => u.totalInput),
@@ -191,7 +215,7 @@ function summarize(records) {
     out.cache_write = records.reduce((n, r) => n + (hasNum(r, "cache_write") ? r.cache_write : 0), 0);
   }
   if (Object.values(missing).some((n) => n > 0)) {
-    out.incomplete_usage_records = Object.values(missing).reduce((m, n) => Math.max(m, n), 0);
+    out.incomplete_usage_records = incompleteRows;
     out.missing_fields = missing;
     out.sums_complete = false;
   }

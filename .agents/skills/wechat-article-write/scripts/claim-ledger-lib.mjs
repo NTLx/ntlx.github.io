@@ -18,11 +18,17 @@ const BOUNDED_LEDGER_ALIAS_RE = /^(?:(?:事实)?账本|(?:允许|可)援引(?:�
 const EXACT_LEDGER_ALIAS_SET = new Set([EXACT_LEDGER_TITLE]);
 function isExplicitNoAssertion(text) {
   const t = String(text ?? "").trim();
-  if (!t) return false;
-  // Reject questions, pending confirmations, counter-negations ("并非无"), quoted examples, blockquotes of uncertain text.
-  if (/[?？]/u.test(t) || /待确认|是否|不确定|尚未确认/u.test(t) || /并非无|不是无|并无无/u.test(t)) return false;
-  if (/^["'“‘「『]/.test(t) || /^>/u.test(t) || /^\s*[-*]/.test(t)) return false;
-  return /^(?:(?:本项目|本文|本篇|该教程|此教程|本教程|全文|这篇教程)?(?:不产生|不包含|不涉及|不含)[^\n。]{0,12}可证伪(?:断言|主张)(?:[，,][^\n。]{0,40})?[。.]?|(?:无(?:额外)?可证伪(?:断言|主张))[。.]?)$/.test(t);
+  if (!t || /[?？]/u.test(t)) return false;
+  // Reject quoted examples or blockquote citations.
+  if (/^["'“‘「『>]/u.test(t) || /^[-*]/u.test(t)) return false;
+  // Split conclusion statement from optional `理由：...` explanation. Constraints on question/negation/pending
+  // words apply ONLY to the conclusion statement; the reason text may describe checks like "如何检查是否启用缓存".
+  const splitMatch = /^(.*?)[，,；;]\s*(?:判断依据|理由|依据)\s*(?::|：|见)?\s*([\s\S]+)$/u.exec(t);
+  const statement = (splitMatch ? splitMatch[1] : t).trim().replace(/[。.]+$/u, "");
+  if (splitMatch && !splitMatch[2].trim()) return false;
+  if (/待确认|是否|不确定|尚未确认|并非无|不是无|不无可证伪/u.test(statement)) return false;
+  const positiveConclusion = /^(?:(?:本项目|本文|本篇|该教程|此教程|本教程|全文|这篇教程)\s*)?(?:(?:不产生|不包含|不涉及|不含)[^\n。]{0,12}可证伪(?:断言|主张)|无(?:额外)?可证伪(?:断言|主张))$/u.test(statement);
+  return positiveConclusion;
 }
 
 function stripOptionalNumbering(title) {
@@ -613,21 +619,34 @@ function milestonesInText(text) {
 // Associate each claim token with the milestones of ITS clause (split on ，,、；;).
 // Cross-sentence or sibling-clause milestones (e.g. "进 YC 时…，Demo Day 时…") belong to their own clause
 // and never become a requirement on the other clause's claim.
+// Segment is a pure prepositive time/milestone adverbial iff it carries a known milestone anchor
+// (reusing MILESTONE_PATTERNS via milestonesInText), contains NO dimensioned claim token of its own,
+// and is short enough to be a modifier rather than a separate narrative clause.
+function isPureTimeAdverbial(seg) {
+  if (!seg || seg.length > 24) return false;
+  if (milestonesInText(seg).size === 0) return false;
+  // Must not carry its own numeric claim (e.g. "进 YC 拿了 100 万美元" is an independent event clause).
+  if (occurrences(seg).length > 0) return false;
+  return true;
+}
+
 function nearbyMilestones(claim) {
   const context = claim.context; // whitespace-stripped sentence
   let clauseStart = 0;
   const leftDelims = [...context.slice(0, claim.offset).matchAll(/[，,、；;]/gu)];
-  if (leftDelims.length) clauseStart = leftDelims.at(-1).index + 1;
-  // Prepositive time adverbial fix: if the segment before the last comma is PURELY a time/milestone adverbial
-  // (ends with 时/之后/以前/阶段/时期 or contains a milestone + 时 and carries NO dimensioned number or verb clause),
-  // merge its milestones into this claim's clause (e.g. "进 YC 时，公司已有 10k MRR" keeps yc-admission).
-  if (clauseStart > 0) {
-    const prefix = context.slice(0, clauseStart - 1);
-    const prevComma = Math.max(prefix.lastIndexOf("，"), prefix.lastIndexOf(","), prefix.lastIndexOf("；"), prefix.lastIndexOf(";"), prefix.lastIndexOf("、"));
-    const adverbSeg = context.slice(prevComma + 1, clauseStart - 1).trim();
-    if (adverbSeg && adverbSeg.length <= 24 && !/\d/u.test(adverbSeg) && /(?:时|之后|以前|期间)$/.test(adverbSeg)
-        && /demo\s*day|yc|入营|进营|上市|收购|融资|创立|成立|发布|上线/iu.test(adverbSeg)) {
-      clauseStart = prevComma + 1;
+  if (leftDelims.length) {
+    clauseStart = leftDelims.at(-1).index + 1;
+    // Absorb contiguous preceding time-adverbial clauses separated by commas (unified with MILESTONE_PATTERNS).
+    let cursor = clauseStart - 1; // position of the comma
+    while (cursor >= 0) {
+      const prevDelim = Math.max(
+        context.lastIndexOf("，", cursor - 1), context.lastIndexOf(",", cursor - 1),
+        context.lastIndexOf("；", cursor - 1), context.lastIndexOf(";", cursor - 1), context.lastIndexOf("、", cursor - 1),
+      );
+      const seg = context.slice(prevDelim + 1, cursor).trim();
+      if (!isPureTimeAdverbial(seg)) break;
+      clauseStart = prevDelim + 1;
+      cursor = prevDelim;
     }
   }
   const afterSlice = context.slice(claim.offset);
