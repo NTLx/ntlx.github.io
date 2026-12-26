@@ -111,7 +111,7 @@ function classifyWindow(r) {
   const rEpoch = tsEpoch(r);
   // Epoch timestamp takes precedence when BOTH the row and the cutoff have valid timestamps (handles timezone offsets
   // and out-of-order log delivery). Otherwise fall back to file sequence position.
-  if (Number.isFinite(rEpoch) && tLimit !== undefined) {
+  if (Number.isFinite(rEpoch) && typeof tLimit === "number" && Number.isFinite(tLimit)) {
     if (rEpoch > tLimit) return "post_completion_wakeup";
     return "production";
   }

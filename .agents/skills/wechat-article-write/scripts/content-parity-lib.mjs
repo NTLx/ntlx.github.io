@@ -37,6 +37,16 @@ function normalizeText(value) {
     .trim();
 }
 
+/** Plain-text normalization for ALREADY-EXTRACTED cell text: folds width/commas/whitespace but NEVER strips '<...>' (cell code like `<lov-write>` is literal content, not markup). */
+export function normalizePlainCellText(value) {
+  return normalizeClaimLike(String(value ?? "")).replace(/\s+/gu, "");
+}
+function normalizeClaimLike(text) {
+  return text
+    .replace(/[！-～]/gu, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/\d+(?:,\d+)*/gu, (num) => /^\d{1,3}(?:,\d{3})+$/u.test(num) ? num.replace(/,/gu, "") : num);
+}
+
 export function normalizeVisibleText(value) {
   return normalizeText(value).replace(/\s+/gu, "");
 }
@@ -174,7 +184,6 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
       // Raw HTML blocks carry visible text; strip real markup FIRST, then decode entities while protecting
       // decoded literal `<`/`>` (from &lt;/&gt;) so they are never re-interpreted and deleted as HTML tags.
       const raw = String(node.value ?? "");
-      if (/<(?:script|style)\b/iu.test(raw)) return;
       const tagsStripped = raw.replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, "").replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, "").replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, " ");
       const decodedProtected = decodeEntitiesHtml(tagsStripped)
         .replace(/</gu, "\u0002").replace(/>/gu, "\u0003").replace(/&/gu, "\u0004");
@@ -223,9 +232,11 @@ function canonicalizeSubstantiveBlocks(markdown) {
   const blocks = [];
   const entries = extractSubstantiveMarkdownBlockEntries(markdown);
   for (const entry of entries) {
-    if (entry.kind === "table" && entry.display_rows) {
-      for (const row of entry.display_rows) {
-        const key = normalizeTableSyntax(normalizeVisibleText(row.join("|").replace(LINK_WRAPPER_INLINE_RE, "$1")));
+    if (entry.kind === "table" && entry.rows) {
+      for (const row of entry.rows) {
+        // entry.rows contains AST-extracted inline text (inlineCode values preserved verbatim, '<lov-write>' intact).
+        // Never run tag-stripping normalizeVisibleText on already-extracted cell text.
+        const key = row.map(cell => normalizePlainCellText(String(cell).replace(LINK_WRAPPER_INLINE_RE, "$1"))).join("|");
         if (key) blocks.push(key);
       }
       continue;

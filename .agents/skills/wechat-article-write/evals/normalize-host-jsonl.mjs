@@ -59,7 +59,7 @@ if (values["terminal-pattern"] !== undefined) {
 const ALLOWED_KINDS = new Set(["retrospective", "post_completion_wakeup", "post-completion-wakeup", "unattributed", "terminal"]);
 function copyAttribution(src, dst) {
   if (typeof src.phase === "string" && src.phase.trim()) dst.phase = src.phase.trim().slice(0, 80);
-  if (typeof src.kind === "string" && ALLOWED_KINDS.has(src.kind)) dst.kind = src.kind === "post-completion-wakeup" ? "post_completion_wakeup" : src.kind;
+  if (typeof src.kind === "string" && ALLOWED_KINDS.has(src.kind) && src.kind !== "terminal") dst.kind = src.kind === "post-completion-wakeup" ? "post_completion_wakeup" : src.kind;
   if (typeof src.window === "string" && ["production", "retrospective", "post_completion_wakeup", "unattributed", "unknown"].includes(src.window)) dst.window = src.window;
   if (src.post_completion === true) dst.post_completion = true;
   if (src.after_completion === true) dst.after_completion = true;
@@ -69,12 +69,19 @@ function copyAttribution(src, dst) {
   if (typeof src.fact_revision_batch === "boolean") dst.fact_revision_batch = src.fact_revision_batch;
   return dst;
 }
+function textStringsOf(row) {
+  const texts = [];
+  for (const v of [row.text, typeof row.content === "string" ? row.content : undefined, row.message?.content]) {
+    if (typeof v === "string") texts.push(v);
+  }
+  for (const c of [row.content, row.message?.content]) {
+    if (Array.isArray(c)) for (const b of c) if (typeof b?.text === "string") texts.push(b.text);
+  }
+  return texts;
+}
 function matchesTerminal(row) {
   if (!terminalRe) return false;
-  const candidates = [row.text, row.content, row.message?.content].filter(v => typeof v === "string");
-  // Also support array-of-blocks content with type:"text"
-  if (Array.isArray(row.content)) for (const b of row.content) if (typeof b?.text === "string") candidates.push(b.text);
-  return candidates.some(t => terminalRe.test(t));
+  return textStringsOf(row).some(t => terminalRe.test(t));
 }
 
 const out = [];
@@ -139,11 +146,15 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
 
   const hasAnth = "cache_read_input_tokens" in usage;
   const hasOpen = "cached_tokens" in usage;
+  const hasGenericCached = "cached" in usage;
+  const genericCached = intOf(usage, ["cached"]);
 
-  // Conflicting numeric values between the two cached fields are NEVER silently resolved by --input-mode
-  // (input-mode only declares whether input includes cache; it does not pick which numeric counter is right).
   if (hasAnth && hasOpen && anthCached !== openCached) {
     throw new Error(`conflicting cached token counts (${anthCached} vs ${openCached}); provide a single source of truth`);
+  }
+  if ((hasAnth || hasOpen) && hasGenericCached) {
+    const known = hasAnth ? anthCached : openCached;
+    if (known !== genericCached) throw new Error(`conflicting cached token counts between cached and explicit cache counter`);
   }
   if (hasAnth && hasOpen && anthCached === openCached && !inputModeFlag) {
     throw new Error("both cache_read_input_tokens and cached_tokens present with equal values; pass --input-mode explicitly");
@@ -151,21 +162,27 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
 
   let mode = inputModeFlag;
   if (!mode) {
-    if (hasAnth) { mode = "excludes-cached"; notes.add("Auto-detected cache_read_input_tokens as excludes-cached"); }
-    else if (hasOpen) { mode = "includes-cached"; notes.add("Auto-detected cached_tokens as includes-cached"); }
-    else if ("cached" in usage) {
-      throw new Error("ambiguous cached semantics: generic `cached` field needs explicit --input-mode");
-    } else {
-      mode = "includes-cached"; // no cache field present at all: input_tokens is total and cached=0 only if usage declares no cache?
-      // Be conservative: no cached field present -> cached remains undefined (unknown, not 0).
+    if (hasAnth) mode = "excludes-cached";
+    else if (hasOpen) mode = "includes-cached";
+    else {
+      // Generic `cached` field OR NO cache field at all without explicit mode: require explicit --input-mode
+      // (per usage-analysis.md contract, never silently guess includes-cached).
+      throw new Error("ambiguous or missing cache semantics: pass --input-mode includes-cached or excludes-cached explicitly");
     }
   }
-  const effectiveCached = mode === "excludes-cached" ? anthCached : openCached ?? anthCached;
+  const effectiveCached = hasAnth ? anthCached : hasOpen ? openCached : genericCached;
+
+  // If cache_write is declared to participate in total input, its value MUST be present (never `cacheWrite ?? 0` when missing).
+  if (cacheWriteInInput && cacheWrite === null) {
+    // Cannot compute input when cache_write required but absent -> omit input, and if emitCacheWrite also omit cache_write (unknown).
+  }
+
   const rec = { ...baseFields };
   if (inTokens !== null) {
     if (mode === "excludes-cached") {
-      if (effectiveCached !== null) rec.input = inTokens + effectiveCached + (cacheWriteInInput ? (cacheWrite ?? 0) : 0);
-      // else: cached unknown -> total input cannot be computed -> omit `input` so analyze-run marks input incomplete!
+      const cwOk = !cacheWriteInInput || cacheWrite !== null;
+      if (effectiveCached !== null && cwOk) rec.input = inTokens + effectiveCached + (cacheWriteInInput ? cacheWrite : 0);
+      // else: total input unknown -> omit `input` so analyzer marks incomplete.
     } else {
       rec.input = inTokens;
     }

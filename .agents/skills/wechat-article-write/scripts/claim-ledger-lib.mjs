@@ -19,16 +19,29 @@ const EXACT_LEDGER_ALIAS_SET = new Set([EXACT_LEDGER_TITLE]);
 function isExplicitNoAssertion(text) {
   const t = String(text ?? "").trim();
   if (!t || /[?？]/u.test(t)) return false;
-  // Reject quoted examples or blockquote citations.
   if (/^["'“‘「『>]/u.test(t) || /^[-*]/u.test(t)) return false;
-  // Split conclusion statement from optional `理由：...` explanation. Constraints on question/negation/pending
-  // words apply ONLY to the conclusion statement; the reason text may describe checks like "如何检查是否启用缓存".
-  const splitMatch = /^(.*?)[，,；;]\s*(?:判断依据|理由|依据)\s*(?::|：|见)?\s*([\s\S]+)$/u.exec(t);
-  const statement = (splitMatch ? splitMatch[1] : t).trim().replace(/[。.]+$/u, "");
-  if (splitMatch && !splitMatch[2].trim()) return false;
-  if (/待确认|是否|不确定|尚未确认|并非无|不是无|不无可证伪/u.test(statement)) return false;
+  // Strictly separate conclusion statement from explicit reason clause.
+  const colonSplit = /^(.*?)[，,；;]?\s*(?:判断依据|理由|依据)\s*[:：]([\s\S]*)$/u.exec(t);
+  const refSplit = !colonSplit ? /^(.*?)[，,；;]\s*(?:判断依据|理由|依据)\s*(?:见|详见)([\s\S]+)$/u.exec(t) : null;
+  let statement = t, reason = null;
+  if (colonSplit) { statement = colonSplit[1]; reason = colonSplit[2]; }
+  else if (refSplit) { statement = refSplit[1]; reason = "见" + refSplit[2]; }
+  statement = statement.trim().replace(/[。.]+$/u, "").trim();
+  // Conclusion statement must be affirmative and not question/pending/negated.
+  if (/待确认|是否|不确定|尚未确认|并非无|不是无|不无可证伪|待定/u.test(statement)) return false;
   const positiveConclusion = /^(?:(?:本项目|本文|本篇|该教程|此教程|本教程|全文|这篇教程)\s*)?(?:(?:不产生|不包含|不涉及|不含)[^\n。]{0,12}可证伪(?:断言|主张)|无(?:额外)?可证伪(?:断言|主张))$/u.test(statement);
-  return positiveConclusion;
+  if (!positiveConclusion) return false;
+  // If a reason clause was explicitly introduced, its payload must contain substantive content (not just ":" or punctuation,
+  // and not a placeholder like 待确认 / 待定 / 稍后再补).
+  if (colonSplit) {
+    const cleanReason = String(reason ?? "").replace(/^[\s:：,，、。.；;]+|[\s:：,，、。.；;]+$/gu, "");
+    if (cleanReason.length < 2) return false;
+    if (/^(?:待确认|待定|稍候|稍后|待补|TODO|TBD)(?:$|[，,：:])/iu.test(cleanReason)) return false;
+  } else if (refSplit) {
+    const cleanRef = String(refSplit[2] ?? "").replace(/[\s:：,，、。.；;]/gu, "");
+    if (cleanRef.length < 1) return false;
+  }
+  return true;
 }
 
 function stripOptionalNumbering(title) {
@@ -630,35 +643,66 @@ function isPureTimeAdverbial(seg) {
   return true;
 }
 
+const SOURCE_ATTRIBUTION_RE = /^(?:根据|据|据其|依据)([^，。]{1,20})(?:财报|报表|披露|公开资料|财报显示|数据|说法|口径)?$/u;
+
 function nearbyMilestones(claim) {
-  const context = claim.context; // whitespace-stripped sentence
-  let clauseStart = 0;
-  const leftDelims = [...context.slice(0, claim.offset).matchAll(/[，,、；;]/gu)];
-  if (leftDelims.length) {
-    clauseStart = leftDelims.at(-1).index + 1;
-    // Absorb contiguous preceding time-adverbial clauses separated by commas (unified with MILESTONE_PATTERNS).
-    let cursor = clauseStart - 1; // position of the comma
-    while (cursor >= 0) {
-      const prevDelim = Math.max(
-        context.lastIndexOf("，", cursor - 1), context.lastIndexOf(",", cursor - 1),
-        context.lastIndexOf("；", cursor - 1), context.lastIndexOf(";", cursor - 1), context.lastIndexOf("、", cursor - 1),
-      );
-      const seg = context.slice(prevDelim + 1, cursor).trim();
-      if (!isPureTimeAdverbial(seg)) break;
-      clauseStart = prevDelim + 1;
-      cursor = prevDelim;
+  const context = claim.context; // whitespace-stripped sentence (punctuation kept except whitespace)
+  // Split sentence into (punctuation, text) segments so we preserve exact positions.
+  const parts = context.split(/([，,、；;])/u).filter(s => s.length > 0);
+  // Rebuild segments with their delimiters: [{ text, sepBefore }]
+  const segments = [];
+  let curText = "", curSep = "";
+  for (const part of parts) {
+    if (/^[，,、；;]$/u.test(part)) { segments.push({ text: curText, sepAfter: part }); curText = ""; }
+    else curText += part;
+  }
+  if (curText) segments.push({ text: curText, sepAfter: "" });
+
+  // Locate which segment index contains the claim token:
+  const needle = normalizeClaim(claim.text);
+  let claimSegIdx = segments.findIndex((s, idx) => {
+    const beforeLen = segments.slice(0, idx).reduce((n, x) => n + x.text.length + x.sepAfter.length, 0);
+    return claim.offset >= beforeLen && claim.offset < beforeLen + s.text.length;
+  });
+  if (claimSegIdx < 0) claimSegIdx = 0;
+
+  // Determine claim segment's own milestones:
+  const msOf = (text) => {
+    const out = new Set();
+    for (const [id, re] of MILESTONE_PATTERNS) { re.lastIndex = 0; if (re.test(text)) out.add(id); }
+    return out;
+  };
+  const ownMs = msOf(segments[claimSegIdx].text);
+  const hasOwnNumericClaim = occurrences(segments[claimSegIdx].text).some(c => c.cls === "quantity" || c.cls === "year");
+  if (ownMs.size > 0) return ownMs; // Claim segment already has an explicit milestone anchor of its own.
+
+  // Walk left over non-milestone adverbial / attribution / preparatory clauses up to the nearest milestone clause.
+  // Stop if an intervening clause carries an INDEPENDENT narrative claim (e.g. "团队进 YC 时仍在打磨原型" is separated
+  // from "到 Demo Day 时" by a milestone that DOES precede the claim -> ownMs of later clause wins above!).
+  // Here ownMs of claimSeg is empty, so check previous segments:
+  // - If previous segment has NO milestone and is a short attribution/modifier (e.g. "根据财务报表", "进 YC 时" prefix modifier),
+  //   continue left to inherit an earlier time anchor.
+  // - If previous segment HAS a milestone AND is not a standalone event action sentence? Rule: a milestone in an immediately preceding
+  //   clause governs a following short assertion ONLY when intervening text before it is pure modifier/source; if previous milestone
+  //   clause is a full independent predicate (e.g. "进 YC 时已有 10k MRR" — contains a quantity!) then STOP (it belongs to its own claim).
+  for (let i = claimSegIdx - 1; i >= 0; i--) {
+    const segText = segments[i].text.trim();
+    const ms = msOf(segText);
+    if (ms.size > 0) {
+      // Does this preceding segment itself assert its own numeric fact? If yes, its milestone belongs to IT, not to our claim.
+      const segHasNumeric = occurrences(segText).some(c => c.cls === "quantity");
+      if (segHasNumeric) break;
+      // Preceding segment is a milestone phrase without its own numeric claim (e.g. "进 YC 时", "进 YC 当天"):
+      for (const m of ms) ownMs.add(m);
+      break; // Nearest applicable time anchor found -> stop inheriting from earlier unrelated periods.
     }
+    // No milestone in preceding segment: allow inheriting ONLY through pure source-attribution / modifier phrases
+    // (e.g. "根据财务报表") — never across an independent substantive action statement.
+    const isAttributionOnly = /^(?:根据|据|依据)[^，。]{1,18}$/u.test(segText)
+      || (segText.length <= 16 && !occurrences(segText).length && !/(?:说|称|认为|推出|发布|收购|融资|增长|下降|增加|减少|上线|创立|成立)/u.test(segText));
+    if (!isAttributionOnly) break;
   }
-  const afterSlice = context.slice(claim.offset);
-  const rightRel = afterSlice.search(/[，,、；;。！？]/u);
-  const clauseEnd = rightRel >= 0 ? claim.offset + rightRel : context.length;
-  const clauseText = context.slice(clauseStart, clauseEnd);
-  const set = new Set();
-  for (const [id, re] of MILESTONE_PATTERNS) {
-    re.lastIndex = 0;
-    if (re.test(clauseText)) set.add(id);
-  }
-  return set;
+  return ownMs;
 }
 
 function bareNumericSide(side, needle) {
