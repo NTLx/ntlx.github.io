@@ -1,0 +1,77 @@
+/** Read-only comparison. A digest identifies inputs, never editorial correctness or publish rights. */
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { extractBody } from "./frontmatter-lib.mjs";
+import { extractSubstantiveMarkdownBlockEntries } from "./content-parity-lib.mjs";
+import { flattenHtml } from "./delivery-structure.mjs";
+import { humanizerBodyPath } from "./humanizer-body-lib.mjs";
+import { validateLedgerStructure } from "./ledger-structure.mjs";
+
+const tokens = /https?:\/\/[^\s）)>\]，。]+|[+−-]?\d+(?:[.,]\d+)*[%％]?/gu;
+function differences(source, target, direction, issues) {
+  const known = new Set(target.match(tokens));
+  for (const m of source.matchAll(tokens)) {
+    if (known.has(m[0])) continue;
+    issues.push({kind: m[0].startsWith("http") ? "url" : "number", direction,
+      text:m[0].slice(0,160), offset:m.index, context:source.slice(Math.max(0,m.index-24),m.index+48)});
+  }
+}
+
+export function layoutIssues(markdown, html) {
+  const entries = extractSubstantiveMarkdownBlockEntries(markdown);
+  const visible = flattenHtml(html).normalized.replace(/\x00(?:IMG|CODE)_\d+\x00/gu," ");
+  const issues = [];
+  for (const entry of entries) {
+    if (entry.kind === "table") {
+      // Even equal sets of values may belong to different rows or periods.
+      const rows = entry.display_rows ?? entry.rows;
+      const absent = rows.slice(1).flat().filter(c=>c && !visible.includes(c.replace(/\s+/gu,"")));
+      issues.push({kind:"table",lines:entry.lines,rows:rows.length-1,
+        absent_count:absent.length,examples:absent.slice(0,3).map(c=>c.slice(0,80))});
+    }
+    for (const code of entry.code_spans ?? []) {
+      if (!visible.includes(code.replace(/\s+/gu,""))) issues.push({kind:"inline_code",lines:entry.lines,text:code.slice(0,120)});
+    }
+  }
+  const text = entries.filter(e=>e.kind!=="code").map(e=>e.text).join("\n");
+  differences(text,visible,"source_only",issues);
+  differences(visible,text,"html_only",issues);
+  return issues;
+}
+
+export function reviewTask(base, id, token, reviewed, {persist=true}={}) {
+  const files = {};
+  function read(path) { return files[path] = readFileSync(resolve(base,path),"utf8"); }
+  const issues = [];
+  if (id === "build.layout") {
+    const names = readdirSync(base).filter(n=>/^article-wechat-source_排版_.+\([^()]+\)\.html$/u.test(n));
+    if (names.length !== 1) return null; // Native discovery rejects absent/ambiguous pairs.
+    for (const item of layoutIssues(read("article-wechat-source.md"),read(names[0]))) issues.push(item);
+    const preview = names[0].replace(/\.html$/u,"_预览.html");
+    if (existsSync(resolve(base,preview))) read(preview);
+  } else if (id === "draft.write" || id === "humanization.humanize") {
+    const brief = read("understanding-brief.md");
+    const ledger = validateLedgerStructure(brief);
+    if (!ledger.ok) return ledger;
+    const draft = read("draft.md");
+    if (id === "draft.write") {
+      const title = draft.match(/^(?:title|summary):.*$/gm) ?? [];
+      differences([...title,extractBody(draft)].join("\n"),ledger.speaker_check_rows.map(r=>r.claim).join("\n"),"draft_only",issues);
+    } else {
+      const body = read(humanizerBodyPath(base,token));
+      differences(body,extractBody(draft),"added",issues);
+      differences(extractBody(draft),body,"removed",issues);
+    }
+  } else return null;
+  const digest = createHash("sha256").update(JSON.stringify([id,token,files])).digest("hex");
+  if (reviewed === digest || (!reviewed && !issues.length)) return null;
+  const report = {code:"AGENT_REVIEW",action:id,review_digest:digest,issue_count:issues.length,
+    message:"Inspect source and output, including subject, timing, attribution, links and every table row. Correct defects and retry. If faithful, repeat completion with --reviewed DIGEST. Never acknowledge unresolved uncertainty.",
+    issues:issues.slice(0,6)};
+  if (persist && issues.length > 6) {
+    report.details_file = resolve(base,".agent-review.json");
+    writeFileSync(report.details_file,JSON.stringify({...report,issues},null,2)+"\n",{mode:0o600});
+  }
+  return report;
+}

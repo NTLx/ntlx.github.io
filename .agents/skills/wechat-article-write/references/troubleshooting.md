@@ -4,6 +4,8 @@
 解析；跨步骤失败时回到产生该输入的 Step。Main 读取 bounded diagnostic，也可按 Step 5 repair contract
 读取当前 HTML 以完成 content-preserving 修复。
 
+REVIEW_REQUIRED 保留原待办。按 .agent-review.json（若有）回查本次差异，确认无误后用原参数追加 --reviewed 和本次摘要。变更文件后重新审阅。
+
 一般 diagnostic 收敛为 summary：counts + bounded samples。Claim diagnostic 提供具体句子及行号；大结果保留在当前私有 post 的 .claim-diagnostic.json，按需读取而非反复重跑。
 Step 5 structural parity 的完整错误集只在 validator 内存中计算，不持久化 debug JSON、trace 或完整 log。
 
@@ -17,9 +19,12 @@ owner，不能让 gzh-design 或其它 Skill 代修。
 |---|---|
 | Step 1 证据缺口 | 按策略判断：tutorial 本地证据充分可继续；reader-response 缺背景是 warning；news-digest 补外部核验；需要时使用 research child |
 | Step 2 H2/frontmatter 失败 | Main 修复 draft/content invariants → Step 2 Gate |
-| Step 3 hash 不新鲜（router 在视觉/构建派发前阻断） | 优先恢复已冻结 draft；若有意修改，回到 Main 编辑 → `humanizer-zh` → `validate-claims.mjs` → Step 3 Gate，再恢复 Step 4。已有发布证据不清除；已发布内容变化按更新任务处理 |
+| Step 3 hash 不新鲜（router 在视觉/构建派发前阻断） | 优先恢复已冻结 draft；若有意修改，回到 Main 编辑 → `humanizer-zh` → Main 复核证据 → Step 3 Gate，再恢复 Step 4。已有发布证据不清除；已发布内容变化按更新任务处理 |
 | Step 3 账本覆盖失败 | 改写未覆盖的主张，或在 `understanding-brief.md` 账本登记来源片段 / derived / rhetoric → `advance.mjs` 重试原子 Step 3 Gate；无需重新调用 Humanizer 或 Step 1.8 |
-| Step 3 账本缺失或行不合法 | 回 Step 1.8 补 `## 允许援引的事实`（每行必须带来源片段、derived 或 rhetoric）→ 仅在真正退回 Step 1.8 时才重跑 `validate-understanding.mjs` |
+| Step 1.8 / 写作前账本结构失败（`LEDGER_INVALID` / `LEDGER_AMBIGUOUS` / `LEDGER_NO_ROWS`） | 控制器已在写作前拦截并返回文件绝对行号 `line` 与 `fix`（多个同名账本需合并，围栏示例不算事实行）。直接修 `understanding-brief.md`；在 Step 1 内可继续当前 research 动作，不要无谓重跑 Step 1.8 导致进度回退 |
+| Step 3 账本缺失或行不合法 | 控制器优先返回 `ledger_errors`（含绝对行号、code、fix）和 `owner: research.understand`；只改账本行本身时不重跑 Humanizer。只有真正退回 Step 1.8 时才重跑 `validate-understanding.mjs` |
+| 同一句多主体同值未覆盖（如「甲增长29%，乙增长29%」） | 查看 `diagnostic.groups`：一个分组保留两个坐标；分别登记 `甲增长29%` 与 `乙增长29%` 两行或登记完整句，不要只写 `增长29%` |
+| 同数值不同时点（`timing-or-qualifier-conflict`） | 数值相同但事件时点不同（如把 Demo Day 的收入写到进 YC 时）→ 回一手来源核对真实时点；原文支持哪个时点就只写哪个，不得用 `fact:` 强行放行 |
 | Step 4 缺图、比例或 source 不一致 | Main 调用对应 visual Skill → `visual-draft.md` / 最终本地 raster → Step 4 Gate |
 | Step 4 visual-draft 文字漂移 | 从冻结 `draft.md` 干净副本重新集成图片，交回同一视觉 Skill → Step 4 Gate |
 | Step 4 重复初始化 | ALREADY_INITIALIZED / RESUME_EXISTING 保留已有 artifact 与 state；核对 freshness 后继续 |

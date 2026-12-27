@@ -8,6 +8,7 @@
 
 import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { reviewTask } from "./agent-review.mjs";
 import { loadState, markStepDone, markStepFailed } from "./state-lib.mjs";
 import { postsRoot } from "./path-resolver.mjs";
 import { readFmValue, withActualCover } from "./frontmatter-lib.mjs";
@@ -203,6 +204,9 @@ function finalize() {
   }
 
   try {
+    const approval = state.workflow_cursor?.layoutReview;
+    const outstanding = reviewTask(base,"build.layout",approval?.token,approval?.digest,{persist:false});
+    if (outstanding) throw new Error("Layout requires Agent review of current files. Resume build.layout via advance.mjs before finalization.");
     finalizeStep5Artifacts({
       wechatSourcePath,
       wechatHtmlPath: native.cleanPath,

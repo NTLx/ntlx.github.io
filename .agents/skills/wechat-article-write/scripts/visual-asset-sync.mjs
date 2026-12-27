@@ -7,6 +7,7 @@ import {resolve,relative,dirname,basename,extname} from "node:path";
 const sha256=path=>createHash("sha256").update(readFileSync(path)).digest("hex");
 import {collectVisualImages,assertVisualTextParity} from "./visual-draft-lib.mjs";
 import {imageMime} from "./image-asset-lib.mjs";
+import sharp from "sharp";
 export function syncCompressionResults(base){
   const resultsPath=resolve(base,"compression-results.json");
   if(!existsSync(resultsPath))return {changed:0};
@@ -120,4 +121,65 @@ export function syncCompressionResults(base){
   if(next!==visual)writeFileSync(visualPath,next);
   if(outline!==previousOutline)writeFileSync(outlinePath,outline);
   return {changed:moves.size+Number(next!==visual)+Number(outline!==previousOutline),...(skipped.length?{skipped}:{})};
+}
+
+/**
+ * Pure decision helper: given file metadata { path, size_bytes, width, height, has_alpha, format },
+ * return whether compression has a clear benefit reason for the given target channel(s).
+ * Never auto-compresses; never forces fixed quality numbers.
+ */
+export function decideCompressionForFile(info, { targetChannels = ["blog", "wechat"] } = {}) {
+  const kb = Math.round((info?.size_bytes ?? 0) / 1024);
+  const fmt = String(info?.format ?? "").toLowerCase();
+  const reasons = [];
+  let compressBenefit = false;
+  if (!info?.size_bytes) return { path: info?.path, decision: "missing", reasons: ["file missing"], compress_recommended: false };
+  // Very small assets (<=300 KB) are already light for blog/wechat body delivery.
+  const largeThresholdBytes = 600 * 1024;
+  if (info.size_bytes <= largeThresholdBytes) {
+    reasons.push(`file is already compact (${kb} KB)`);
+  } else if (fmt === "webp" || fmt === "jpeg" || fmt === "jpg") {
+    reasons.push(`modern/lossy format ${fmt} at ${kb} KB — compress only if a channel rejects size or user requested optimization`);
+  } else {
+    compressBenefit = true;
+    reasons.push(`PNG at ${kb} KB may benefit from lossless/reformat compression if size budget matters`);
+  }
+  if (info?.has_alpha) reasons.push("has alpha transparency — converting to JPEG would drop alpha; require explicit format compatibility reason");
+  if (targetChannels.includes("wechat") && fmt === "webp") {
+    reasons.push("WeChat native upload path handles accepted body formats at upload time; do not double-transcode blindly");
+  }
+  return {
+    path: info.path, size_bytes: info.size_bytes, size_kb: kb, width: info.width ?? null, height: info.height ?? null, format: fmt,
+    has_alpha: Boolean(info?.has_alpha),
+    compress_recommended: compressBenefit,
+    recommended_action: compressBenefit ? "consider-native-compress-only-if-benefit-confirmed" : "skip-compression",
+    reasons,
+  };
+}
+
+/** Gather actual on-disk size/dimension/format/alpha for current body refs and root cover. */
+export async function assessCompressionCandidates(base) {
+  const items = [];
+  const visualPath = resolve(base, "visual-draft.md");
+  if (existsSync(visualPath)) {
+    for (const img of collectVisualImages(readFileSync(visualPath, "utf8"))) {
+      const p = resolve(base, img.src);
+      if (!existsSync(p)) continue;
+      const meta = await sharp(p).metadata();
+      items.push({ ...decideCompressionForFile({ path: img.src, size_bytes: statSync(p).size, width: meta.width, height: meta.height, has_alpha: meta.hasAlpha, format: meta.format }), role: "body" });
+    }
+  }
+  for (const cover of ["cover.png", "cover.jpg"]) {
+    const p = resolve(base, cover);
+    if (!existsSync(p)) continue;
+    const meta = await sharp(p).metadata();
+    items.push({ ...decideCompressionForFile({ path: cover, size_bytes: statSync(p).size, width: meta.width, height: meta.height, has_alpha: meta.hasAlpha, format: meta.format }), role: "cover" });
+  }
+  const recommended = items.filter(i => i.compress_recommended);
+  return {
+    items,
+    skip_all_suggested: recommended.length === 0,
+    skip_argv: ["--skip", "<token>"],
+    rule: "Skip compression unless user requested it, a channel rejects format/size, or concrete size/performance benefit justifies it. Never compress transparent or text-dense rasters blindly.",
+  };
 }

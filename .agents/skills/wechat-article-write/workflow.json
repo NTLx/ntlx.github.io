@@ -42,7 +42,7 @@
           "id": "research.select-memory"
         },
         {
-          "task": "Review blog-memory.md; resolve duplicate-source or evidence gaps; produce understanding-brief.md with fact ledger. Ledger claim side should use contextual wording intended for draft; Main retains source truth.",
+          "task": "Review blog-memory.md; resolve duplicate-source or evidence gaps; produce understanding-brief.md with one formal '## 允许援引的事实' ledger (H2-H6). Every row uses '<主体+指标短语> ← <原文片段/derived/rhetoric>' (never bare numbers, never fence examples). Use | for reviewed equivalent phrasings (e.g. 10k MRR | 月经常性收入约 1 万美元); preserve timing milestones (Demo Day != YC admission), speaker: and local negation/approximation. Explicit no-assertion rationale is allowed; malformed rows are reported with absolute file line before writing.",
           "id": "research.understand",
           "inputs": [
             "materials.md",
@@ -81,7 +81,7 @@
       "strategy": true,
       "actions": [
         {
-          "task": "Main writes and reviews text-only draft.md from materials, brief and blog memory.",
+          "task": "Main writes and reviews text-only draft.md from materials, brief and blog memory. Register amount/count claims in the ledger first; keep subject, negation, approximation, range, timing milestone and speaker attribution aligned with ledger rows (use validate-claims.mjs --draft <path> --suggest read-only precheck). Use specific reference link labels (e.g. 'YouTube 原片', '评测方法') instead of bare '链接' labels or '链接（链接：URL）' duplication.",
           "id": "draft.write",
           "inputs": [
             "materials.md",
@@ -125,7 +125,7 @@
       ],
       "actions": [
         {
-          "task": "Reuse current draft.md; editorial review before humanization. Do not regenerate unless evidence requires returning to its owner. Compare against source and recent editorial context. No extra review artifact.",
+          "task": "Reuse current draft.md; editorial review before humanization. Reconcile timing (何时), actor (谁), metric (什么指标), comparison target, estimation vs derivation and speaker attribution for title/summary/body claims against ledger and primary evidence; check enumeration promises (e.g. '三次转向') against actual milestones and fix generic link labels now (frozen text cannot be patched downstream). Do not regenerate unless evidence requires returning to its owner. Compare against source and recent editorial context. No extra review artifact.",
           "id": "humanization.editorial-review",
           "inputs": [
             "draft.md",
@@ -224,7 +224,7 @@
         {
           "skill": "baoyu-article-illustrator",
           "mode": "required",
-          "task": "Native analysis, outline, generation and insertion into visual-draft.md; inspect. Prefer original evidence and avoid duplicating the lead explanation. Use saved prompt files, native serial batch only when compatible with project settings and required inspection order; keep compact outputs. Batch mechanical previews of referenced images via review-image.mjs --all-final.",
+          "task": "Native analysis, outline, generation and insertion into visual-draft.md; inspect. Project default policy (not an explicit user instruction unless the user stated it): pass preference for reusing readable original source figures, their locations and what each explains; if the user explicitly requested or forbade source-image reuse, pass the user's exact instruction instead. Reuse relevant original source figures first to explain claims; do not select or override density yourself — let native Skill choose its density/outline, and generate NEW body illustrations only for real explanation gaps not already covered by source figures or the lead infographic (check semantic overlap with lead and other images). Keep saved prompt files, serial native batch per config, and batch mechanical previews via review-image.mjs --all-final (L1 contact sheet for coherence; per-image L2/L3 for text legibility, reusing review for identical SHA-256 and same purpose).",
           "id": "visuals.illustrate",
           "inputs": [
             "visual-draft.md",
@@ -248,7 +248,7 @@
         {
           "skill": "baoyu-compress-image",
           "mode": "conditional",
-          "task": "Use native compression only when needed. Save actual native JSON results in compression-results.json (single result, array, or files array), keeping output in root cover or imgs/; inspect exact final raster. Controller reconciles filenames and original backups; do not edit frozen draft. Before acknowledgement, batch changed outputs via review-image.mjs --files <actual post-relative paths> (not old references); Main opens and reviews each changed final raster. Controller syncs references on acknowledgement.",
+          "task": "Decide per file BEFORE compressing: record file, purpose, dimensions, current bytes, target channel (blog/wechat cover vs body), trigger reason and expected benefit. Skip via --skip TOKEN whenever no clear size/format/compatibility reason exists (e.g. small already-compliant WebP/JPG, text-dense or transparent PNGs without a channel requirement) — do not compress just to exercise the Skill. User explicit request, blog performance need or platform rejection/size limit justifies running native baoyu-compress-image; do not assume every channel uses a fixed quality-82 WebP transcode. If run, save native JSON results in compression-results.json (single, array or files array) in root cover or imgs/ and inspect changed final rasters via review-image.mjs --files before ACK. Controller syncs refs on ACK.",
           "when": "Compression is needed",
           "id": "visuals.compress",
           "inputs": [

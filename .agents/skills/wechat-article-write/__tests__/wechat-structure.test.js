@@ -503,10 +503,9 @@ title: 行内代码尖括号测试
     expect(validateWechatStructuralParity(codeSpanSource, dropped).ok).toBe(false);
   });
 
-  test("treats the Markdown blockquote marker as a visible character", () => {
-    // gzh-design keeps a leading `> ` blockquote marker as the literal `&gt;`, so the
-    // HTML track must reproduce it; relocating the quote text without the marker is a
-    // real content difference, not a presentation choice.
+  test("treats the blockquote marker as syntax and the quote text as protected content", () => {
+    // A normal <blockquote> must pass on the first render (v5.8.0 wrongly demanded literal '>').
+    // Keeping a literal '&gt;' decoration is also fine (extra decoration never hides loss).
     const quoteSource = `---
 title: 引用标记测试
 ---
@@ -515,12 +514,14 @@ title: 引用标记测试
 
 > Give 100 coding agents the same problem and you can throw out every answer.
 `;
-    const withMarker = '<section><p><span leaf="">A</span></p>'
-      + '<p><span leaf="">&gt; Give 100 coding agents the same problem and you can throw out every answer.</span></p></section>';
+    const natural = '<section><p><span leaf="">A</span></p>'
+      + '<blockquote>Give 100 coding agents the same problem and you can throw out every answer.</blockquote></section>';
+    expect(validateWechatStructuralParity(quoteSource, natural).ok).toBe(true);
+    const withMarker = natural.replace("<blockquote>", "<blockquote>&gt; ");
     expect(validateWechatStructuralParity(quoteSource, withMarker).ok).toBe(true);
-
-    const strippedMarker = withMarker.replace("&gt; ", "");
-    expect(validateWechatStructuralParity(quoteSource, strippedMarker).ok).toBe(false);
+    // Losing part of the quote text still fails.
+    const lost = natural.replace("every answer", "everyone");
+    expect(validateWechatStructuralParity(quoteSource, lost).ok).toBe(false);
   });
 
   test("still treats real Markdown emphasis as presentation", () => {

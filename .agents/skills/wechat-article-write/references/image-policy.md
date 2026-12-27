@@ -49,7 +49,12 @@ Compression is downstream processing and does not weaken this generation seriali
    layout and prompt. Integrate chosen raster as `imgs/00-infographic-core-summary.*`, first body
    image after opening prose and before first substantive H2. Finish any infographic regeneration before invoking the body illustrator.
 3. Body — `baoyu-article-illustrator`: pass `visual-draft.md`, `直接生成`, canonical tone, and
-   relevant semantics/evidence; preserve existing lead, do not duplicate it or alter prose.
+   relevant semantics/evidence; **also pass the user's explicit preference for reusing readable original
+   source figures (`优先复用可读原图`)**, `original_source_assets` from the task payload, which claims
+   each source figure supports, and which claims are not yet visually explained. Preserve existing lead,
+   do not duplicate it or alter prose. Do not select density or invent counts — the native Skill chooses
+   its own density/outline using its `Purpose` field per figure to explain why an additional generated
+   image adds clarity beyond the original figures and lead. Cover and lead fulfil their own contract independently.
    Main must execute its current `SKILL.md` workflow as the authority for body illustration analysis, native
    outline/prompt records, generation and insertion. Do not restate or replace its density/image-count semantics.
    Main must not select density, invent a substitute `imgs/outline.md`, override image count or
@@ -81,6 +86,16 @@ a prior inspection for the same purpose; changed bytes need fresh review. Privat
 project-wide tone coherence 和实际解释价值。证据原图以真实性为先；核心证据不清楚则更换或放弃。
 文字错误和 tone deviations 交回同一 owner 定点重生，附具体问题与 canonical tone；禁止程序化
 paint-over 或绕过 owner 调用 backend。
+
+The `visuals.compress` task payload includes `compression_assessment` computed from actual bytes, dimensions,
+format and alpha channel for every referenced raster plus the root cover, with per-file `recommended_action`
+(`skip-compression` vs `consider-native-compress-only-if-benefit-confirmed`) and a concrete reason.
+When `skip_all_suggested` is true and the user did not request compression and no platform size/format rejection
+occurred, use `--skip TOKEN` immediately instead of running a compression pass. Note that WeChat API upload has
+its own body-image processor targeting ~1 MiB for inline body uploads (cover/browser paths may differ), so do not
+pre-compress to an assumed quality-82 or size limit for every channel. If compression IS run, low-benefit
+same-format outputs are automatically rejected by `visual-asset-sync.mjs`; cross-format outputs that grow in size
+are rejected without an explicit `formatCompatReason`. Never leave stale image references behind.
 
 仅在过大、平台格式/大小拒绝、用户要求优化或发布性能需要压缩时，调用唯一 owner
 `baoyu-compress-image`。不要自行调用压缩工具；优先同格式，扩展名变化时保存原生 JSON 输出至当前 post 的 `compression-results.json`（单 result、result 数组或 files 数组），由 controller 按实际 input/output 同步引用与 outline、迁移对应原图备份到 `imgs/candidates/`。不可修改冻结 draft。只处理明确映射的文件，不移动无关候选。

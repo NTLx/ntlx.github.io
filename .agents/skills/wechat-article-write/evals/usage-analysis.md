@@ -1,55 +1,94 @@
 # Offline usage analysis
 
 Run `node evals/analyze-run.mjs normalized-usage.jsonl [flags]` from the Skill directory.
+The tool is offline-only and never writes `.pipeline-state.json` or any telemetry table.
 
-Each line represents one actual model response, with integer token counts:
-`{"input":120000,"cached":118000,"output":800,"phase":"visuals"}`.
+Each line represents one actual model response with integer token counts:
+`{"session_id":"s1","id":"msg-1","input":120000,"cached":118000,"output":800,"phase":"visuals"}`.
 
-Normalize the original Harness transcript separately. The analyzer does not infer phase
-boundaries from token counts. Keep retrospective records separate from production and compare
-equivalent scopes.
+Normalize the original Harness transcript separately (or run the optional
+`node evals/normalize-host-jsonl.mjs <host.jsonl>` helper, which extracts ONLY session/id/
+timestamp/token fields and never emits message text, tool results, credentials or media IDs).
+The analyzer does not infer phase boundaries from token counts.
 
 ## Host declarations (flags)
 
 Different hosts count tokens differently, so declare it instead of guessing:
 
-- `--input-includes-cached` — `input` already contains `cached` (uncached is derived, and
-  `cached` may not exceed `input`). This is the default; `--input-excludes-cached` treats
-  `input` and `cached` as separate counts (uncached = `input`, total input = `input + cached`;
-  an independent cached count larger than input is accepted).
-- `--has-cache-write` — the host emits cache-write tokens in addition to cached reads.
-- `--cumulative` — records are cumulative snapshots; the analyzer first merges identities,
-  then converts monotonic counters to per-interval deltas over each merged counter series
-  (a decrease marks a counter reset and is reported).
+- `--input-includes-cached` (default) — `input` already contains `cached` (total input = `input`,
+  uncached = `input - cached`, and `cached` may not exceed `input`).
+- `--input-excludes-cached` — `input` is uncached-only; total input = `input + cached`. Both
+  `uncached` and `input` are reported separately and consistently at every level.
+- `--has-cache-write` — the host emits `cache_write` tokens; they are summed separately and never
+  added to cached reads implicitly. Under `--cumulative`, `cache_write` is ALSO differenced per
+  session (so 4 then 9 sums to 9, never 13), with resets handled like other counters.
+
+### `normalize-host-jsonl.mjs` input semantics and attribution
+
+- Flat records (`{"input":100,"cached":90,"output":5,"phase":"draft"}`) pass through unchanged
+  (`phase`, `kind` (`retrospective` etc.), `window`, `context_switch`, `wait_wakeup` preserved).
+- Nested usage objects: pass `--input-mode includes-cached` (e.g. OpenAI `cached_tokens` inside
+  `input_tokens`) or `--input-mode excludes-cached` (e.g. Anthropic `input_tokens` + `cache_read_input_tokens`).
+  Auto-detection is used ONLY when `cache_read_input_tokens` or `cached_tokens` disambiguates the
+  schema; otherwise conversion fails non-zero asking for `--input-mode` rather than double-counting cached tokens.
 - `--output-includes-reasoning` — `output` includes reasoning tokens.
 
-The analyzer echoes the declarations it applied in `declarations`.
+The analyzer echoes every applied declaration under `declarations`.
 
-## Identity dedupe and streaming
+## Identity dedupe, sessions and cumulative resets
 
-When a record carries `id` (request or response identity), later records replace earlier ones
-and duplicate identities are collapsed (`dedupe.duplicate_ids_collapsed`). Identity merge
-happens BEFORE differencing cumulative counters, so duplicate snapshots of the same response
-do not zero out their usage. A streamed record (`stream: true`) without a reliable identity
-is counted as `unverifiable_records`; the analyzer never invents precision for it.
+Merge key is `(session_id, id)`: identical response IDs from two different sessions are NEVER
+merged. Within one session, later records replace earlier ones (`exact_duplicates_collapsed` vs
+`replaced_snapshots`), and `duplicate_ids_collapsed` counts the number of collapsed rows.
+Records without an `id` are never merged with each other and are counted in `dedupe.unverifiable_records`.
+Identities whose `phase` or window kind changes across snapshots are counted in `dedupe.conflicting_ids`.
+
+If `input`, `cached` or `output` is missing on a record (e.g. an event marker row), the analyzer
+does not invent a value: `incomplete_usage_records` and `missing_fields` appear on that summary.
+
+## Production, post-completion wakeups, retrospective and unattributed windows
+
+Windows are separated before aggregation and reported both under `windows` and as top-level
+`post_completion_wakeup` / `retrospective` / `unattributed` keys when non-empty:
+
+- `kind: "retrospective"` (or `window: "retrospective"`) -> `retrospective`.
+- A terminal marker (`event: "terminal"`, `terminal: true` or `kind: "terminal"`) closes the
+  production window for its session (or globally when it has no `session_id`). Usage rows recorded
+  after that terminal event are `post_completion_wakeup` unless explicitly `kind: "retrospective"`.
+- Waits and tool polls that occur BEFORE the terminal marker remain in `production`.
+- Explicit `kind: "unattributed"` / `window: "unknown"` rows are isolated in `unattributed` rather
+  than silently inflating production.
+
+`windows.contexts` counts distinct participating session contexts across production and
+post-completion wakeups; `windows.production_wall_clock_ms` (when `ts` timestamps exist) measures
+wall-clock span rather than summing parallel task durations.
 
 ## Reconciliation
 
-Phase sums are always internally summed from the same records: `alignment.internal_consistent`
-tells only that. Independent verification requires an EXTERNAL window total passed with
-`--expected-requests/--expected-input/--expected-cached/--expected-output`; without it
-`alignment.independently_verified` is false and the total is marked "internal-sums-only".
-When an external total disagrees, the analyzer prints the delta and sets
-`alignment.savings_ratio` to unavailable — a savings ratio is forbidden until the sums
-reconcile.
+Phase sums use the exact same `recordUsage()` / `summarize()` logic as the window total and actions,
+so `alignment.internal_consistent` is true by construction when phases partition production.
 
-## Optional observations (only when the log carries them)
+External verification is per-field using `--expected-requests / --expected-input / --expected-cached
+/ --expected-output`:
 
-When records include `action`, `tool`, `duration_ms`, `input_sha256`, `native_path`,
-`context_switch`, `wait_wakeup`, or `fact_revision_batch`, the analyzer reports
-`observations`: repeat calls with the same input, per-action calls, total duration, native
-execution path, context switches, wait wakeups, and fact-revision batches. Tool calls, model
-requests, wall time, cached reads and cost are each reported separately. When no raw log
-exists the fields stay absent rather than being estimated.
+- `verification_status: "verified"` and `independently_verified: true` ONLY when all four core
+  fields (requests, input, cached, output) are supplied externally AND all match.
+- `verification_status: "partially_verified"` when the supplied subset (e.g. requests only) matches
+  but other core fields were not supplied; `independently_verified` stays `false`.
+- `verification_status: "mismatch"` when any supplied field disagrees OR when a field supplied
+  externally is missing in the window records (missing values are treated as unknown, never as 0;
+  `alignment.external_field_complete_in_window` shows per-field completeness). `*_delta` fields show
+  the discrepancy and `alignment.savings_ratio` becomes `"unavailable: ..."`. Explicit `cached: 0`
+  is distinguished from a missing `cached` key and verifies normally.
+- Never compute or print a savings percentage from unreconciled or differently-scoped windows.
 
-No runtime dependency, state field, or mandatory per-article report is introduced.
+## Optional observations
+
+Each optional field is tracked independently (`observations` is present whenever at least one
+observation exists, even on rows with only `context_switch` or `wait_wakeup` and no `action`):
+
+- `actions`: calls and full input/uncached/cached/output sums per action label.
+- `context_switches`, `wait_wakeups`, `fact_revision_batches`, `tool_calls`, `native_paths`,
+  `repeat_calls_same_input`, `total_duration_ms` (sum of task durations, not wall-clock time).
+- `field_coverage`: when only some production records carry an optional field, reports
+  `{known, unknown, total}` so partial coverage is explicit instead of looking complete.

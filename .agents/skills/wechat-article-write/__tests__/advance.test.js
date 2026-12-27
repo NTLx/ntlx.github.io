@@ -54,8 +54,9 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     const write=action(f.ack(understand),"draft.write");
     expect(f.readState().last_complete_step).toBe(1);
     f.write("draft.md",draft.replace("95%","96%"));
-    const missing=blocked(f.ack(write));expect(missing.diagnostic.issues[0].text).toBe("96%");
+    const missing=f.ack(write);expect(missing.status).toBe("REVIEW_REQUIRED");expect(missing.diagnostic.issues[0].text).toBe("96%");
     f.write("draft.md",draft);
+    expect(f.ack(write,"--reviewed",missing.diagnostic.review_digest).status).toBe("REVIEW_REQUIRED");
     const editor=action(f.ack(write),"humanization.editorial-review");
     expect(f.readState().last_complete_step).toBe(2);
     expect(f.readState().allow_no_references).toBe(true);
@@ -65,12 +66,12 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(humanizer.action.editable_body).toBeTruthy();
     expect(readFileSync(humanizer.action.editable_body,"utf8")).not.toContain("title:");
     expect(action(f.run(),"humanization.humanize").action.editable_body).toBe(humanizer.action.editable_body);
-    // Zero changes are allowed. Coverage is checked by the freeze command itself.
-    f.write("understanding-brief.md",brief.replace("服务处理 95% 的请求","无关事实"));
+    // Zero changes are allowed. Malformed ledger still blocks.
+    f.write("understanding-brief.md",brief.replace(" ← 本地测试",""));
     const fail=blocked(f.ack(humanizer,"--through","humanization"));
-    expect(fail.failed_action).toBe("humanization.freeze");expect(f.readState().last_complete_step).toBe(2);
+    expect(fail.diagnostic.ok).toBe(false);expect(f.readState().last_complete_step).toBe(2);
     f.write("understanding-brief.md",brief);
-    const stopped=f.run("--handoff-after-freeze");
+    const stopped=f.ack(humanizer,"--handoff-after-freeze");
     expect(stopped.status,JSON.stringify(stopped)).toBe("HANDOFF_READY");
     expect(stopped.channels).toEqual([]);
     expect(f.readState().last_complete_step).toBe(3);

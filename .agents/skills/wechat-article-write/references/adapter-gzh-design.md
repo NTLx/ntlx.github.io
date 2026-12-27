@@ -70,11 +70,44 @@ emit theme-less read-only content blocks for the frozen source:
 bun run .agents/skills/wechat-article-write/scripts/wechat-content-blocks.mjs <date-slug> --json
 ```
 
-Each block carries a stable `index`, owning `section`, `type` (`heading`/`paragraph`/`list`/
-`code`/`table`/`quote`/`image`), literal `text`, `urls` (visible URLs), `hard_breaks`, and
-`lines` (source line range); code and image blocks also carry `code`/`image`. A standalone
-list link keeps its title and visible URL in the same list item with a hard break — do not
-read that as two lines of prose. These blocks are content only: the native gzh-design
-Skill still chooses theme, components, chapters and visual hierarchy, runs its own validator
-and preview, and returns the native HTML. The parent adapter never rewrites the finished
-output.
+Each block carries a stable `index`, owning `section` (and `substantive_section_index` + `section_role`
+aligned with the parity Gate: lead = 0, substantive H2 = 1..N, non-substantive tail such as
+参考资料 mapped explicitly), `type` (`heading`/`paragraph`/`list`/`code`/`table`/`quote`/`image`),
+literal `text` (syntax-only `> ` blockquote prefixes removed, literal `>` inside prose/code kept),
+`rows` for tables (2D array), `urls` (visible URLs), `hard_breaks`, and `lines` (absolute source line
+range); code and image blocks also carry `code`/`image`. A standalone list link keeps its title and
+visible URL in the same list item with a hard break — do not read that as two lines of prose.
+These blocks are content only: the native gzh-design Skill still chooses theme, components, chapters
+and visual hierarchy, runs its own validator and preview, and returns the native HTML. The parent
+adapter never rewrites the finished output.
+
+## Up-front theme requirements and mobile preview
+
+The controller emits `parent_theme_requirements` on `build.layout` at initial dispatch AND on repair.
+These are derived from the same rules `gzh-fidelity-lib.mjs` uses at finalize: numbered chapter markers
+(`01`, `02`) only when the selected theme's mapping requires them, `END` when its skeleton has it,
+`本文看点` guide only for themes defining it at `h2_count >= 3`, exact author signature and CTA from
+Parent `EXTEND.md`, and keyword underline CSS tokens + minimum count for that theme only. You do not
+need to read parent source code to discover these. Prefer the emitted `derive_argv` array after switching
+themes (switching is only allowed before a failed repair locks you to one theme) so paths with spaces never
+split; if using `derive_command` as a shell string, keep its single-quoted paths intact.
+
+HTML attributes must use ASCII quotes (`style="..."`), while visible text keeps its original punctuation
+and straight quotes. `<blockquote>` renders naturally without literal `>` prefixes; tables must preserve
+each row's label-to-value correspondence (native table or cards). Main compares all source rows,
+including period words and punctuation, against rendered labels, values, ordering and section placement.
+REVIEW_REQUIRED lists table locations even if all values appear. Matching values cannot prove correct
+binding. Fix swaps or omissions before acknowledging. Verify mobile readability separately.
+
+Optional read-only mobile viewport check on the generated native preview (uses Chrome DevTools
+`Emulation.setDeviceMetricsOverride` for a true 375/390 CSS px viewport, not the outer window size):
+
+```bash
+bun run .agents/skills/wechat-article-write/scripts/wechat-mobile-preview.mjs <preview.html> --out <post-dir>/.review-previews
+```
+
+It reports actual content root width, document scrollWidth, non-scrolling overflowing elements (local
+scrollable code containers excluded), unloaded images and screenshot paths; open the screenshots to
+confirm visual layout. When no Chrome/Chromium is available it returns `mode: "structural-only"` —
+report visual page review as NOT performed, never claim a screenshot review happened. Do not rewrite
+frozen source to eliminate native WARNINGs.
