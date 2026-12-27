@@ -15,7 +15,7 @@ import { resolveUpdateTarget, buildUpdateIdentity, updateIdentityProblem, existi
 import { extractPrimarySourceUrlsFromMaterials, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet } from "./source-provenance-lib.mjs";
 import { validateLeadPlacement, validateIllustratorCompletion, collectVisualImages, assertUsableRaster } from "./visual-draft-lib.mjs";
 import { extractBody, parseFrontmatter } from "./frontmatter-lib.mjs";
-import { registeredGzhThemes, describeGzhThemeRequirements } from "./gzh-fidelity-lib.mjs";
+import { registeredGzhThemes, describeGzhThemeRequirements, buildDeriveInvocation } from "./gzh-fidelity-lib.mjs";
 import { assertCoverPixelAspect } from "./image-asset-lib.mjs";
 import { syncCompressionResults, assessCompressionCandidates } from "./visual-asset-sync.mjs";
 import { acquireProcessLock,lockedSpawnSync as spawnSync } from "./process-lock-lib.mjs";
@@ -311,7 +311,6 @@ function absoluteWechatCapsule(base,raw){
   const c=JSON.parse(raw.trim().split("\n").at(-1));
   return {...c,input:resolve(base,"article-wechat.html"),cover:resolve(base,basename(c.cover))};
 }
-function shellQuote(s) { return "'" + String(s).replace(/'/gu, "'\\''") + "'"; }
 function recordHandoffCapsule(base, payload) {
   try {
     const line = JSON.stringify({ ts: new Date().toISOString(), event: "capsule-issued", workflow_revision: revision, ...payload }) + "\n";
@@ -400,8 +399,7 @@ function buildLayoutConstraints(base,cursor){
       note:"Derived from the same rules the parent finalize Gate checks (read-only, theme-scoped; does not replace native gzh-design recipe or native validator). Never mutate frozen source to silence WARNINGs.",
       ...(derived?{selected_theme:derived}:{}),
       derive_script:resolve(skillDir,"scripts/describe-gzh-theme.mjs"),
-      derive_argv:["bun","run",resolve(skillDir,"scripts/describe-gzh-theme.mjs"),"<theme-id>",sourceFile],
-      derive_command:`bun run ${shellQuote(resolve(skillDir,"scripts/describe-gzh-theme.mjs"))} ${shellQuote("<theme-id>")} ${shellQuote(sourceFile)}`,
+      ...buildDeriveInvocation("<theme-id>", sourceFile, resolve(skillDir,"scripts/describe-gzh-theme.mjs")),
     },
     read_only_checks:{
       mobile_preview:`bun run ${resolve(skillDir,"scripts/wechat-mobile-preview.mjs")} <preview-html> --out ${resolve(base,".review-previews")}`,

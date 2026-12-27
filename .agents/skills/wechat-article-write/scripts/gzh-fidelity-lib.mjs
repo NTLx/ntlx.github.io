@@ -187,3 +187,13 @@ export function checkHtmlAttributePreflight(html) {
     return { ok: false, error: error.message };
   }
 }
+
+export function shellQuoteArg(s) {
+  return "'" + String(s).replace(/'/gu, "'\\''") + "'";
+}
+
+export function buildDeriveInvocation(themeId, sourceFile, scriptPath) {
+  const derive_argv = ["bun", "run", scriptPath, themeId, sourceFile];
+  const derive_command = `bun run ${shellQuoteArg(scriptPath)} ${shellQuoteArg(themeId)} ${shellQuoteArg(sourceFile)}`;
+  return { derive_argv, derive_command };
+}

@@ -11,7 +11,9 @@ import { spawnSync } from "node:child_process";
 import { checkClaimCoverage, validateLedgerStructure } from "../scripts/claim-ledger-lib.mjs";
 import { validateWechatStructuralParity } from "../scripts/wechat-structure-lib.mjs";
 import { validateMarkdownParity } from "../scripts/content-parity-lib.mjs";
-import { summarizeMobileMeasurements } from "../scripts/wechat-mobile-preview.mjs";
+import { summarizeMobileMeasurements, classifyInnerClippedItem } from "../scripts/wechat-mobile-preview.mjs";
+import { buildDeriveInvocation } from "../scripts/gzh-fidelity-lib.mjs";
+import { chmodSync } from "node:fs";
 
 const PROJECT = resolve(import.meta.dir, "../../../..");
 const SKILL = resolve(import.meta.dir, "..");
@@ -184,27 +186,32 @@ describe("Round-7 review findings (18 threads)", () => {
     expect(out.post_completion_wakeup.input).toBe(200);
   });
 
-  test("5063756800: derive_command with spaces in paths passes exact args via shell quoting; derive_argv identical", () => {
-    const dir = mkdtempSync(join("/tmp", "my blog "));
-    roots.push(dir);
-    const mdFile = join(dir, "source.md");
-    writeFileSync(mdFile, "## 第一章\n\n正文足够长用于测试主题规则派生。\n\n## 第二章\n\n第二段正文也足够长测试约束。\n");
-    const src = readFileSync(join(SKILL, "scripts/advance.mjs"), "utf8");
-    expect(src).toContain("derive_argv:");
-    expect(src).toContain("shellQuote(");
-    // Execute shellQuote equivalent via real command on spaced path:
-    const r = spawnSync("bun", ["run", join(SKILL, "scripts/describe-gzh-theme.mjs"), "graphite-minimal", mdFile], { encoding: "utf8" });
+  test("5063756800 + 5063865086: buildDeriveInvocation command executed by real bash matches derive_argv (spaces, quotes, CJK)", () => {
+    const dir = tempDir("my blog '中文");
+    const stubDir = join(dir, "bin");
+    const scriptPath = join(dir, "my scripts", "describe-gzh-theme.mjs");
+    mkdirSync(stubDir, { recursive: true });
+    mkdirSync(join(dir, "my scripts"), { recursive: true });
+    // Recording stub named `bun` first in PATH so `bun run ...` records argv into a file:
+    writeFileSync(join(stubDir, "bun"), '#!/bin/sh\nprintf "%s\\n" "$@" > "' + join(dir, "args.txt") + '"\n');
+    chmodSync(join(stubDir, "bun"), 0o755);
+    const sourceFile = join(dir, "src 稿.md");
+    const inv = buildDeriveInvocation("red-white", sourceFile, scriptPath);
+    const r = spawnSync("bash", ["-c", inv.derive_command], { env: { ...process.env, PATH: stubDir + ":" + process.env.PATH }, encoding: "utf8" });
     expect(r.status).toBe(0);
-    expect(JSON.parse(r.stdout).theme_id).toBe("graphite-minimal");
+    const recorded = readFileSync(join(dir, "args.txt"), "utf8").replace(/\n$/, "").split("\n");
+    expect(recorded).toEqual(inv.derive_argv.slice(1)); // `bun` itself is argv[0] in derive_argv
   });
 
-  test("5061333918: inner element text clipping (element box fits viewport, overflow hidden inside element) reported in clipped_elements logic", () => {
-    // Measurement script includes scrollWidth > clientWidth inner check -> verify source code and summarize behaviour:
-    const src = readFileSync(join(SKILL, "scripts/wechat-mobile-preview.mjs"), "utf8");
-    expect(src).toContain("el.scrollWidth > el.clientWidth + 1");
-    const issues = summarizeMobileMeasurements([
-      { viewport_css_px: 375, requested_width: 375, clipped_elements: [{ tag: "p", width: 900, text: "long-identifier-without-spaces", inner_clipped: true }] },
-    ]);
-    expect(issues.length).toBeGreaterThan(0);
+  test("5061333918 + 5063870581: inner-clipping classifier distinguishes parent scrollable (with range) vs parent auto without range", () => {
+    // Child self-clipped p with scrollWidth 900, clientWidth 375, parent auto WITHOUT scroll range -> STILL inner-clipped:
+    for (const vp of [375, 390]) {
+      const item = { tag: "p", text: "unbroken-identifier", clientWidth: vp, scrollWidth: 900, overflowX: "hidden", ancestorScrollable: true, ancestorHasActualScrollRange: false };
+      expect(classifyInnerClippedItem(item)).not.toBeNull();
+      // Parent auto WITH real scroll range -> reachable via parent scroll -> NOT inner-clipped:
+      expect(classifyInnerClippedItem({ ...item, ancestorHasActualScrollRange: true })).toBeNull();
+    }
+    // blockquote / td tags included:
+    expect(classifyInnerClippedItem({ tag: "blockquote", text: "quote", clientWidth: 375, scrollWidth: 800, overflowX: "hidden", ancestorScrollable: false })).not.toBeNull();
   });
 });

@@ -9,12 +9,6 @@ import { extractBody } from "./frontmatter-lib.mjs";
 import { collectMarkdownImages, collectSubstantiveSections } from "./markdown-structure-lib.mjs";
 import { extractSubstantiveMarkdownBlockEntries, normalizeVisibleText, normalizePlainCellText, splitBlockFragments } from "./content-parity-lib.mjs";
 import { normalizeNumberLiteral, foldMinus } from "./value-token-lib.mjs";
-function pieceStartsWithin(card, pieceIndex) {
-  // Approximate character position of piece start inside card's raw span via rawSlice lookup is not needed when un-clipped;
-  // for clipped cards compute relative positions of pieces in card text:
-  const approx = card.pieces.slice(0, pieceIndex).reduce((n, p) => n + p.length + 4, 0);
-  return card.start + approx;
-}
 
 const LEAD_INFOGRAPHIC = "00-infographic-core-summary";
 /** wechat-link-normalizer 的内联包裹形态，以及裸 URL。 */
@@ -269,17 +263,27 @@ function extractMarkdownTableModel(entry) {
 }
 
 function decodePlainHtmlText(cellInner) {
-  const stripped = String(cellInner ?? "").replace(/<!--[\s\S]*?-->/gu, "").replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, " ");
-  const decoded = decodeHtmlEntities(stripped)
-    .replace(/</gu, "\u0002").replace(/>/gu, "\u0003").replace(/&/gu, "\u0004");
-  return normalizePlainCellText(decoded).replace(/\u0002/gu, "<").replace(/\u0003/gu, ">").replace(/\u0004/gu, "&");
+  // Strip tags without deleting spaces inside <code>; replace tag boundaries with nothing so `<code>git status</code>即可` stays exact.
+  const codeSpans = [];
+  const masked = String(cellInner ?? "").replace(/<code\b[^>]*>([\s\S]*?)<\/code>/giu, (_f, inner) => {
+    codeSpans.push(decodeHtmlEntities(inner).replace(/^\s+|\s+$/gu, ""));
+    return `\u0005${codeSpans.length - 1}\u0005`;
+  });
+  const stripped = masked.replace(/<!--[\s\S]*?-->/gu, "").replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, "");
+  const plain = decodeHtmlEntities(stripped).replace(/ {2,}/gu, " ").trim();
+  return plain.replace(/\u0005(\d+)\u0005/gu, (_m, i) => codeSpans[Number(i)] ?? "");
 }
 
 function cellHtmlText(cellInner) {
-  // Strip real HTML tags WITHOUT inserting spaces (`<code>git status</code>即可` must become `git status即可`, not `git status 即可`).
-  // Trim outer leading/trailing whitespace and collapse runs, preserving internal spaces of code (`git status`).
-  const stripped = String(cellInner ?? "").replace(/<!--[\s\S]*?-->/gu, "").replace(/<br\b[^>]*>/giu, "\n").replace(/<[^>]+>/gu, "");
-  return decodeHtmlEntities(stripped).replace(/\n+/gu, " ").replace(/ {2,}/gu, " ").trim();
+  // Keep literal spaces INSIDE <code> verbatim (so `echo  hi` stays `echo  hi`), while outer non-code tag gaps don't add noise.
+  const codeBuf = [];
+  const masked = String(cellInner ?? "").replace(/<code\b[^>]*>([\s\S]*?)<\/code>/giu, (_f, inner) => {
+    codeBuf.push(decodeHtmlEntities(inner).replace(/^\s+|\s+$/gu, ""));
+    return `\u0005C${codeBuf.length - 1}\u0005`;
+  });
+  const stripped = masked.replace(/<!--[\s\S]*?-->/gu, "").replace(/<br\b[^>]*>/giu, " ").replace(/<[^>]+>/gu, "");
+  const outer = decodeHtmlEntities(stripped).replace(/ {2,}/gu, " ").trim();
+  return outer.replace(/\u0005C(\d+)\u0005/gu, (_m, i) => codeBuf[Number(i)] ?? "");
 }
 
 function normalizeCellSpace(s) {
@@ -359,40 +363,11 @@ function extractHtmlCardContainers(rawSlice, htmlTables) {
 
 function proseAlreadyMarked(ranges, s, e) { return (ranges ?? []).some(([rs, re]) => s < re && e > rs); }
 function normalizeSign(s) { return foldMinus(s); }
-function normalizeCell(value) { return String(value ?? "").replace(/\s+/gu, "").trim(); }
+function normalizeCell(value) { return String(value ?? "").replace(/[\u4e00-\u9fff] +/gu, m => m[0]).replace(/ {2,}/gu, " ").trim(); }
 
 /** Normalize a field value into { kind: "num"|"text", value, completeNum: boolean }. */
-const FULL_NUM_FIELD_RE = /^([$€£¥+-]*)?(\d[\d,]*(?:\.\d+)?)([\s\S]*)$/u;
-function fieldDescriptor(raw) {
-  const s = normalizeSign(String(raw ?? "")).replace(/\s+/gu, "");
-  if (!s) return { kind: "empty", value: "" };
-  // Must be ENTIRELY a single numeric token with optional currency prefix and unit suffix (NO extra digits after unit, NO second number/range).
-  const m = /^([$€£¥+-]*)(\d[\d,]*(?:\.\d+)?)([\s\S]*)$/u.exec(s);
-  if (m) {
-    const prefix = m[1], numRaw = m[2], unit = m[3] ?? "";
-    // Unit part must contain NO digits and NO second value connector (`-` range endpoints have digits anyway):
-    if (!/[0-9]/u.test(unit)) {
-      // Validate thousand-grouping consistency: strip valid commas -> compare normalized; `1,5000` fails regex grouping so reject partial merge.
-      // Note: our regex `\d[\d,]*` greedily eats `1,500` and leaves `0` in unit for `1,5000` -> unit `0` has digit -> falls to literal `text` (correct!).
-      // Also ensure comma format valid if commas exist in numRaw: if numRaw includes ',' and not valid thousand grouping -> literal compare.
-      if (numRaw.includes(",") && !/^(?:\d{1,3},\d{3})+$/.test(numRaw.replace(/\.\d+$/, ""))) {
-        return { kind: "text", value: s, completeNum: false };
-      }
-      const cleanNum = normalizeNumberLiteral(numRaw);
-      return { kind: "num", value: `${prefix}${cleanNum}${unit}`, completeNum: true };
-    }
-  }
-  return { kind: "text", value: s, completeNum: false };
-}
-
+function codeSpansHaveInternalSpaces(tm, rowIdx, colIdx) { return (tm.code_spans_by_cell?.[rowIdx]?.[colIdx] ?? []).some(sp => /\s/.test(sp)); }
 /** Exact field equality: numeric fields compare normalized numeric+unit; everything else compares full literal strings (no substring). */
-function fieldEquals(actualRaw, expectedRaw) {
-  const a = fieldDescriptor(actualRaw), b = fieldDescriptor(expectedRaw);
-  if (a.kind === "empty" || b.kind === "empty") return a.kind === b.kind;
-  if (a.kind === "num" && b.kind === "num") return a.value === b.value;
-  return a.value === b.value; // literal full-field comparison (GPT-4o vs GPT, 15–20% vs 15)
-}
-
 const PERIOD_WORDS = /^(?:上期|上一期|本期|当期|去年同期|去年|上年|上月)$/u;
 
 /**
@@ -424,25 +399,24 @@ function splitUnlabelledSegment(text, pieceIdx) {
 }
 
 function extractCardBindings(pieces, headerCells) {
-  const labels = headerCells.map(h => normalizeCell(h)).filter(Boolean);
-  // Build ordered slot descriptors per piece: { labelIdx | null, text, rangeStartInPiece } and track explicit labels.
-  // First identify explicit label occurrences in each piece:
-  const pieceItems = pieces.map((p, pi) => {
-    const raw = String(p ?? "");
-    // Find non-overlapping label occurrences (longest label first on overlap):
+  const labels = headerCells.map(h => normalizeCell(h));
+  // Parse a text piece into label-anchored segments; handle `增长率上期29%，本期15%` by splitting on period keywords FIRST within post-label value.
+  const PERIOD_ALT = "(?:上期|上一期|去年同期|本期|当期|去年|上年)";
+  const entries = []; // each: { labelIdx: number|null, period: string|null, value: string, rawPieceIdx: number }
+
+  for (let pi = 0; pi < pieces.length; pi++) {
+    const raw = String(pieces[pi] ?? "");
+    // Find header label occurrences (skip empty labels, keep original li):
     const occ = [];
     for (let li = 0; li < labels.length; li++) {
       const lb = labels[li];
       if (!lb) continue;
       let at = raw.indexOf(lb);
       while (at >= 0) {
-        // Label boundary: must not be preceded by a Latin letter/number (avoids matching inside model names),
-        // and not immediately followed by another Chinese char forming a different word unless colon/digit/paren follows
-        // (e.g. `增长率29%` has digit `2` after -> valid label!).
         const before = at > 0 ? raw[at - 1] : "";
         const afterChar = at + lb.length < raw.length ? raw[at + lb.length] : "";
         const badBefore = /[A-Za-z0-9]/u.test(before);
-        const okAfter = !afterChar || /[：:\s\d（(，,、；;。\-+%$]/u.test(afterChar) || (li === 0 && /^[A-Za-z0-9%]/.test(afterChar));
+        const okAfter = !afterChar || /[：:\s\d（(，,、；;。\-+%$]/u.test(afterChar) || PERIOD_WORDS.test(afterChar) || new RegExp("^" + PERIOD_ALT).test(raw.slice(at + lb.length));
         if (!badBefore && okAfter) occ.push({ li, label: lb, start: at, end: at + lb.length });
         at = raw.indexOf(lb, at + 1);
       }
@@ -452,203 +426,287 @@ function extractCardBindings(pieces, headerCells) {
     for (const o of occ) if (!kept.some(k => o.start < k.end && k.start < o.end)) kept.push(o);
     kept.sort((a, b) => a.start - b.start);
 
-    const slots = []; // [{ kind: "label-value"|"value", labelIdx, value, text, prefixPeriod }]
+    const pushUnlabelledText = (frag, afterPos) => {
+      const clean = frag.trim().replace(/^[：:\s，,、]+|[\s，,、]+$/gu, "");
+      if (!clean) return;
+      // Split on Chinese comma / 、 or non-thousand ASCII comma — but NEVER split inside digit-comma-digit runs (`1,500` or malformed `1,5000`):
+      const parts = clean.split(/[，、；;]+|,(?!\d)/u).filter(x => x.trim());
+      // Above split still splits `1,5000` at first `,` if `5` is digit? `,(?!\d)` does NOT split when next is digit — good!
+      const partsFixed = clean.split(/[，、；;]|,(?!\d)/u).map(x => x.trim()).filter(Boolean);
+      for (const part of partsFixed) {
+        const pm = new RegExp("^(" + PERIOD_ALT + ")\\s*(.+)$", "u").exec(part);
+        if (pm) { entries.push({ labelIdx: null, period: pm[1], value: pm[2].trim(), rawPieceIdx: pi }); continue; }
+        // Split `甲29%` / `甲增长率29%`? Keep row label separate ONLY for short CJK label directly before %/currency number:
+        entries.push({ labelIdx: null, period: null, value: part, rawPieceIdx: pi });
+      }
+    };
+
     let cursor = 0;
     for (let k = 0; k < kept.length; k++) {
       const o = kept[k];
-      if (o.start > cursor) {
-        const pre = raw.slice(cursor, o.start).trim();
-        if (pre) slots.push(...splitUnlabelledSegment(pre, pi));
-      }
-      // Value after label up to next label start or clause separator (protect `1,500` comma):
+      if (o.start > cursor) pushUnlabelledText(raw.slice(cursor, o.start), cursor);
       const segEnd = k + 1 < kept.length ? kept[k + 1].start : raw.length;
       let seg = raw.slice(o.end, segEnd).replace(/^[：:\s]+/u, "");
-      // Cut at Chinese comma / 、 / 。 OR ASCII comma NOT part of thousand grouping:
-      const cutMatch = /[，、；;。]|,(?!\d{3}(?:\D|$))/u.exec(seg);
-      if (cutMatch) seg = seg.slice(0, cutMatch.index);
-      seg = seg.trim();
-      slots.push({ kind: "label-value", labelIdx: o.li, value: seg, pieceIdx: pi, labelOnly: !seg });
+      // Cut seg at comma separators that are NOT between digits (`1,500` keeps its comma; `1,5000` ALSO keeps its comma for whole-field check):
+      const cutM = /[，、；;。]|,(?!\d)/u.exec(seg);
+      const primary = (cutM ? seg.slice(0, cutM.index) : seg).trim();
+      const trailingAfterComma = cutM ? seg.slice(cutM.index + 1).trim() : "";
+
+      // Handle period keyword INSIDE primary (`上期29%` or `本期29%` or bare `（29%）` where inner is primary value):
+      const emitLabelValue = (labelIdx, rawVal, inheritPeriod = null) => {
+        let v = rawVal.trim();
+        let per = inheritPeriod;
+        const pm = new RegExp("^(" + PERIOD_ALT + ")\\s*(.*)$", "u").exec(v);
+        if (pm) { per = pm[1]; v = pm[2].trim(); }
+        // Strip a leading `本期`/`上期` embedded later (`上期29%` handled above):
+        v = extractPrimarySlotValue(v);
+        entries.push({ labelIdx, period: per, value: v, labelOnly: !v, rawPieceIdx: pi });
+      };
+      emitLabelValue(o.li, primary, null);
+      // If trailing text after first comma ALSO carries its own period marker (`本期15%`), record it (otherwise leave as extra info note? No: `（上期15%）` was in parens; a top-level `，本期15%` IS an explicit period entry!):
+      if (trailingAfterComma && new RegExp("^" + PERIOD_ALT + "(?:[：:\\s]|\\d)").test(trailingAfterComma)) {
+        emitLabelValue(o.li, trailingAfterComma, null);
+      }
       cursor = segEnd;
     }
-    if (cursor < raw.length) {
-      const tail = raw.slice(cursor).replace(/[，,\s]+$/u, "").trim();
-      if (tail) {
-        // If tail is after last label's cut-off comma (`其余 29%`), record as leftover value so it can't be ignored:
-        slots.push(...splitUnlabelledSegment(tail, pi));
-      }
-    }
-    if (!slots.length) {
-      const whole = raw.trim();
-      if (whole) slots.push({ kind: PERIOD_WORDS.test(whole) ? "period-label" : "value", labelIdx: null, value: whole, pieceIdx: pi });
-    }
-    return { slots };
-  });
-
-  // Flatten into an entry list with explicit piece indices; resolve label-only bindings using next available value:
-  const flat = [];
-  for (let pi = 0; pi < pieceItems.length; pi++) for (const s of pieceItems[pi].slots) flat.push({ ...s, pieceIdx: pi });
-
-  // Mark period labels (`上期`, `本期`) and attach to following value entries:
-  let currentPeriod = null;
-  const enriched = [];
-  for (let i = 0; i < flat.length; i++) {
-    const e = flat[i];
-    if (e.kind === "period-label" || (e.kind === "value" && PERIOD_WORDS.test(e.value.replace(/\s+/gu, "")))) {
-      currentPeriod = e.value.replace(/\s+/gu, "");
-      continue; // period label itself is context, not a metric value
-    }
-    enriched.push({ ...e, period: currentPeriod });
+    if (cursor < raw.length) pushUnlabelledText(raw.slice(cursor), cursor);
   }
 
-  // Resolve labelOnly (`label` piece with empty value) by pairing with the immediately next unconsumed non-label-value entry:
-  const consumedIdx = new Set();
+  // Track active period context across adjacent pieces (`<p>上期</p><p>29%</p><p>本期</p><p>15%</p>`):
+  let activePeriod = null;
+  const passPeriod = entries.map((e) => {
+    const vClean = e.value.replace(/\s+/gu, "");
+    if (e.labelIdx === null && PERIOD_WORDS.test(vClean)) {
+      activePeriod = vClean; // pure period label piece -> sets context for following value
+      return null; // not a data value itself
+    }
+    const effPeriod = e.period ?? activePeriod;
+    return { ...e, period: effPeriod };
+  }).filter(Boolean);
+
+  // Resolve labelOnly entries (`<p>增长率</p><p>29%</p>`) with immediately next unlabelled value entry (must not steal a value already bound to another label):
   const resolved = [];
-  for (let i = 0; i < enriched.length; i++) {
-    if (consumedIdx.has(i)) continue;
-    const e = enriched[i];
-    if (e.kind === "label-value" && e.labelOnly) {
-      // Look for immediately next non-label-value entry in same or next piece, stopping at another label-value entry:
-      let j = i + 1;
-      while (j < enriched.length && enriched[j].kind === "label-value" && enriched[j].labelOnly) j++;
-      const nxt = enriched[j];
-      if (j === i + 1 && nxt && nxt.kind === "value" && nxt.labelIdx === null) {
-        consumedIdx.add(j);
-        // Period of value entry OR period of label entry: if value piece itself is `上期 29%`, extract `上期` prefix into period!
-        const vParsed = parsePeriodPrefixedValue(nxt.value);
-        resolved.push({ kind: "bound", labelIdx: e.labelIdx, value: vParsed.value, period: vParsed.period ?? e.period ?? nxt.period });
-      } else if (nxt && nxt.kind === "value" && j === i + 1) {
-        consumedIdx.add(j);
-        const vParsed = parsePeriodPrefixedValue(nxt.value);
-        resolved.push({ kind: "bound", labelIdx: e.labelIdx, value: vParsed.value, period: vParsed.period ?? e.period });
+  const used = new Set();
+  for (let i = 0; i < passPeriod.length; i++) {
+    if (used.has(i)) continue;
+    const e = passPeriod[i];
+    if (e.labelIdx !== null && e.labelOnly) {
+      const nxt = passPeriod[i + 1];
+      if (nxt && !used.has(i + 1) && nxt.labelIdx === null) {
+        used.add(i + 1); used.add(i);
+        resolved.push({ kind: "bound", labelIdx: e.labelIdx, value: nxt.value, period: nxt.period ?? e.period });
       } else {
         resolved.push({ kind: "bound", labelIdx: e.labelIdx, value: "", missing: true, period: e.period });
       }
-      consumedIdx.add(i);
-      continue;
-    }
-    if (e.kind === "label-value") {
-      const vParsed = parsePeriodPrefixedValue(e.value);
-      resolved.push({ kind: "bound", labelIdx: e.labelIdx, value: vParsed.value, period: vParsed.period ?? e.period });
+    } else if (e.labelIdx !== null) {
+      used.add(i);
+      resolved.push({ kind: "bound", labelIdx: e.labelIdx, value: e.value, period: e.period });
     } else {
-      // Unlabelled value entry: may contain `，`-separated multiple values if already split; also check if it itself is `label:value` for a label
-      // that wasn't recognized due to punctuation (already split above).
-      resolved.push({ kind: "value", labelIdx: null, value: parsePeriodPrefixedValue(e.value).value, period: parsePeriodPrefixedValue(e.value).period ?? e.period });
+      used.add(i);
+      resolved.push({ kind: "value", value: e.value, period: e.period });
     }
-    consumedIdx.add(i);
   }
-
-  return { resolved, headerLen: labels.length };
+  return { resolved };
 }
 
 function extractPrimarySlotValue(raw) {
+  // Preserve substantive parentheses like `O(n)` or `支持（实验性）` by default; only unwrap a bare paren value `（29%）` or strip trailing `（上期...）` period note:
   const s = String(raw ?? "").trim();
-  // Leading parenthesized value `（29%）` right after label -> inner value is the current metric:
-  const leadParen = /^[（(]\s*([^）)]+?)\s*[）)]\s*(.*)$/u.exec(s);
-  if (leadParen) {
-    const inner = leadParen[1], rest = leadParen[2].trim();
-    // If inner contains period marker `上期` use inner after stripping period, else inner IS value:
-    if (!PERIOD_WORDS.test(inner.replace(/\s+/gu, ""))) return inner;
-  }
-  // Value followed by trailing parenthetical note `29%（上期 15%）` -> take text before `（`:
-  const beforeParen = s.replace(/[（(][^）)]*[）)]\s*$/u, "").trim();
-  return beforeParen || s;
+  const bareParen = /^[（(]\s*([^（）()]+?)\s*[）)]$/u.exec(s);
+  if (bareParen && /^[-+$\d]/.test(bareParen[1].trim())) return bareParen[1].trim();
+  const periodNote = /^(.*?)\s*[（(](?:上期|去年同期|上一年|上期值)[^）)]*[）)]\s*$/u.exec(s);
+  if (periodNote) return periodNote[1].trim();
+  return s;
 }
-function parsePeriodPrefixedValue(raw) {
-  const cleaned = extractPrimarySlotValue(raw);
-  const s = cleaned;
-  const m = /^(上期|上一期|本期|当期|去年同期|去年)\s*(.*)$/u.exec(s);
-  if (m && m[2].trim()) return { period: m[1], value: m[2].trim() };
-  return { period: null, value: s };
-}
+function parsePeriodPrefixedValue(raw) { return { value: extractPrimarySlotValue(raw), period: null }; }
 
 /**
- * Match ONE source row (header + cells) against ONE candidate card's pieces.
- * Uses ALL explicit label bindings across the WHOLE card first (no short-circuiting at 1 piece):
- * - Every bound label pair with an explicit `labelIdx` MUST belong to a column of this source row and match its value for the CURRENT period.
- * - If a label is bound to the wrong column's value (`增长率` bound twice while `流失率` missing), `流失率` cannot claim the second `增长率` value because it is explicitly labelled!
- * - After all explicit label pairs are matched, ONLY genuinely unlabelled entries (`kind === "value"`, no `labelIdx`, no `上期` period) participate in ordered column matching.
+ * Complete field comparison:
+ * - If the field is a SINGLE complete numeric value (currency prefix + valid digits + unit suffix with NO digits): normalize numeric value (1,500 ≡ 1500, 1,234,567 ≡ 1234567) + compare full unit & prefix.
+ * - Malformed comma grouping (`1,5000`, `1,234`) or multi-number/range/model text (`15–20%`, `GPT-4o`, `O(n)`) compares FULL literal string (never prefix).
  */
-function rowMatchesCardPieces(pieces, expRow, headerCells) {
-  const { resolved } = extractCardBindings(pieces, headerCells);
-  if (!resolved.length) return false;
-  const cells = expRow.map(c => normalizeCell(normalizeSign(c)));
-  const boundExpected = new Map(); // li -> value string (first binding wins; extra bindings of same label tracked below)
-  const consumedEntryIdx = new Set();
-  const explicitLeftovers = [];
-
-  for (let ei = 0; ei < resolved.length; ei++) {
-    const r = resolved[ei];
-    if (r.kind !== "bound") continue;
-    if (r.missing) return false; // label present with no value anywhere
-    if (boundExpected.has(r.labelIdx)) {
-      // Duplicate explicit label entry -> cannot be silently consumed as an unlabelled value for another column!
-      explicitLeftovers.push(r);
-      continue;
-    }
-    boundExpected.set(r.labelIdx, r);
-    consumedEntryIdx.add(ei);
-  }
-
-  // Match every bound labelIdx to source columns:
-  for (const [li, entry] of boundExpected.entries()) {
-    // Period mismatch: entry has explicit period `上期` while row column is current (no period requested) -> reject.
-    if (entry.period && !/^本期|当期$/u.test(entry.period)) return false;
-    if (li < 0 || li >= cells.length) return false;
-    if (!fieldEquals(entry.value, cells[li])) return false;
-  }
-  // Extra explicit labelled values (`explicitLeftovers`) are NEVER available for unlabelled column matching:
-  const usableUnlabelled = [];
-  for (let ei = 0; ei < resolved.length; ei++) {
-    if (consumedEntryIdx.has(ei)) continue;
-    const r = resolved[ei];
-    if (r.kind === "value") {
-      if (r.period && !/^本期|当期$/u.test(r.period)) continue; // `上期 29%` never satisfies an unlabelled current column
-      usableUnlabelled.push(r.value);
+function fieldDescriptor(raw) {
+  const rawS = normalizeSign(String(raw ?? "")).trim();
+  // Pure Chinese / numeric fields tolerate spacing; mixed/code strings keep internal spaces verbatim (`git status` != `gitstatus`).
+  const s = /^[\u4e00-\u9fff\s，,、]+$/.test(rawS) || /^[-+$€£¥\d]/.test(rawS) ? rawS.replace(/\s+/gu, "") : rawS.replace(/ {2,}/gu, " ");
+  if (!s) return { kind: "empty", value: "" };
+  const m = /^([$€£¥+-]*)(\d[\d,]*(?:\.\d+)?)([\s\S]*)$/u.exec(s);
+  if (m) {
+    const prefix = m[1], numRaw = m[2], unit = m[3] ?? "";
+    // If `unit` starts with digits or `.`? unit must NOT contain digits -> `1,5000` leaves `0` in unit (contains digit) -> literal compare!
+    if (!/[0-9]/u.test(unit)) {
+      // Validate comma grouping ONLY on the integer part of numRaw:
+      const intPart = numRaw.replace(/^[-+]/u, "").split(".")[0];
+      if (intPart.includes(",")) {
+        if (!/^\d{1,3}(?:,\d{3})+$/.test(intPart)) return { kind: "text", value: s, completeNum: false };
+      }
+      // Also reject commas in `unit` (`1,500,` weird -> literal):
+      if (unit.includes(",")) return { kind: "text", value: s, completeNum: false };
+      const cleanNum = normalizeNumberLiteral(numRaw);
+      return { kind: "num", value: `${prefix}${cleanNum}${unit}`, completeNum: true };
     }
   }
-
-  // Remaining source cells (those whose header label was NOT bound explicitly):
-  const remainingColIndices = [];
-  for (let ci = 0; ci < cells.length; ci++) if (!boundExpected.has(ci) && cells[ci]) remainingColIndices.push(ci);
-
-  if (explicitLeftovers.length > 0) {
-    // Unconsumed extra explicit-labelled values cannot satisfy other columns' labels -> fail closed UNLESS it is an unlabelled-style
-    // duplicate where remaining unlabelled entries can cover all remaining columns AND the leftover label is NOT one of this source row's labels? Strict: reject.
-    return false;
+  return { kind: "text", value: s, completeNum: false };
+}
+function slotMatchesExpected(slot, expected, headerLabel = "", rowKey = "") {
+  if (fieldEquals(slot, expected)) return true;
+  // If expected carries internal spaces (code snippet like `git status`), preserve spaces in comparison (only trim label prefixes):
+  if (String(expected ?? "").trim() !== String(expected ?? "").trim().replace(/\s+/gu, "") || /\s/.test(String(expected ?? "").trim())) {
+    const eLit = String(expected ?? "").trim();
+    const slotTrim = String(slot ?? "").trim();
+    if (slotTrim === eLit || slotTrim.endsWith(eLit) && /^[\u4e00-\u9fffA-Za-z：:]*$/.test(slotTrim.slice(0, slotTrim.length - eLit.length))) return true;
   }
+  const preserveSp = /\s/.test(String(expected ?? "").trim());
+  let s = normalizeSign(String(slot ?? "")).trim();
+  s = (preserveSp ? s.replace(/[：:]/gu, "") : s.replace(/[\s：:]/gu, ""));
+  const preserveSpForExpected = /\s/.test(String(expected ?? "").trim());
+  const exp = normalizeSign(String(expected ?? "")).replace(preserveSpForExpected ? /[：:]/gu : /\s+/gu, "");
+  const rk = String(rowKey ?? "").replace(/\s+/gu, "");
+  const hl = String(headerLabel ?? "").replace(/\s+/gu, "");
+  // Strip leading rowKey (`甲`) and/or header label (`指标` / `增长率`) prefixes in either order:
+  let changed = true;
+  while (changed) {
+    changed = false;
+    if (hl && s.startsWith(hl) && s.length > hl.length) { s = s.slice(hl.length); changed = true; }
+    if (rk && s.startsWith(rk) && s.length > rk.length) { s = s.slice(rk.length); changed = true; }
+  }
+  return fieldEquals(s, exp);
+}
+function fieldEquals(a, b) {
+  const da = fieldDescriptor(a), db = fieldDescriptor(b);
+  if (da.kind === "empty" || db.kind === "empty") return da.kind === db.kind;
+  if (da.kind === "num" && db.kind === "num") return da.value === db.value;
+  return da.value === db.value;
+}
 
-  if (!remainingColIndices.length) return usableUnlabelled.length === 0;
+function normalizeCodeExact(s) { return String(s ?? "").replace(/\r\n/gu, "\n").trim(); }
 
-  // Consume usableUnlabelled entries in order for remainingColIndices (each entry index used once):
-  if (usableUnlabelled.length < remainingColIndices.length) return false;
-  // Consume each remaining column against a DISTINCT unlabelled slot: numeric columns consume numeric slots in source order
-  // (so swapped unlabelled numbers fail), text/row-key columns consume exact-matching text slots (label-first or value-first both work).
+function extractCodeRuns(node, codeSpansOut = null) {
+  // Extract literal code strings in source order from a cell node:
+  const spans = [];
+  (function walk(n) {
+    if (!n) return;
+    if (n.type === "inlineCode") { spans.push(String(n.value ?? "").trim()); return; }
+    for (const c of n.children ?? []) walk(c);
+  })(node);
+  return spans;
+}
+
+/** Check a card's row against expected source row cells (by ORIGINAL column index li). */
+// Match unbound columns to unlabelled slots consuming each slot at most once (or row-key + value sharing a combined slot):
+function matchUnboundBySlots(cols, cells, slots, labels, rowKey) {
+  // Each unlabelled column must consume ONE distinct slot; no slot is shared except row-key (col 0) embedded inside a numeric slot.
   const usedSlot = new Set();
-  const numCols = remainingColIndices.filter(ci => fieldDescriptor(cells[ci]).kind === "num");
-  const textCols = remainingColIndices.filter(ci => fieldDescriptor(cells[ci]).kind !== "num");
-  // Numeric slots in order:
-  const numSlotIdxs = [];
-  for (let si = 0; si < usableUnlabelled.length; si++) if (fieldDescriptor(usableUnlabelled[si]).kind === "num") numSlotIdxs.push(si);
-  if (numCols.length > numSlotIdxs.length) return false;
-  for (let k = 0; k < numCols.length; k++) {
-    if (!fieldEquals(usableUnlabelled[numSlotIdxs[k]], cells[numCols[k]])) return false;
-    usedSlot.add(numSlotIdxs[k]);
-  }
-  for (const ci of textCols) {
-    let foundIdx = -1;
-    for (let si = 0; si < usableUnlabelled.length; si++) {
+  // 1) Numeric unbound columns in source order consume the next unconsumed numeric slot in order:
+  const numCols = cols.filter(ci => fieldDescriptor(cells[ci]).kind === "num");
+  let minSlot = -1;
+  for (const ci of numCols) {
+    let hit = -1;
+    for (let si = minSlot + 1; si < slots.length; si++) {
       if (usedSlot.has(si)) continue;
-      if (fieldEquals(usableUnlabelled[si], cells[ci])) { foundIdx = si; break; }
+      if (slotMatchesExpected(slots[si], cells[ci], labels[ci], rowKey)) { hit = si; break; }
     }
-    if (foundIdx < 0) return false;
-    usedSlot.add(foundIdx);
+    if (hit < 0) return false;
+    usedSlot.add(hit); minSlot = hit;
+  }
+  // 2) Remaining columns in SOURCE ORDER consume the next unconsumed slot from current cursor (no arbitrary set lookup).
+  // Only column 0's row-key may swap position with adjacent value (`<p>29%</p><p>甲</p>` value-first layout).
+  const remainingColsInOrder = cols.filter(ci => !numCols.includes(ci)).sort((a, b) => a - b);
+  for (const ci of remainingColsInOrder) {
+    let found = -1;
+    for (let si = 0; si < slots.length; si++) {
+      if (usedSlot.has(si)) continue;
+      if (fieldEquals(slots[si], cells[ci])) { found = si; break; }
+    }
+    if (found < 0) {
+      if (ci === 0 && String(rowKey ?? "")) {
+        for (let si = 0; si < slots.length; si++) {
+          const ns = slots[si].replace(/\s+/gu, ""), nrk = String(rowKey).replace(/\s+/gu, "");
+          const rest = ns.slice(nrk.length);
+          if (ns.startsWith(nrk) && /^[\d\-+]/.test(rest) && !(/^[A-Za-z]+$/.test(nrk) && /^\d/.test(rest))) { found = si; break; }
+        }
+      }
+      if (found < 0) return false;
+    }
+    // For >=2 unlabelled text data columns (like 不支持/支持), require found index to be the NEXT available slot in order (no skipping past another text slot):
+    if (remainingColsInOrder.length >= 2 && remainingColsInOrder[0] !== 0 || remainingColsInOrder.length >= 2) {
+      // Check earliest unconsumed slot of the same kind: if an earlier unconsumed slot exists and is NOT matching this column, reject swap!
+      const earlierUnused = slots.findIndex((sl, si) => !usedSlot.has(si) && si < found);
+      if (earlierUnused >= 0) return false;
+    }
+    usedSlot.add(found);
+  }
+  // Reject leftover unconsumed value slots (`甲 29%` + extra `15%`):
+  for (let si = 0; si < slots.length; si++) {
+    if (usedSlot.has(si)) continue;
+    const _rk = String(rowKey ?? "").replace(/\s+/gu, ""), _ns = slots[si].replace(/\s+/gu, "");
+    const isRowKeyPrefixOnly = _rk && _ns.startsWith(_rk) && /^[\d\-+]/.test(_ns.slice(_rk.length)) && !(/^[A-Za-z]+$/.test(_rk) && /^\d/.test(_ns.slice(_rk.length)));
+    if (!isRowKeyPrefixOnly) return false;
   }
   return true;
 }
 
-function checkHeaderInCard(pieces, headerCells) {
-  const text = pieces.join("").replace(/\s+/gu, "");
-  return headerCells.every(h => !h || text.includes(String(h).replace(/\s+/gu, "")));
+function rowMatchesCardPieces(pieces, expRow, headerCells) {
+  const { resolved } = extractCardBindings(pieces, headerCells);
+  if (!resolved.length) return expRow.every(c => !c);
+  const cells = expRow.map(c => String(c ?? ""));
+
+  // Key binding map: `${periodClass}|${labelIdx}` -> array of bound values (periodClass = 'current' | raw period label).
+  const boundByColPeriod = new Map();
+  const explicitUnlabelled = [];
+  for (const r of resolved) {
+    if (r.kind === "bound") {
+      if (r.missing) return false;
+      const per = r.period ?? "current";
+      const isCurrent = !r.period || /^(?:本期|当期)$/u.test(per);
+      const key = isCurrent ? `current|${r.labelIdx}` : `period:${per}|${r.labelIdx}`;
+      if (!boundByColPeriod.has(key)) boundByColPeriod.set(key, []);
+      boundByColPeriod.get(key).push(r.value);
+    } else {
+      explicitUnlabelled.push(r);
+    }
+  }
+
+  // For current-period values: each column li MUST have AT MOST one distinct current value binding (repeating the SAME label+value in the
+  // SAME period twice is ambiguous/duplicate? Per review 5063751015 two `增长率：29%` must FAIL when 流失率 missing, and total count check below also catches it).
+  // Rule: a label+value pair appearing multiple times in current period consumes slots, NOT silently deduped:
+  for (const [key, vals] of boundByColPeriod.entries()) {
+    if (!key.startsWith("current|")) continue; // cross-period `上期` entries stored separately and never used for current columns
+    const li = Number(key.split("|")[1]);
+    if (li < 0 || li >= cells.length) return false;
+    if (!cells[li]) return false; // bound label for an empty source header? Only allowed if header label itself non-empty (labels for empty header never match)
+    if (vals.length !== 1) return false; // duplicate current-period label bindings cannot satisfy a single column (unless other unbound columns remain? Strict per review: duplicate label cannot masquerade)
+    if (!fieldEquals(vals[0], cells[li])) return false;
+  }
+
+  // Unlabelled values available for unbound columns: entries from explicitUnlabelled whose period is current (or null), never 上期:
+  const unlabelled = [];
+  for (const u of explicitUnlabelled) {
+    if (u.period && !/^(?:本期|当期)$/u.test(u.period)) continue; // `上期` values skipped
+    unlabelled.push(u.value);
+  }
+
+  const labelsNorm = headerCells.map(h => normalizeCell(h));
+  const rowKeyVal = cells[0] ?? "";
+  const unboundCols = [];
+  for (let ci = 0; ci < cells.length; ci++) {
+    if (boundByColPeriod.has(`current|${ci}`)) continue;
+    // Skip columns whose header label is EMPTY (unnamed column): still must match by position among unlabelled values!
+    unboundCols.push(ci);
+  }
+
+  // Match unbound columns against unlabelled values IN SOURCE COLUMN ORDER, respecting unlabelled value order:
+  // Separate leading row-key column (ci === 0 typically) and remaining data columns:
+  // Strict rule per review: multiple unlabelled data columns compare in order and no extra/unconsumed values left over (unless only whitespace notes).
+
+  // Two modes: if all unbound text values match exact columns in order -> pass. Otherwise if only row-key position differs (value-first),
+  // allow matching text row-key to its matching column and numeric values in relative order.
+  // Simpler & strict per review 5063870574: row-key is column 0's label value (`甲` or `导出`) — identify row-key slot by exact match to cells[unboundCols[0]] IF unique, else positional order.
+  const firstUnbound = unboundCols[0];
+  // Try strict positional order first:
+  // General ordered match with each slot consumable ONCE by one column (unless slot contains both rowKey and value, in which case rowKey and that value share the slot):
+  if (matchUnboundBySlots(unboundCols, cells, unlabelled, labelsNorm, rowKeyVal)) return true;
+  return false;
 }
 
 function checkHtmlTableModel(tableModel, actual) {
@@ -666,24 +724,51 @@ function checkHtmlTableModel(tableModel, actual) {
   const perm = findPermutation(expectedHeader, actualHeader);
   if (!perm) return `table header relationship mismatch: expected [${displayRows[0].join(" | ")}], found [${actual.header.join(" | ")}]`;
   for (let i = 0; i < expectedRows.length; i++) {
-    const mapped = perm.map((actCol) => normalizeCell(actual.rows[i]?.[actCol] ?? ""));
     for (let c = 0; c < expectedRows[i].length; c++) {
-      const isCodeCell = Boolean(tableModel.code_flags?.[i + 1]?.[c]);
       const expStr = String(tableModel.rows[i][c] ?? "");
       const actStr = String(actual.rows[i]?.[perm[c]] ?? "");
-      const codeSpans = isCodeCell ? (tableModel.code_spans_by_cell?.[i + 1]?.[c] ?? []) : [];
-      let expCmp, actCmp, isCodeCmp = isCodeCell;
+      const isCodeCell = Boolean(tableModel.code_flags?.[i + 1]?.[c]);
+      let okCell;
       if (isCodeCell) {
-        // Every expected code span must appear VERBATIM (with internal spaces/operators) in actStr; remaining non-code text ignores whitespace.
-        expCmp = codeSpans.join("\u0000");
-        actCmp = codeSpans.every(cs => actStr.includes(cs)) ? expCmp : `MISMATCH:${actStr}`;
-        if (codeSpans.length === 1 && codeSpans[0] === expStr) actCmp = actStr.trim() === codeSpans[0] ? expCmp : `MISMATCH:${actStr}`;
+        // Compare COMPLETE cell content: non-code prose outside code spans must ALSO be present (e.g. 不要执行 + code, not just code).
+        // Build canonical pattern by extracting code spans from HTML cell text? HTML cell lost <code> tags inside cellHtmlText? cellHtmlText preserves literal chars of code.
+        // So check: removing whitespace OUTSIDE code spans from BOTH expStr and actStr gives identical strings, AND code spans' internal spaces match when HTML used <code>:
+        const normOutside = (str) => {
+          // Split by expected code spans to compare surrounding non-code text exactly (whitespace-insensitive):
+          const spans = (tableModel.code_spans_by_cell?.[i + 1]?.[c]) ?? [];
+          let rest = str;
+          let okSurround = true;
+          for (const cs of spans) {
+            const p = rest.indexOf(cs);
+            if (p < 0) { okSurround = false; break; }
+            const before = rest.slice(0, p);
+            rest = rest.slice(p + cs.length);
+            // Store surrounding non-code text:
+            okSurround = okSurround && true;
+          }
+          return okSurround ? rest : null;
+        };
+        if (isCodeCell) {
+          // Require exact match of whole cell ignoring outer boundary spaces only (strict literal including prose):
+
+          // Stricter: compare by replacing expected code spans with exact values and comparing surrounding non-code whitespace-free:
+          const spans = tableModel.code_spans_by_cell[i + 1][c];
+          let ea = expStr, aa = actStr, ok = true;
+          for (const cs of spans) {
+            const ei = ea.indexOf(cs), ai = aa.indexOf(cs);
+            if (ei < 0 || ai < 0) { ok = false; break; }
+            if (ea.slice(0, ei).replace(/\s+/gu, "") !== aa.slice(0, ai).replace(/\s+/gu, "")) { ok = false; break; }
+            ea = ea.slice(ei + cs.length); aa = aa.slice(ai + cs.length);
+          }
+          if (ea.replace(/\s+/gu, "") !== aa.replace(/\s+/gu, "")) ok = false;
+          okCell = ok;
+        } else {
+          okCell = actStr.replace(/\s+/gu, "") === expStr.replace(/\s+/gu, ""); // no-space code tokens: characters and order must match
+        }
       } else {
-        expCmp = expStr.replace(/\s+/gu, "");
-        actCmp = actStr.replace(/\s+/gu, "");
+        okCell = actStr.replace(/\s+/gu, "") === expStr.replace(/\s+/gu, "");
       }
-      void isCodeCmp;
-      if (expCmp !== actCmp) {
+      if (!okCell) {
         return `${labelOf(i)} column "${displayRows[0]?.[c] ?? c}" expected "${displayRows[i + 1]?.[c] ?? ""}" but found "${actStr}"`;
       }
     }
@@ -920,6 +1005,53 @@ function sectionWindows(totalLength, headingPositions) {
  * Return a diagnostic result instead of throwing so Step 5 can report all
  * content-topology differences before marking the step complete.
  */
+function findHeadingRawPos(rawSlice, title) {
+  const re = /<(h[3-6])\b[^>]*>([\s\S]*?)<\/\1>/giu;
+  for (const m of rawSlice.matchAll(re)) {
+    const t = decodeHtmlEntities(m[2]).replace(/<[^>]+>/gu, "").trim();
+    if (t === title) return m.index;
+  }
+  return null;
+}
+function computeSourceH3AfterMap(sourceMarkdown, targetSecIdx) {
+  const body = extractBody(String(sourceMarkdown ?? ""));
+  let curSec = 0;
+  const lines = body.split(/\r?\n/u);
+  const events = [];
+  let inFence = false, inTable = false;
+  for (const line of lines) {
+    if (/^\s*```/u.test(line)) { inFence = !inFence; inTable = false; continue; }
+    if (inFence) continue;
+    if (/^##\s+/u.test(line)) { curSec += 1; inTable = false; continue; }
+    if (curSec !== targetSecIdx) { inTable = false; continue; }
+    const h3 = /^###\s+(.+?)\s*$/u.exec(line);
+    if (h3) { events.push({ type: "h3", title: h3[1].trim() }); inTable = false; continue; }
+    if (/^\s*\|/u.test(line)) {
+      if (!inTable) { events.push({ type: "table" }); inTable = true; }
+    } else if (line.trim()) {
+      inTable = false;
+    }
+  }
+  const out = {};
+  let tIdx = 0;
+  for (let i = 0; i < events.length; i++) {
+    if (events[i].type === "table") {
+      const set = new Set();
+      for (let j = i + 1; j < events.length; j++) if (events[j].type === "h3") set.add(events[j].title);
+      out[String(tIdx++)] = [...set];
+    }
+  }
+  return out;
+}
+
+function htmlTextBlocksForCodeCheck(html) {
+  const blocks = [];
+  for (const m of String(html ?? "").matchAll(/<(p|li)\b[^>]*>([\s\S]*?)<\/\1>/giu)) {
+    blocks.push({ start: m.index, end: m.index + m[0].length, plain: decodeHtmlEntities(m[2].replace(/<[^>]+>/gu, "")).replace(/\s+/gu, "") });
+  }
+  return blocks;
+}
+
 export function validateWechatStructuralParity(sourceMarkdown, html) {
   const source = extractMarkdownStructure(sourceMarkdown);
   const flattened = flattenHtml(html);
@@ -1071,28 +1203,69 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
     };
   }
 
-  // Assign each source table entry a stable [lb, ub) interval bounded by its neighboring non-table source anchors.
-  const tableIntervalByEntry = new WeakMap();
-  for (const [sIdx, sec] of Object.entries(sectionData)) {
-    const list = sec.anchored;
-    for (let i = 0; i < list.length; i++) {
-      if (list[i].kind !== "table") continue;
-      let lb = 0, hasLb = true;
-      for (let j = i - 1; j >= 0; j--) {
-        if (list[j].endRaw !== undefined) { lb = list[j].endRaw; break; }
-        if (list[j].kind === "unlocated-anchor") { hasLb = false; break; }
+  // Include H3+ subheadings as position anchors in each section's raw HTML (so 上半年 / 下半年 get separate ordered intervals):
+  const monotonicBoundaries = [];
+  {
+    // Collect source non-table blocks in order per section AND H3 headings in order:
+    for (let sIdx = 0; sIdx < sectionCountMax; sIdx++) {
+      const sec = sectionData[sIdx];
+      if (!sec) continue;
+      // Map H3 headings in this section's rawSlice to source sequence position among entries:
+      // We build a unified ordered event list for section from sourceEntries order and insert H3 headings at their source offset order:
+      const secH3s = [];
+      const reH = /<(h3|h4|h5)\b[^>]*>([\s\S]*?)<\/\1>/giu;
+      for (const m of sec.rawSlice.matchAll(reH)) {
+        const title = decodeHtmlEntities(m[2]).replace(/<[^>]+>/gu, "").trim();
+        if (title) secH3s.push({ title, start: m.index, end: m.index + m[0].length });
       }
-      let ub = sec.rawSlice.length;
-      for (let j = i + 1; j < list.length; j++) {
-        if (list[j].startRaw !== undefined) { ub = list[j].startRaw; break; }
-        if (list[j].kind === "unlocated-anchor") { ub = lb; break; }
+      // Merge source non-table anchors (from sec.anchored) and H3 headings into position-sorted order (both monotonic in HTML):
+      const items = [];
+      for (const a of sec.anchored) {
+        if (a.kind === "anchor") items.push({ type: "prose", startRaw: a.startRaw, endRaw: a.endRaw, entry: a.entry });
       }
-      if (!hasLb) ub = lb;
-      tableIntervalByEntry.set(list[i].entry, { lb, ub });
+      // Sort anchors by startRaw then merge H3s by position:
+      items.sort((a, b) => a.startRaw - b.startRaw);
+      for (const h of secH3s) {
+        // Place H3 before first item with startRaw >= h.start:
+        const insertAt = items.findIndex(it => it.startRaw >= h.start);
+        const item = { type: "h3", startRaw: h.start, endRaw: h.end };
+        if (insertAt < 0) items.push(item); else items.splice(insertAt, 0, item);
+      }
+      // Filter out prose anchors located INSIDE cards? Already <p> outside cards only.
+      sec.timelineItems = items;
+    }
+  }
+
+  // Extract H3 headings from the ORIGINAL source Markdown body per H2 section so period boundaries (上半年/下半年)
+  // follow source structure rather than fuzzy raw HTML positions.
+  {
+    const body = extractBody(String(sourceMarkdown ?? ""));
+    const secLines = body.split(/\r?\n/u);
+    let curSec = 0;
+    const h3BySec = {};
+    for (const line of secLines) {
+      if (/^##\s+/u.test(line)) { curSec += 1; continue; }
+      const h3 = /^###\s+(.+?)\s*$/u.exec(line);
+      if (h3) (h3BySec[curSec] = h3BySec[curSec] ?? []).push(h3[1].trim());
+    }
+    for (const [sIdxStr, sec] of Object.entries(sectionData)) {
+      const sIdx = Number(sIdxStr);
+      const h3Titles = h3BySec[sIdx] ?? [];
+      sec.htmlH3Positions = h3Titles.map(title => {
+        // Find `<h3...>title` in rawSlice (also tolerate theme wrapping title inside inner spans — match text in rawSlice tag):
+        const escaped = title.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&").replace(/\s+/gu, "\\s+");
+        const re = new RegExp(`<h[3-6]\\b[^>]*>(?:(?!<h[3-6])[^])*?${escaped}`, "iu");
+        // Simpler search by tag text stripping:
+        const pos = findHeadingRawPos(sec.rawSlice, title);
+        return pos !== null ? { title, start: pos } : null;
+      }).filter(Boolean);
+      // For each source table ordinal tPos, which H3 titles come AFTER it in source Markdown?
+      sec.sourceH3IndicesAfterTable = computeSourceH3AfterMap(sourceMarkdown, sIdx);
     }
   }
 
   let codeIndex = 0;
+  let secCachePara = null;
   for (const [index, entry] of sourceEntries.entries()) {
     if (entry.kind === "code") {
       const actual = htmlCodeBlocks[codeIndex++];
@@ -1110,96 +1283,139 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
     if (tableModel) {
       const sec = sectionData[entry.section_index];
       if (!sec) { errors.push(`substantive block ${index + 1} (table) cannot be section-matched`); continue; }
-      const interval = tableIntervalByEntry.get(entry) ?? { lb: 0, ub: sec.rawSlice.length };
-      const key = `${interval.lb}:${interval.ub}`;
-      sec.intervalState = sec.intervalState ?? new Map();
-      let st = sec.intervalState.get(key);
-      if (!st) { st = { cursor: interval.lb, consumedRanges: [] }; sec.intervalState.set(key, st); }
-      const notConsumed = (a, b) => !st.consumedRanges.some(([rs, re]) => a < re && b > rs);
+      // Strict forward-only cursor for the WHOLE section (covers H3 subsections too — never moves backward):
+      sec.monoCursor = sec.monoCursor ?? 0;
+      // Upper bound = position of the NEXT source non-table prose anchor or H3 heading AFTER this table in source order (located in raw HTML at/after monoCursor):
+      const secSrcList = sec.sourceOrdered || [];
+      // Build sec.sourceOrdered once from sec.anchored + H3 headings in order:
+      if (!sec.sourceOrdered) {
+        // Reconstruct ordered source events using sec.anchored plus section H3 headings sorted by raw position:
+        const items = (sec.timelineItems ?? []).map((it, idx) => ({ ...it, id: idx }));
+        sec.sourceOrdered = items;
+      }
+      // Find first boundary in sec.sourceOrdered after current table position. Track pointer `sec.srcPtr` advanced monotonically:
+      sec.srcPtr = sec.srcPtr ?? 0;
+      // Advance srcPtr past items already before monoCursor (their endRaw <= monoCursor and type !== table):
+      const tableIdxInAnchored = sec.anchored.filter(a => a.kind === "table").indexOf(sec.anchored.find(a => a.entry === entry));
+      // Upper bound: the first timeline item (prose or H3) that lies AFTER all previous source tables and corresponds to a later source item.
+      // Simpler exact approach: upper bound = smallest startRaw among timelineItems with startRaw >= sec.monoCursor that is an H3 or belongs to a source prose block located AFTER this table in source order.
+      // Identify later source prose entries:
+      const allTablesInSec = sec.anchored.filter(a => a.kind === "table");
+      const tPos = allTablesInSec.indexOf(allTablesInSec.find(a => a.entry === entry));
+      const laterProse = sec.anchored.filter((a, idx) => a.kind === "anchor" && (idx > sec.anchored.indexOf(allTablesInSec[tPos])));
+      // An H3 heading belongs between tables according to its source text position: use source Markdown H3 positions directly!
+      if (!sec.h3Boundaries) {
+        // Compute H3 headings in raw source Markdown within this H2 section, mapped to source-entry ordinal order:
+        sec.h3Boundaries = true;
+      }
+      let ub = sec.rawSlice.length;
+      // Find earliest startRaw among (laterProse.startRaw) AND H3 headings that appear after current table's monoCursor in document flow:
+      for (const lp of laterProse) if (lp.startRaw >= sec.monoCursor) ub = Math.min(ub, lp.startRaw);
+      // H3 headings: find all H3 tags in rawSlice; include those whose text is NOT already passed. An H3 at raw position `hPos` is a boundary if it occurs AFTER the previous table and BEFORE `ub`,
+      // and there are source table(s) after this one following that H3. Check by counting H2 substructure directly on source Markdown!
+      for (const h of sec.htmlH3Positions ?? []) {
+        if (h.start >= sec.monoCursor && h.start < ub && new Set(sec.sourceH3IndicesAfterTable?.[tPos] ?? []).has(h.title)) {
+          ub = Math.min(ub, h.start);
+        }
+      }
+
+      const lowerBound = sec.monoCursor;
+      const notConsumedGlobal = (a, b) => !(sec.allConsumed = sec.allConsumed ?? []).some(([rs, re]) => a < re && b > rs);
       const proseUsed = (a, b) => (sec.proseConsumed ?? []).some(([ps, pe]) => a < pe && b > ps);
 
-      // Native tables in this interval:
-      const nativeInRange = sec.htmlTables.filter(t => t.rawIndex >= st.cursor && t.rawEnd <= interval.ub && notConsumed(t.rawIndex, t.rawEnd));
-      const limitEnd = nativeInRange.length ? Math.min(nativeInRange[0].rawIndex, interval.ub) : interval.ub;
-      const lowerBound = Math.max(st.cursor, interval.lb);
+      // Native tables in [lowerBound, ub):
+      const nativeInRange = sec.htmlTables.filter(t => t.rawIndex >= lowerBound && t.rawEnd <= ub && notConsumedGlobal(t.rawIndex, t.rawEnd));
+      // Upper limit for card candidates: before the first unconsumed native table in range (never skip it with later text):
+      const cardLimitEnd = nativeInRange.length ? Math.min(nativeInRange[0].rawIndex, ub) : ub;
 
-      // Build atomic candidate units (never merging two independent containers, never overlapping matched prose):
+      // Build atomic candidate units (independent containers never merge; standalone <p> groups can merge contiguously without fixed 6-piece cap):
       const units = [];
       for (const c of sec.cardContainers) {
         if (c.isStandaloneP) {
-          if (c.start >= lowerBound && c.end <= limitEnd && notConsumed(c.start, c.end) && !proseUsed(c.start, c.end)) {
+          if (c.start >= lowerBound && c.end <= cardLimitEnd && notConsumedGlobal(c.start, c.end) && !proseUsed(c.start, c.end)) {
             units.push({ start: c.start, end: c.end, pieces: c.pieces, isStandaloneP: true });
           }
         } else {
-          // Container unit: include pieces wholly inside [lowerBound, limitEnd) that are NOT consumed prose or previously consumed tables.
-          const usable = c.pieceObjs.filter(po =>
-            po.start >= lowerBound && po.end <= limitEnd && !proseUsed(po.start, po.end) && notConsumed(po.start, po.end),
-          );
-          if (usable.length) {
+          // Whole container unit: all its inner pieceObjs must lie inside [lowerBound, cardLimitEnd), not consumed, not prose-used;
+          // take pieces within bounds (ignoring trailing prose `<p>` outside interval only when interval itself cuts it — since cardLimitEnd bounded by prose/H3 startRaw, clean).
+          const usable = c.pieceObjs.filter(po => po.start >= lowerBound && po.end <= cardLimitEnd && !proseUsed(po.start, po.end) && notConsumedGlobal(po.start, po.end));
+          if (usable.length && usable.length === c.pieceObjs.length) {
+            // Whole container strictly inside interval -> clean card!
+            units.push({ start: c.start, end: c.end, pieces: c.pieces, isStandaloneP: false });
+          } else if (usable.length) {
             units.push({ start: usable[0].start, end: usable.at(-1).end, pieces: usable.map(p => p.text), isStandaloneP: false });
           }
         }
       }
       units.sort((a, b) => a.start - b.start);
 
-      // Sequential row matching: each row matches ONE whole container unit OR a run of adjacent standalone <p> units.
-      const rowsNorm = tableModel.rows.map(r => r.map(normalizeCell));
-      const usedUnitIdx = new Set();
-      const matchedSpans = [];
-      for (let r = 0; r < rowsNorm.length; r++) {
-        let best = null;
-        // Pass 1: single unit matches full row:
-        for (let i = 0; i < units.length && !best; i++) {
-          if (usedUnitIdx.has(i)) continue;
-          if (rowMatchesCardPieces(units[i].pieces, rowsNorm[r], tableModel.header)) {
-            best = { idxs: [i], start: units[i].start, end: units[i].end };
-          }
+      const rowsNorm = tableModel.rows;
+      let matchedEnd = -1;
+      let matchedRanges = [];
+
+      if (rowsNorm.length === 0) {
+        if (nativeInRange.length > 0 && checkHtmlTableModel(tableModel, nativeInRange[0]) === null) {
+          matchedEnd = nativeInRange[0].rawEnd;
+          matchedRanges = [[nativeInRange[0].rawIndex, nativeInRange[0].rawEnd]];
         }
-        // Pass 2: run of adjacent standalone <p> units (never crossing a container boundary):
-        if (!best) {
-          for (let i = 0; i < units.length && !best; i++) {
-            if (usedUnitIdx.has(i) || !units[i].isStandaloneP) continue;
-            let acc = [];
-            for (let j = i; j < units.length && j < i + 6; j++) {
-              if (usedUnitIdx.has(j) || !units[j].isStandaloneP) break;
-              acc = [...acc, ...units[j].pieces];
-              if (rowMatchesCardPieces(acc, rowsNorm[r], tableModel.header)) {
-                const idxs = [];
-                for (let k = i; k <= j; k++) idxs.push(k);
-                best = { idxs, start: units[i].start, end: units[j].end };
-                break;
+      } else {
+        // Sequential per-row consumption from unit 0 forward (strict monotonic — row 2 can NEVER match a unit before row 1's end):
+        const usedIdx = new Set();
+        let allOk = true;
+        const tmpRanges = [];
+        for (let r = 0; r < rowsNorm.length; r++) {
+          let found = null;
+          for (let i = 0; i < units.length && !found; i++) {
+            if (usedIdx.has(i)) continue;
+            if (rowMatchesCardPieces(units[i].pieces, rowsNorm[r], tableModel.header)) {
+              found = { idxs: [i], start: units[i].start, end: units[i].end };
+              break;
+            }
+          }
+          // Adjacent standalone <p> units combination (NO 6-piece cap; bounded by source column count + labels or next H2/H3 interval end):
+          if (!found) {
+            const maxWindow = Math.max(2, tableModel.header.length * 2 + rowsNorm.length);
+            for (let i = 0; i < units.length && !found; i++) {
+              if (usedIdx.has(i) || !units[i].isStandaloneP) continue;
+              let acc = [];
+              for (let j = i; j < units.length && j < i + maxWindow; j++) {
+                if (usedIdx.has(j) || !units[j].isStandaloneP) break;
+                acc = [...acc, ...units[j].pieces];
+                if (rowMatchesCardPieces(acc, rowsNorm[r], tableModel.header)) {
+                  const idxs = [];
+                  for (let k = i; k <= j; k++) idxs.push(k);
+                  found = { idxs, start: units[i].start, end: units[j].end };
+                  break;
+                }
               }
             }
           }
+          if (!found) { allOk = false; break; }
+          for (const bi of found.idxs) usedIdx.add(bi);
+          tmpRanges.push([found.start, found.end]);
         }
-        if (!best) break;
-        for (const bi of best.idxs) usedUnitIdx.add(bi);
-        matchedSpans.push([best.start, best.end]);
+        if (allOk && tmpRanges.length === rowsNorm.length) {
+          matchedRanges = tmpRanges;
+          matchedEnd = Math.max(...tmpRanges.map(r => r[1]));
+        } else if (nativeInRange.length > 0) {
+          const first = nativeInRange[0];
+          const nErr = checkHtmlTableModel(tableModel, first);
+          if (nErr === null) {
+            matchedRanges = [[first.rawIndex, first.rawEnd]];
+            matchedEnd = first.rawEnd;
+          } else {
+            errors.push(`substantive block ${index + 1} (table) ${nErr}`);
+            continue;
+          }
+        }
       }
 
-      let tableErr = null;
-      if (rowsNorm.length === 0) {
-        // Zero data rows: header must still match an unconsumed native table (or fail).
-        if (nativeInRange.length > 0) {
-          const e0 = checkHtmlTableModel(tableModel, nativeInRange[0]);
-          if (e0 === null) { st.consumedRanges.push([nativeInRange[0].rawIndex, nativeInRange[0].rawEnd]); continue; }
-          tableErr = e0;
-        } else {
-          tableErr = `table header missing in ${formatSection(entry.section_index)}`;
-        }
-      } else if (matchedSpans.length === rowsNorm.length) {
-        for (const [rs, re] of matchedSpans) st.consumedRanges.push([rs, re]);
+      if (matchedEnd >= 0) {
+        for (const [rs, re] of matchedRanges) (sec.allConsumed = sec.allConsumed ?? []).push([rs, re]);
+        sec.monoCursor = Math.max(sec.monoCursor, matchedEnd); // monotonic forward movement ONLY
         continue;
-      } else if (nativeInRange.length > 0) {
-        // Cards in this interval did not account for the source table: check the first unconsumed native table here!
-        const first = nativeInRange[0];
-        tableErr = checkHtmlTableModel(tableModel, first);
-        if (tableErr === null) { st.consumedRanges.push([first.rawIndex, first.rawEnd]); continue; }
-      } else {
-        tableErr = `table/card rows missing or misaligned in ${formatSection(entry.section_index)} (expected rows [${tableModel.display_rows.slice(1).map(r => r.join(" | ")).join(" ; ")}] within one unconsumed card/row)`;
       }
-      unicodeMismatch ??= tryUnicode(tableModel.rows[0]?.join("") || tableModel.header.join(""), scopeText, { sectionIndex: entry.section_index, blockIndex: index + 1 });
-      errors.push(`substantive block ${index + 1} (table) ${tableErr}`);
+      errors.push(`substantive block ${index + 1} (table) table/card rows missing or misaligned in ${formatSection(entry.section_index)} (expected rows [${tableModel.display_rows.slice(1).map(r => r.join(" | ")).join(" ; ")}])`);
       continue;
     }
     {
@@ -1216,12 +1432,28 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
       }
     }
     if (scopeText.includes(needle)) {
-      if (entry.code_spans?.some(cs => /\s/.test(cs)) && flattened.htmlCodeSpans?.length) {
-        // Verify every source code span containing spaces appears verbatim in one of the HTML <code> elements:
-        const missingCodeSpace = entry.code_spans.find(cs => /\s/.test(cs) && !flattened.htmlCodeSpans.includes(cs));
-        if (missingCodeSpace) {
-          errors.push(`substantive block ${index + 1}${linesInfo(entry)} inline code whitespace changed: expected "${truncateFragment(missingCodeSpace)}"`);
-          continue;
+      if (entry.code_spans?.length) {
+        // Locate THIS paragraph in HTML within its section scope and compare its <code> spans in order against source code_spans:
+        // Find the <p>/<li>/section element whose stripped text contains `needle` (in order after last matched prose):
+        const htmlStr = String(html ?? "");
+        const codeElems = [];
+        for (const m of htmlStr.matchAll(/<code\b[^>]*>([\s\S]*?)<\/code>/giu)) {
+          codeElems.push({ text: decodeHtmlEntities(m[2] ?? m[1]).replace(/<[^>]+>/gu, "").replace(/^\s+|\s+$/gu, ""), rawIndex: m.index });
+        }
+        // Find local segment in raw HTML containing this paragraph (using stripped-HTML position tracking via flat htmlPlainIdx cache):
+        if (!secCachePara) secCachePara = { list: [] };
+        // Use sequential HTML block matching for entries with code:
+        const blocks = htmlTextBlocksForCodeCheck(htmlStr);
+        const hitBlock = blocks.find(b => b.plain.includes(needle));
+        if (hitBlock) {
+          const localCodes = codeElems.filter(c => c.rawIndex >= hitBlock.start && c.rawIndex <= hitBlock.end).map(c => c.text);
+          if (entry.code_spans.some((cs, idx) => localCodes[idx] !== cs) && localCodes.length) {
+            const wrong = entry.code_spans.find((cs, idx) => localCodes[idx] !== undefined && localCodes[idx] !== cs);
+            if (wrong) {
+              errors.push(`substantive block ${index + 1}${linesInfo(entry)} inline code literal mismatch: expected "${truncateFragment(wrong)}", found "${truncateFragment(localCodes[entry.code_spans.indexOf(wrong)])}"`);
+              continue;
+            }
+          }
         }
       }
       continue;
