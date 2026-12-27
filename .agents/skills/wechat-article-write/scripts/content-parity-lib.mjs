@@ -93,7 +93,24 @@ function decodeEntitiesHtml(v) {
   return String(v ?? "").replace(/&nbsp;/giu, " ").replace(/&amp;/giu, "&").replace(/&lt;/giu, "<").replace(/&gt;/giu, ">").replace(/&quot;/giu, '"').replace(/&#39;/gu, "'");
 }
 
-export function astTableCellText(node) {
+function linkDestinationOf(n, definitions) {
+  if (n.type === "link") return n.url ?? "";
+  if (n.type === "linkReference") {
+    const key = String(n.identifier ?? n.label ?? "").trim().toLowerCase();
+    return definitions?.get(key)?.url ?? n.url ?? "";
+  }
+  return null;
+}
+
+function collectLinkDefinitions(tree) {
+  const map = new Map();
+  for (const n of tree?.children ?? []) {
+    if (n.type === "definition") map.set(String(n.identifier ?? "").trim().toLowerCase(), n);
+  }
+  return map;
+}
+
+export function astTableCellText(node, definitions = null) {
   function collect(n) {
     if (!n) return "";
     if (n.type === "inlineCode") return String(n.value ?? "");
@@ -101,9 +118,10 @@ export function astTableCellText(node) {
     if (n.type === "text") return n.value ?? "";
     if (n.type === "break") return " ";
     if (n.type === "image") return "";
-    if (n.type === "link") {
+    const dest = linkDestinationOf(n, definitions);
+    if (dest !== null) {
       const label = (n.children ?? []).map(collect).join("");
-      const url = n.url ?? "";
+      const url = dest;
       if (!url || label.trim() === url) return url || label;
       return `${label}（链接：${url}）`;
     }
@@ -129,25 +147,26 @@ function nodeHasInlineCode(node) {
   return (node.children ?? []).some(nodeHasInlineCode);
 }
 
-export function astInlineVisible(node, { linkStyle = "wechat" } = {}) {
+export function astInlineVisible(node, { linkStyle = "wechat", definitions = null } = {}) {
   if (!node) return "";
   if (node.type === "text") return node.value ?? "";
   if (node.type === "inlineCode") return node.value ?? "";
   if (node.type === "break") return " ";
   if (node.type === "image") return "";
-  if (node.type === "link") {
-    const label = (node.children ?? []).map((c) => astInlineVisible(c, { linkStyle })).join("");
-    const url = node.url ?? "";
+  const dest = linkDestinationOf(node, definitions);
+  if (dest !== null) {
+    const label = (node.children ?? []).map((c) => astInlineVisible(c, { linkStyle, definitions })).join("");
+    const url = dest;
     if (!url || label.trim() === url) return url || label;
     return linkStyle === "wechat" ? `${label}（链接：${url}）` : `${label} ${url}`;
   }
-  if (node.children) return node.children.map((c) => astInlineVisible(c, { linkStyle })).join("");
+  if (node.children) return node.children.map((c) => astInlineVisible(c, { linkStyle, definitions })).join("");
   return typeof node.value === "string" ? node.value : "";
 }
 
 const INLINE_CODE_MARK = (i) => `\u0005C${i}E\u0005`;
 
-function inlineTextForVisible(node, linkStyle = "wechat", keepCodeSpaces = false) {
+function inlineTextForVisible(node, linkStyle = "wechat", keepCodeSpaces = false, definitions = null) {
   const codeSpans = [];
   const urlSpans = [];
   const URL_MARK = (i) => `\u0006U${i}U\u0006`;
@@ -161,9 +180,10 @@ function inlineTextForVisible(node, linkStyle = "wechat", keepCodeSpaces = false
     if (n.type === "text") return n.value ?? "";
     if (n.type === "break") return " ";
     if (n.type === "image") return "";
-    if (n.type === "link") {
+    const dest = linkDestinationOf(n, definitions);
+    if (dest !== null) {
       const label = (n.children ?? []).map(collect).join("");
-      const url = n.url ?? "";
+      const url = dest;
       // Protect ONLY the clean URL head (up to fullwidth `）` / CJK / `*` from bare-URL autolink over-capture),
       // so literal `~~` inside the URL survives while adjacent `**粗体**` emphasis is still parsed normally.
       const cleanUrlHead = url.match(/^https?:\/\/[^\s\u4e00-\u9fff\uff00-\uffef*]+/iu)?.[0] ?? "";
@@ -205,13 +225,14 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
   const sections = collectSubstantiveSections(body);
   const sectionIndexAtOffset = (bodyOffset) => sections.filter((s) => s.start <= bodyOffset).length;
   const tree = mdParser.parse(body);
+  const linkDefs = collectLinkDefinitions(tree);
   const entries = [];
 
   const pushEntry = (node, kind, text, extra = {}, rangeNode = node) => {
     if (!text) return;
     const displayText = kind === "code"
       ? String(extra.code ?? text)
-      : astInlineVisible(node).replace(/\s+/gu, " ").trim().slice(0, 200);
+      : astInlineVisible(node, { definitions: linkDefs }).replace(/\s+/gu, " ").trim().slice(0, 200);
     entries.push({
       text, kind, display_text: displayText,
       section_index: sectionIndexAtOffset(node.position?.start?.offset ?? 0),
@@ -230,10 +251,10 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
       return;
     }
     if (node.type === "table") {
-      const rows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => astTableCellText(cell)));
+      const rows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => astTableCellText(cell, linkDefs)));
       const codeFlags = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => nodeHasInlineCode(cell)));
       const codeSpansByCell = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => extractCellCodeSpans(cell)));
-      const displayRows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => astInlineVisible(cell).replace(/\s+/gu, " ").trim()));
+      const displayRows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => astInlineVisible(cell, { definitions: linkDefs }).replace(/\s+/gu, " ").trim()));
       const flat = rows.flat();
       if (flat.length) pushEntry(node, "table", flat.map(c => c.replace(/\s+/gu, "")).join(" "), { rows, display_rows: displayRows, code_flags: codeFlags, code_spans_by_cell: codeSpansByCell });
       return;
@@ -254,14 +275,14 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
     if (node.type === "paragraph") {
       const meaningful = (node.children ?? []).filter((c) => !(c.type === "text" && String(c.value ?? "").trim() === ""));
       if (meaningful.length === 1 && meaningful[0].type === "image") return;
-      pushEntry(node, insideListItem ? "list" : "paragraph", inlineTextForVisible(node), { code_spans: extractCellCodeSpans(node), parity_text: inlineTextForVisible(node, "wechat", true) });
+      pushEntry(node, insideListItem ? "list" : "paragraph", inlineTextForVisible(node, "wechat", false, linkDefs), { code_spans: extractCellCodeSpans(node), parity_text: inlineTextForVisible(node, "wechat", true, linkDefs) });
       return;
     }
     if (node.type === "list") {
       for (const item of node.children ?? []) {
         const blocks = (item.children ?? []).filter((c) => c.type !== "paragraph" || c.children?.some((x) => !(x.type === "text" && x.value.trim() === "")));
         if (blocks.length === 1 && blocks[0].type === "paragraph") {
-          pushEntry(blocks[0], "list", inlineTextForVisible(blocks[0]), { code_spans: extractCellCodeSpans(blocks[0]), parity_text: inlineTextForVisible(blocks[0], "wechat", true) }, item);
+          pushEntry(blocks[0], "list", inlineTextForVisible(blocks[0], "wechat", false, linkDefs), { code_spans: extractCellCodeSpans(blocks[0]), parity_text: inlineTextForVisible(blocks[0], "wechat", true, linkDefs) }, item);
         } else {
           for (const child of blocks) visitBlock(child, true);
         }

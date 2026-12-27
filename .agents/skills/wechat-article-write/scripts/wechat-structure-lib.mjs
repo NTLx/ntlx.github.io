@@ -463,7 +463,10 @@ function extractCardBindings(pieces, headerCells, pieceCodesList = null) {
 
     const pushValueClean = (part, labelIdx, inheritPeriod) => {
       let clean = part.replace(/^[\s：:，,、／/]+|[\s，,、]+$/gu, "").trim();
-      if (!clean) return;
+      if (!clean) {
+        if (labelIdx !== null) entries.push({ labelIdx, period: inheritPeriod, value: "", labelOnly: true, rawPieceIdx: pi });
+        return;
+      }
       if (PERIOD_ONLY_RE.test(clean)) {
         entries.push({ labelIdx, period: clean, value: "", labelOnly: labelIdx !== null, periodOnly: labelIdx === null, rawPieceIdx: pi });
         return;
@@ -675,9 +678,9 @@ function literalCodeFieldEquals(actualStr, expectedStr) {
 // Compare COMPLETE mixed cell (prose outside code + code spans verbatim): code spans must match character-for-character
 // (including internal spaces, commas, full-width operators); prose outside code is compared whitespace-free.
 function literalCodeCellEquals(actualStr, expectedCell, expectedSpans = []) {
-  const act = foldMinus(String(actualStr ?? "").trim());
-  const exp = foldMinus(String(expectedCell ?? "").trim());
-  const spans = (expectedSpans ?? []).map(s => foldMinus(String(s ?? "")));
+  const act = String(actualStr ?? "").trim();
+  const exp = String(expectedCell ?? "").trim();
+  const spans = (expectedSpans ?? []).map(s => String(s ?? ""));
   // Outside-prose sequence from source cell: remove the source spans in order and keep remaining literal text (also strip label prefix handled by caller):
   const nonCodeExpected = (() => {
     let r = exp;
@@ -1089,7 +1092,7 @@ function buildVisibleTextCursorMap(html) {
         const semi = seg.indexOf(";", i + 1);
         if (semi > i && semi - i <= 12) {
           const ent = seg.slice(i, semi + 1);
-          for (const ch of decodeHtmlEntities(ent)) if (!/\s/u.test(ch)) chars.push({ ch, raw: base + i, isCode: isInsideCode(base + i) });
+          for (const ch of decodeHtmlEntities(ent).split("")) if (!/\s/u.test(ch)) chars.push({ ch, raw: base + i, isCode: isInsideCode(base + i) });
           i = semi + 1;
           continue;
         }
@@ -1114,7 +1117,7 @@ function buildVisibleTextCursorMap(html) {
 }
 
 function localCodeSpansInRange(codeSpans, firstRaw, lastRaw) {
-  return codeSpans.filter(([cs]) => cs >= firstRaw && cs <= lastRaw).map(([, , txt]) => txt);
+  return codeSpans.filter(([cs, ce]) => cs <= lastRaw && ce > firstRaw).map(([, , txt]) => txt);
 }
 
 export function validateWechatStructuralParity(sourceMarkdown, html) {
@@ -1302,7 +1305,7 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
       if (!line.trim()) { flushPara(); inTable = false; continue; }
       if (/^##\s+/u.test(line)) { flushPara(); curSec += 1; inTable = false; continue; }
       const h3 = /^###\s+(.+?)\s*$/u.exec(line);
-      if (h3) { flushPara(); sourceStructural.push({ secIdx: curSec, type: "h3", text: h3[1].trim(), textPlain: h3[1].replace(/\s+/gu, "") }); inTable = false; continue; }
+      if (h3) { flushPara(); sourceStructural.push({ secIdx: curSec, type: "h3", text: h3[1].trim(), textPlain: normalizeVisibleText(h3[1]).replace(/\s+/gu, "") }); inTable = false; continue; }
       if (/^#{1,6}\s+/u.test(line)) { flushPara(); inTable = false; continue; }
       const astIdx = lineInAstTable[li];
       if (astIdx > 0 || (!inTable && /^\s*\|/u.test(line))) {
@@ -1576,9 +1579,9 @@ export function validateWechatStructuralParity(sourceMarkdown, html) {
           if (localCodes.length > 0) {
             htmlCodeBlockCursor = Math.max(htmlCodeBlockCursor, blockEnd);
             const spansMatch = localCodes.length === entry.code_spans.length
-              && localCodes.every((c, idx) => foldMinus(c) === foldMinus(entry.code_spans[idx]));
+              && localCodes.every((c, idx) => c === entry.code_spans[idx]);
             if (!spansMatch) {
-              const wrongIdx = entry.code_spans.findIndex((cs, idx) => foldMinus(localCodes[idx] ?? "") !== foldMinus(cs));
+              const wrongIdx = entry.code_spans.findIndex((cs, idx) => (localCodes[idx] ?? "") !== cs);
               errors.push(`substantive block ${index + 1}${linesInfo(entry)} inline code literal mismatch: expected "${truncateFragment(entry.code_spans[wrongIdx < 0 ? 0 : wrongIdx])}", found "${truncateFragment(localCodes[wrongIdx < 0 ? 0 : wrongIdx] ?? "")}"`);
               continue;
             }

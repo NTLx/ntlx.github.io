@@ -101,19 +101,23 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
   const isExplicitTerminal = r.event === "terminal" || r.terminal === true || r.kind === "terminal";
   const isRegexTerminal = matchesTerminal(r);
 
-  // Pure marker with no usage -> emit one terminal marker.
+  // Pure marker with no usage FIELDS -> emit one terminal marker.
+  // Presence of any usage field (including cache_write-only or explicit 0) makes it a usage-bearing request.
+  const FLAT_USAGE_KEYS = ["input", "cached", "output", "cache_write"];
+  const hasFlatUsage = FLAT_USAGE_KEYS.some((k) => r[k] !== undefined && r[k] !== null);
   const usage = r.usage ?? r.message?.usage ?? null;
-  if (isExplicitTerminal && !usage && !Number.isSafeInteger(r.input)) {
+  if (isExplicitTerminal && !usage && !hasFlatUsage) {
     out.push({ ...copyAttribution(r, baseFields), event: "terminal" });
     continue;
   }
 
   // Terminal WITH usage (or regex terminal on a row with usage): emit the last usage row FIRST, then the terminal
-  // marker AFTER it for the same session, so this request stays in production and subsequent requests wake up.
+  // marker AFTER it for the same session. Keep `id` on the marker so analyze-run's same-request replay exemption
+  // recognizes it as the boundary of THIS request rather than an anonymous post-completion boundary.
   const emitTerminalAfter = !isExplicitTerminal && isRegexTerminal;
   const emitPureTerminalAfterUsage = isExplicitTerminal;
 
-  if (!usage && !Number.isSafeInteger(r.input)) {
+  if (!usage && !hasFlatUsage) {
     if (isRegexTerminal) {
       out.push({ ...copyAttribution(r, baseFields), event: "terminal" });
     } else {
@@ -122,15 +126,15 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
     continue;
   }
 
-  if (!usage && Number.isSafeInteger(r.input)) {
-    const rec = copyAttribution(r, { ...baseFields, input: r.input });
-    if (Number.isSafeInteger(r.cached) && r.cached >= 0) rec.cached = r.cached;
-    if (Number.isSafeInteger(r.output) && r.output >= 0) rec.output = r.output;
-    if (Number.isSafeInteger(r.cache_write) && r.cache_write >= 0) rec.cache_write = r.cache_write;
-    if (rec.cached === undefined || rec.output === undefined) incompleteCount += 1;
+  if (!usage && hasFlatUsage) {
+    const rec = copyAttribution(r, { ...baseFields });
+    for (const k of FLAT_USAGE_KEYS) {
+      if (r[k] !== undefined && r[k] !== null) rec[k] = r[k];
+    }
+    if (rec.cached === undefined || rec.output === undefined || rec.input === undefined) incompleteCount += 1;
     out.push(rec);
     flatCount += 1;
-    if (emitTerminalAfter || emitPureTerminalAfterUsage) out.push({ ...copyAttribution(r, baseFields), id: undefined, event: "terminal" });
+    if (emitTerminalAfter || emitPureTerminalAfterUsage) out.push({ ...copyAttribution(r, baseFields), event: "terminal" });
     continue;
   }
 
@@ -193,7 +197,7 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
   copyAttribution(r, rec);
   if (rec.input === undefined || rec.cached === undefined || rec.output === undefined) incompleteCount += 1;
   out.push(rec);
-  if (emitTerminalAfter || emitPureTerminalAfterUsage) out.push({ ...(sessionId !== undefined ? { session_id: String(sessionId) } : {}), ...(ts ? { ts } : {}), event: "terminal" });
+  if (emitTerminalAfter || emitPureTerminalAfterUsage) out.push({ ...(sessionId !== undefined ? { session_id: String(sessionId) } : {}), ...(baseFields.id !== undefined ? { id: baseFields.id } : {}), ...(ts ? { ts } : {}), event: "terminal" });
 }
 
 process.stdout.write(out.map((r) => JSON.stringify(r)).join("\n") + (out.length ? "\n" : ""));

@@ -673,8 +673,8 @@ function nonEventMilestoneRanges(sentence) {
   ]) {
     for (const m of sentence.matchAll(re)) ranges.push([m.index, m.index + m[0].length]);
   }
-  // Relative-time phrase: (距离|距|离) <milestone> (还有|还剩|尚有|只差|仅|不到|不足|相差|过去) ...
-  const relRe = /(?:距离|距|离)[^，。；,]{0,30}?(?:还有|还剩|尚有|只差|仅|不到|不足|相差|过去)/gu;
+  // Relative-time phrase: (距离|距|离) <milestone> (还有|还剩|尚有|只差|仅|不到|不足|只差|只剩|相差|过去) ...
+  const relRe = /(?:距离|距|离)[^，。；,]{0,30}?(?:还有|还剩|尚有|只差|只剩|仅|不到|不足|相差|过去)/gu;
   for (const m of sentence.matchAll(relRe)) ranges.push([m.index, m.index + m[0].length]);
   return ranges;
 }
@@ -682,12 +682,14 @@ function nonEventMilestoneRanges(sentence) {
 // A segment that ONLY discloses a source (`据 Demo Day 财报显示`) or states a relative offset to a
 // milestone (`距 Demo Day 不到两个月`) is NOT itself a direct event-time anchor; it must be skipped
 // when inheriting a preceding event time (`进 YC 时`) for a following metric clause.
+// Attribution wrappers (`据称` / `据他透露`) that directly precede a milestone (`据称进 YC 时`) are NOT
+// pure source clauses — that check runs AFTER directSpansInSeg so the inner milestone is kept.
 function isSourceOrRelativeSegment(segText, segStart, segEnd, nonEventRanges) {
   const t = segText.trim();
   if (!t) return false;
   if (nonEventRanges.some(([rs, re]) => segStart >= rs - 2 && segEnd <= re)) return true;
-  if (/^(?:根据|依据|据)[^，。；,]{0,24}?(?:财报|报表|数据|报告|显示|称|透露|回忆)/u.test(t)) return true;
-  if (/^(?:距离|距|离).{0,24}?(?:还有|还剩|尚有|只差|仅|不到|不足|相差|过去)/u.test(t)) return true;
+  if (/^(?:根据|依据|据)[^，。；,]{0,24}?(?:财报|报表|数据|报告|显示)/u.test(t)) return true;
+  if (/^(?:距离|距|离).{0,24}?(?:还有|还剩|尚有|只差|只剩|仅|不到|不足|相差|过去)/u.test(t)) return true;
   return false;
 }
 
@@ -730,13 +732,13 @@ function nearbyMilestones(claim) {
     const s = segments[i];
     const txt = s.text.trim();
     if (!txt) continue;
-    if (isSourceOrRelativeSegment(s.text, s.start, s.end, nonEventRanges)) continue;
     const d = directSpansInSeg(s);
     if (d.length) {
       if (occurrences(s.text).some(c => c.cls === "quantity")) break;
       inherited.add(d.at(-1).id);
       break;
     }
+    if (isSourceOrRelativeSegment(s.text, s.start, s.end, nonEventRanges)) continue;
     const cleanS = txt.replace(/[\s:：,，、]/gu, "");
     const isAttrPrefix = /^(?:据[^：:]{0,12}(?:回忆|称|透露|说法)?|根据.+|依据.+)$/u.test(cleanS);
     if (isAttrPrefix) continue;
