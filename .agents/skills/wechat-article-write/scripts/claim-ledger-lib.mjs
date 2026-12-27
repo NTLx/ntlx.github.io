@@ -36,7 +36,7 @@ function isExplicitNoAssertion(text) {
   if (colonSplit) {
     const cleanReason = String(reason ?? "").replace(/^[\s:：,，、。.；;]+|[\s:：,，、。.；;]+$/gu, "");
     if (cleanReason.length < 2 || !/[\u4e00-\u9fffA-Za-z0-9]/u.test(cleanReason)) return false;
-    const clauses = cleanReason.split(/[，,、；;。！!？?]+/u).map(c => c.replace(/[\s，,、：:（）()！!？?.。；;]+/gu, "")).filter(Boolean);
+    const clauses = cleanReason.split(/[，,、；;。！!？?…]+/u).map(c => c.replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, "").replace(/^[「『“"']+|[」』”"']+$/gu, "")).filter(Boolean);
     if (!clauses.length) return false;
     const isPlaceholderClause = (c) => /^(?:待确认(?:后补充)?|待定(?:后补充)?|待补充|待补|稍后(?:补充|再补)?|稍候|TODO|TBD)$/iu.test(c);
     if (clauses.every(isPlaceholderClause)) return false;
@@ -663,10 +663,14 @@ function nonEventMilestoneRanges(sentence) {
   const ranges = [];
   // Source phrase: (根据|据|依据) ... up to 披露动词+名词 or 名词 (财报/数据/报告/显示) — match flexibly so
   // `据 Demo Day 公布的财报显示` and `根据 Demo Day 当天公布的财报` are fully covered.
-  const srcRe = /(?:根据|依据|据)([^，。；,]{0,50}?)(?:显示|披露|公布|发布|公开|记载|指出)?(?:财报|报表|数据|报告)(?:显示|表明|指出)?/gu;
-  for (const m of sentence.matchAll(srcRe)) ranges.push([m.index, m.index + m[0].length]);
+  for (const re of [
+    /(?:根据|依据|据)[^，。；,：:]{0,20}?(?:公布|披露|发布|公开|提供)(?:[^，。；,：:]{0,8}?(?:财报|数据|报告|资料)|的?[^，。；,：:]{0,6}?显示|财报)(?:显示|表明)?/gu,
+    /(?:根据|依据)[^，。；,：:]{0,20}?(?:财报|报表|数据|报告)(?:显示|表明)?/gu,
+  ]) {
+    for (const m of sentence.matchAll(re)) ranges.push([m.index, m.index + m[0].length]);
+  }
   // Relative-time phrase: (距离|距|离) <milestone> (还有|还剩|尚有|只差|已过去|相差) ...
-  const relRe = /(?:距离|距|离)[^，。；,]{0,30}?(?:还有|还剩|尚有|只差|相差|过去)/gu;
+  const relRe = /(?:距离|距|离)[^，。；,]{0,30}?(?:还有|还剩|尚有|只差|仅|只差|相差|过去)/gu;
   for (const m of sentence.matchAll(relRe)) ranges.push([m.index, m.index + m[0].length]);
   return ranges;
 }

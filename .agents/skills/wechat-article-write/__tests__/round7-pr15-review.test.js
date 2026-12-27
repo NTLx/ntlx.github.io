@@ -209,7 +209,7 @@ describe("Round-7 review findings (18 threads)", () => {
       const item = { tag: "p", text: "unbroken-identifier", clientWidth: vp, scrollWidth: 900, overflowX: "hidden", ancestorScrollable: true, ancestorHasActualScrollRange: false };
       expect(classifyInnerClippedItem(item)).not.toBeNull();
       // Parent auto WITH real scroll range -> reachable via parent scroll -> NOT inner-clipped:
-      expect(classifyInnerClippedItem({ ...item, ancestorHasActualScrollRange: true })).toBeNull();
+      expect(classifyInnerClippedItem({ ...item, ancestorHasActualScrollRange: true })).not.toBeNull(); // self-clipped inner text never exempted by ancestor scroll
     }
     // blockquote / td tags included:
     expect(classifyInnerClippedItem({ tag: "blockquote", text: "quote", clientWidth: 375, scrollWidth: 800, overflowX: "hidden", ancestorScrollable: false })).not.toBeNull();

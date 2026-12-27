@@ -73,14 +73,18 @@ const sessionKey = (r) => r.session_id === undefined || r.session_id === null ? 
 
 // Separate non-usage lifecycle markers from usage-bearing records before window assignment.
 const tsEpoch = (r) => typeof r.ts === "string" && r.ts ? Date.parse(r.ts) : NaN;
-const isTerminalMarker = (r) => r.event === "terminal" || r.terminal === true || r.kind === "terminal";
+const isTerminalFlag = (r) => r.event === "terminal" || r.terminal === true || r.kind === "terminal";
+const hasUsageFields = (r) => (typeof r.input === "number" && r.input > 0) || (typeof r.cached === "number" && r.cached > 0) || (typeof r.output === "number" && r.output > 0);
+// Pure terminal markers carry NO token usage: excluded from aggregation. Terminal flags WITH usage still count in production and close the window AFTER their own index.
+const isTerminalMarker = (r) => isTerminalFlag(r) && !hasUsageFields(r);
+const isBoundaryEvent = isTerminalFlag;
 const terminalBoundaries = [];
 for (let i = 0; i < rawRows.length; i++) {
   const r = rawRows[i];
-  if (!isTerminalMarker(r)) continue;
+  if (!isBoundaryEvent(r)) continue;
   const epoch = typeof r.ts === "string" && r.ts ? Date.parse(r.ts) : NaN;
   terminalBoundaries.push({
-    index: i,
+    index: r._index,
     sessionKey: r.session_id !== undefined && r.session_id !== null ? sessionKey(r) : null,
     ts: Number.isFinite(epoch) ? epoch : null,
   });
@@ -95,6 +99,7 @@ function classifyWindow(r) {
   const rEpoch = tsEpoch(r);
   const isPost = terminalBoundaries.some((b) => {
     if (b.sessionKey !== null && b.sessionKey !== sk) return false;
+    if (r._index === b.index) return false; // the terminal row itself is BEFORE its own boundary
     if (b.ts !== null && Number.isFinite(rEpoch) && rEpoch !== b.ts) return rEpoch > b.ts;
     return r._index > b.index;
   });
@@ -333,7 +338,7 @@ console.log(JSON.stringify({
     unverifiable_records: noId.length,
   },
   windows: {
-    terminal_markers: rawRows.length - nonTerminal.length,
+    terminal_markers: terminalBoundaries.length,
     contexts: contextSessions.size,
     ...(wallClockMs !== null ? { production_wall_clock_ms: wallClockMs } : {}),
     post_completion_wakeup: summarize(postCompletion),

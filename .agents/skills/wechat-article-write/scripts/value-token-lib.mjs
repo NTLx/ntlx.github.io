@@ -28,7 +28,7 @@ export function foldMinus(text) {
 
 export function normalizeNumberLiteral(rawNum) {
   const s = String(rawNum ?? "").replace(/,/gu, "");
-  const neg = s.startsWith("-") ? "-" : s.startsWith("+") ? "" : "";
+  const neg = s.startsWith("-") ? "-" : "";
   const unsigned = s.replace(/^[-+]/u, "");
   const [intPart, fracPart] = unsigned.split(".");
   const cleanInt = intPart.replace(/^0+(?=\d)/u, "");

@@ -198,44 +198,8 @@ async function inspectWidthInNewTarget(cdp, cssWidth, pageUrl, outDir) {
     const evalRes = await sessionCall("Runtime.evaluate", {
       returnByValue: true,
       expression: `(() => {
-
-function classifyInnerClippedItem(item) {
-  const tag = String(item.tag ?? "").toLowerCase();
-  if (!["p", "div", "span", "pre", "code", "section", "li", "h2", "h3", "h4", "blockquote", "td", "th"].includes(tag)) return null;
-  if (item.overflowX !== "hidden" && item.overflowX !== "clip") return null;
-  if (!(item.scrollWidth > item.clientWidth + 1) || !(item.clientWidth > 0)) return null;
-  if (!String(item.text ?? "").trim()) return null;
-  // If an ancestor is scrollable AND actually has scrollable range, the overflow is reachable via that ancestor -> not inner-clipped.
-  // If ancestor has overflow-x:auto but NO scroll range (scrollWidth <= clientWidth), inner self-clipped text is still unreachable.
-  if (item.ancestorScrollable && item.ancestorHasActualScrollRange !== false) return null;
-  return { tag, width: item.scrollWidth, text: String(item.text).slice(0, 50), inner_clipped: true };
-}
-
-function collectOverflowCandidatesInPage(doc) {
-  const out = [];
-  for (const el of doc.querySelectorAll("p, div, span, pre, code, section, li, h2, h3, h4, blockquote, td, th")) {
-    const cs = getComputedStyle(el);
-    if (cs.overflowX !== "hidden" && cs.overflowX !== "clip") continue;
-    if (!(el.scrollWidth > el.clientWidth + 1)) continue;
-    let p = el.parentElement, ancestorScrollable = false, ancestorHasActualScrollRange = null;
-    while (p && p !== doc.body) {
-      const pcs = getComputedStyle(p);
-      if (pcs.overflowX === "auto" || pcs.overflowX === "scroll") {
-        ancestorScrollable = true;
-        ancestorHasActualScrollRange = p.scrollWidth > p.clientWidth + 1;
-        if (ancestorHasActualScrollRange) break;
-      }
-      p = p.parentElement;
-    }
-    out.push({
-      tag: el.tagName.toLowerCase(), text: (el.textContent || "").trim(),
-      clientWidth: el.clientWidth, scrollWidth: el.scrollWidth, overflowX: cs.overflowX,
-      ancestorScrollable, ancestorHasActualScrollRange,
-    });
-  }
-  return out;
-}
-
+const classifyInnerClippedItem = ${classifyInnerClippedItem.toString()};
+const collectOverflowCandidatesInPage = ${collectOverflowCandidatesInPage.toString()};
       const vw = document.documentElement.clientWidth || window.innerWidth;
       const docScrollWidth = document.documentElement.scrollWidth;
       const root = document.querySelector('#js_content') || document.querySelector('#content') || document.querySelector('article') || document.querySelector('section') || document.body;
@@ -311,7 +275,6 @@ function classifyInnerClippedItem(item) {
   if (!String(item.text ?? "").trim()) return null;
   // If an ancestor is scrollable AND actually has scrollable range, the overflow is reachable via that ancestor -> not inner-clipped.
   // If ancestor has overflow-x:auto but NO scroll range (scrollWidth <= clientWidth), inner self-clipped text is still unreachable.
-  if (item.ancestorScrollable && item.ancestorHasActualScrollRange !== false) return null;
   return { tag, width: item.scrollWidth, text: String(item.text).slice(0, 50), inner_clipped: true };
 }
 
@@ -327,7 +290,7 @@ function collectOverflowCandidatesInPage(doc) {
       if (pcs.overflowX === "auto" || pcs.overflowX === "scroll") {
         ancestorScrollable = true;
         ancestorHasActualScrollRange = p.scrollWidth > p.clientWidth + 1;
-        if (ancestorHasActualScrollRange) break;
+        break;
       }
       p = p.parentElement;
     }
