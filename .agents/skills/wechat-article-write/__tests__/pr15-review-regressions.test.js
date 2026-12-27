@@ -214,7 +214,7 @@ describe("Codex inline findings + NTLx P2", () => {
     const d = run();
     expect(d.action.id).toBe("draft.write");
     const b = run("--complete", d.action.token);
-    expect(b.status).toBe("BLOCKED");
+    expect(b.status).toBe("REVIEW_REQUIRED");
     expect(b.diagnostic.details_file).toBeTruthy();
     const full = JSON.parse(readFileSync(b.diagnostic.details_file, "utf8"));
     expect(full.issues).toHaveLength(13);

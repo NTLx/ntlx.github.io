@@ -5,7 +5,7 @@ import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkStringify from "remark-stringify";
-import { validateWechatStructuralParity } from "./wechat-structure-lib.mjs";
+import { validateDeliveryStructure } from "./delivery-structure.mjs";
 import { assertNoAuthorPlaceholders, replaceKnownAuthorPlaceholders } from "./author-profile-lib.mjs";
 
 const markdownParser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]).use(remarkGfm);
@@ -73,7 +73,7 @@ export function finalizeStep5Artifacts({ wechatSourcePath, wechatHtmlPath, markD
   // Structural parity issues carry stable defect ids so the controller can compare
   // defect sets across repair attempts. The human-readable report comes first; the
   // machine line is appended only when the validator exposes structured issues.
-  const parity = validateWechatStructuralParity(
+  const parity = validateDeliveryStructure(
     readFileSync(wechatSourcePath, "utf8"),
     rawHtml,
   );

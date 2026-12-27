@@ -94,7 +94,10 @@ split; if using `derive_command` as a shell string, keep its single-quoted paths
 
 HTML attributes must use ASCII quotes (`style="..."`), while visible text keeps its original punctuation
 and straight quotes. `<blockquote>` renders naturally without literal `>` prefixes; tables must preserve
-each row's label-to-value correspondence (native `<table>` or card layout with row-local correspondence).
+each row's label-to-value correspondence (native table or cards). Main compares all source rows,
+including period words and punctuation, against rendered labels, values, ordering and section placement.
+REVIEW_REQUIRED lists table locations even if all values appear. Matching values cannot prove correct
+binding. Fix swaps or omissions before acknowledging. Verify mobile readability separately.
 
 Optional read-only mobile viewport check on the generated native preview (uses Chrome DevTools
 `Emulation.setDeviceMetricsOverride` for a true 375/390 CSS px viewport, not the outer window size):

@@ -117,9 +117,11 @@ describe("Round-2 P2 and Codex round-2 findings", () => {
     writeFileSync(join(dir, ".pipeline-state.json"), JSON.stringify({ slug, strategy: "tutorial", last_complete_step: 1, allow_no_references: true, publish: { blog: "pending", wechat: "pending" }, failed_step: null }));
     const d = JSON.parse(runBun("scripts/advance.mjs", [slug], { PIPELINE_POSTS_ROOT: root }).stdout);
     const b = JSON.parse(runBun("scripts/advance.mjs", [slug, "--complete", d.action.token], { PIPELINE_POSTS_ROOT: root }).stdout);
-    expect(b.status).toBe("BLOCKED");
-    const allSources = JSON.stringify(b.diagnostic) + (b.diagnostic.details_file ? readFileSync(b.diagnostic.details_file, "utf8") : "");
-    for (const id of ["F01", "F02", "F03", "F04"]) expect(allSources).toContain(id);
+    // Same number with a different subject is a semantic decision, not proof of an error.
+    expect(d.action.review).toContain("Main verifies");
+    expect(b.diagnostic?.code).not.toBe("CLAIM_EVIDENCE_MISSING");
+    const hints=checkClaimCoverage(readFileSync(join(dir,"draft.md"),"utf8"),readFileSync(join(dir,"understanding-brief.md"),"utf8"),{all:true,suggest:true});
+    for (const id of ["F01","F02","F03","F04"]) expect(JSON.stringify(hints)).toContain(id);
   }, 20000);
 
   test("5055646738: manifest rows without id/url/path are counted as unindexed failures, never dropped", () => {

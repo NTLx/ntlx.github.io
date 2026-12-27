@@ -10,7 +10,8 @@ import { postDir, repoRoot, assertProjectCwd } from "./path-resolver.mjs";
 import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STRATEGIES, skillDir, frozenDraftProblem } from "./workflow-lib.mjs";
 import { assertFinalizedArtifactFreshness, assertStep4Freshness, sha256File } from "./artifact-integrity-lib.mjs";
 import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "./humanizer-body-lib.mjs";
-import { checkClaimCoverage, validateLedgerStructure } from "./claim-ledger-lib.mjs";
+import { validateLedgerStructure } from "./ledger-structure.mjs";
+import { reviewTask } from "./agent-review.mjs";
 import { resolveUpdateTarget, buildUpdateIdentity, updateIdentityProblem, existingArtifactMismatch } from "./same-source-lib.mjs";
 import { extractPrimarySourceUrlsFromMaterials, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet } from "./source-provenance-lib.mjs";
 import { validateLeadPlacement, validateIllustratorCompletion, collectVisualImages, assertUsableRaster } from "./visual-draft-lib.mjs";
@@ -26,7 +27,7 @@ const NATIVE_FAILURE_CLASSES = new Set([...FAILURE_CLASSES].filter(value => valu
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
 const handoffLogName = ".handoff-events.jsonl";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--reuse-source-images | --no-reuse-source-images] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--reuse-source-images | --no-reuse-source-images] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--reviewed <digest>] [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
@@ -42,7 +43,7 @@ function parse(argv) {
     if(k==="--handoff-after-freeze"){o.handoff=true;continue;}
     if(k==="--handoff-after-visuals"){o.handoffVisuals=true;continue;}
     if(k==="--validator-passed"){o.validatorPassed=true;continue;}
-    if(!["--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id","--native-mode","--update-existing"].includes(k)) throw Error("unknown option: "+k);
+    if(!["--reviewed","--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id","--native-mode","--update-existing"].includes(k)) throw Error("unknown option: "+k);
     const v=rest.shift();if(!v||v.startsWith("--"))throw Error("missing value for "+k);
     if(k==="--channels")o.channels=v.split(",").sort();
     else if(k==="--media-id")o.mediaId=v;
@@ -52,6 +53,7 @@ function parse(argv) {
     else if(k==="--diagnostic")o.diagnostic=v.replace(/\s+/gu," ").trim().slice(0,1000);
     else o[k.slice(2)]=v;
   }
+  if(o.reviewed!==undefined&&(!o.complete||!/^[a-f0-9]{64}$/u.test(o.reviewed)))throw Error("--reviewed requires completion and a review digest");
   if(o.updateExisting&&!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(o.updateExisting))throw Error("invalid --update-existing blog slug (ASCII kebab-case required)");
   if(o.channels.some(c=>!["blog","wechat"].includes(c))||new Set(o.channels).size!==o.channels.length)throw Error("invalid channels");
   if(o.strategy&&!STRATEGIES.includes(o.strategy))throw Error("invalid strategy");
@@ -87,28 +89,6 @@ function runCommand(action,args=action.args) {
 function diagnostic(r){return [r.error,r.stderr,r.stdout].filter(Boolean).join("\n").trim().slice(-2400)||"command failed: "+r.code;}
 
 // Small errors are complete; large ones are preserved locally, with a bounded first page.
-function claimDiagnostic(base,coverage) {
-  const full={code:coverage.diagnostic_code??"CLAIM_EVIDENCE_MISSING",owner:coverage.diagnostic_code&&coverage.diagnostic_code.startsWith("LEDGER_")?"research.understand":"draft",error:coverage.errors[0],
-    issues:coverage.issues??[],groups:coverage.groups??[],uncovered_count:coverage.uncovered_count??0,group_count:coverage.group_count??(coverage.groups??[]).length,
-    by_class:coverage.by_class??{},...(coverage.by_reason?{by_reason:coverage.by_reason}:{}),...(coverage.ledger_errors?{ledger_errors:coverage.ledger_errors}:{})};
-  // Build bounded first page; whenever ANY issue or candidate is dropped by slicing (not just size),
-  // persist the complete diagnostic file FIRST so no location is ever lost.
-  const mapCandidate=c=>({id:c.id,claim:c.claim,...(c.line?{line:c.line}:{}),...(c.reason?{reason:c.reason}:{})});
-  const groups=full.groups.slice(0,6).map(g=>({value:g.value,cls:g.cls,...(g.reason_code?{reason_code:g.reason_code}:{}),issues:(g.issues??[]).slice(0,4).map(i=>({line:i.line,column:i.column,sentence:(i.sentence??"").slice(0,160),...(i.phrase?{phrase:i.phrase.slice(0,80)}:{})})),candidates:(g.candidates??[]).slice(0,3).map(mapCandidate),ambiguous:Boolean(g.ambiguous)}));
-  const issues=full.issues.slice(0,12).map(i=>({...i,sentence:(i.sentence??"").slice(0,280),...(i.candidates?{candidates:i.candidates.slice(0,3).map(mapCandidate)}:{})}));
-  const droppedPositions = issues.length < full.issues.length || groups.length < full.groups.length
-    || full.issues.some(i => (i.candidates ?? []).length > 3)
-    || full.groups.some(g => (g.issues??[]).length > 4 || (g.candidates??[]).length > 3)
-    || full.issues.some(i => issues.some(si => si === i || (si.line === i.line && si.column === i.column && (si.candidates ?? []).length < (i.candidates ?? []).length)));
-  let detailsPath=null;
-  if(droppedPositions || JSON.stringify(full).length>10000){
-    detailsPath=resolve(base,".claim-diagnostic.json");
-    writeFileSync(detailsPath,JSON.stringify(full,null,2)+"\n",{mode:0o600});
-  }
-  const result={...full,issues,groups};
-  if(detailsPath)result.details_file=detailsPath;
-  return result;
-}
 // Progress-aware recovery. The constraint is a bounded total repair budget (not one
 // attempt per failure class): a repair that strictly shrinks the defect set earns the
 // next attempt, while an unchanged or regressed defect set stops the loop. A failure
@@ -436,7 +416,11 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
   const handoff=boundary&&action.id===firstAction&&handoffReadyCursor(state,stage,firstAction)?boundary:null;
   return {status:"ACTION_REQUIRED",stage:stage.id,action:{
     id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),workdir:repoRoot(),controller:resolve(skillDir,"scripts","advance.mjs"),skill_dir:skillDir,kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
-    task:action.task,inputs:(action.inputs??[]).map(p=>resolve(base,p)),outputs:action.outputs??[],
+    task:action.task,
+    ...(["draft.write","humanization.humanize","build.layout"].includes(action.id)?{
+      review:"Main verifies semantic fidelity before --complete. REVIEW_REQUIRED retains this token. Check differences against evidence; --reviewed is only for verified outputs.",
+    }:{}),
+    inputs:(action.inputs??[]).map(p=>resolve(base,p)),outputs:action.outputs??[],
     ...(action.id==="humanization.humanize"?{editable_body:humanizerBodyPath(base,cursor.pending.token),inputs:[humanizerBodyPath(base,cursor.pending.token),resolve(base,"understanding-brief.md")],outputs:[basename(humanizerBodyPath(base,cursor.pending.token))]}:{}),
     references:[...(action.references??[]),...((action.strategy??stage.strategy)?["references/strategy-"+state.strategy+".md"]:[])].map(p=>resolve(skillDir,p)),
     ...(action.id==="visuals.illustrate"&&existsSync(resolve(base,"visual-draft.md"))?{existing_visuals:collectVisualImages(extractBody(readFileSync(resolve(base,"visual-draft.md"),"utf8"))).map(image=>({src:image.src,role:/^imgs\/00-infographic-core-summary\./iu.test(image.src)?"lead-excluded-from-illustrator":"body"}))}:{}),
@@ -452,7 +436,7 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
         ledger_rules:"Claim phrases must carry subject + metric (not bare numbers); keep negation, approximation and ranges local; use | for equivalent phrasings or fact:F<ID> after re-verifying subject/unit/timing/attribution. High-risk amounts ($50M, 10k MRR, 一万美元) and nearby event milestones (e.g. Demo Day vs YC admission) must match the same evidence. Check title, summary and body.",
         read_only_command:`bun run ${resolve(skillDir,"scripts/validate-claims.mjs")} ${basename(base)} --json --suggest${action.id==="draft.write"?" --draft <draft-path>":""}`,
         link_and_structure:"Prefer specific link labels (YouTube 原片 / 评测方法) over bare '链接' labels or adjacent duplicate '链接'; verify structural count promises (e.g. '三次转向') match the distinct milestones actually presented.",
-        note:"Read-only self-check; never reruns Step 1.8 (which would move last_complete_step back to 1).",
+        note:"Optional v5 suggestions only, never a semantic verdict; never reruns Step 1.8 (which would move last_complete_step back to 1).",
       },
     }:{}),
     ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft --native-mode browser only for browser mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
@@ -723,10 +707,9 @@ async function main(o){
           if(a.skill&&missingSkills(repoRoot(),[a.skill]).length)throw Error("required native Skill unavailable: "+a.skill);
           const missing=(a.outputs??[]).filter(p=>!outputExists(base,p));
           if(missing.length)return blocked(stage.id,"missing expected output: "+missing.join(", "),{action:a.id});
-          if(a.id==="draft.write"){
-            const coverage=checkClaimCoverage(readFileSync(resolve(base,"draft.md"),"utf8"),readFileSync(resolve(base,"understanding-brief.md"),"utf8"),{all:true});
-            if(!coverage.ok){const d=claimDiagnostic(base,coverage);return blocked(stage.id,d.error,{action:a.id,token:c.pending.token,diagnostic:d});}
-          }
+          const review=reviewTask(base,a.id,c.pending.token,o.reviewed);
+          if(review?.code==="AGENT_REVIEW")return emit({status:"REVIEW_REQUIRED",stage:stage.id,token:c.pending.token,diagnostic:review});
+          if(review)return blocked(stage.id,review.message,{diagnostic:review});
           if(a.id==="humanization.humanize") completeHumanizerBody(base,c.pending.token,c.pending.original_sha256);
           if(["visuals.cover","visuals.infographic","visuals.illustrate"].includes(a.id)){
             try{
@@ -805,7 +788,6 @@ async function main(o){
         saveCursor(o.slug,c);
         let detail;
         if(action.id==="humanization.freeze"){
-          try{const data=JSON.parse(result.stdout.trim().split("\n").at(-1));if(data.code==="CLAIM_EVIDENCE_MISSING"||String(data.diagnostic_code??"").startsWith("LEDGER_"))detail=claimDiagnostic(base,data);}catch{}
           if(!detail){
             const ledgerIssue=/understanding-brief\.md line (\d+) \[([A-Z_]+)\]: ([^\n]+)/u.exec(result.stderr);
             if(ledgerIssue)detail={code:"LEDGER_STRUCTURE_INVALID",owner:"research.understand",line:Number(ledgerIssue[1]),ledger_code:ledgerIssue[2],error:ledgerIssue[3],next_step:`修复 understanding-brief.md 第 ${ledgerIssue[1]} 行后重跑 advance.mjs（不重跑会回写 Step 1 进度的命令）；若已改账本行，请先在账本补齐来源，再继续冻结。`};

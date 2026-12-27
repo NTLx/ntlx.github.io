@@ -1,9 +1,25 @@
-# Background research delegation
+# Optional isolated review and research
 
-Research delegation is the only normal Agent boundary in this workflow. Use it only when external
-retrieval, cross-source verification, or large web/PDF/media material would materially expand Main's
-context. Do not delegate merely because the workflow reached a new Step, a specialist Skill is needed,
-a Gate failed, or an artifact already exists.
+Main chooses a fresh context only for substantial independent work. Use the host's native task mechanism
+or a new session with a shared directory. If neither exists, use scoped reads in Main. Do not require
+a particular model, role name, message bus or additional files.
+
+Give one objective, absolute read paths, relevant source ranges, forbidden changes and a stop condition.
+No inherited transcript, credentials, controller tokens, publication authority or nested delegation.
+Parallelize independent reads only. Preserve native serial image generation and one writer per artifact.
+
+| Context | Inputs | Question |
+| --- | --- | --- |
+| Evidence | draft, ledger and cited spans | Which statements change subject, timing, units, qualification or attribution? |
+| Visual | frozen relevant section, image paths and captions | Does the figure support the passage and remain legible? |
+| Layout | WeChat source, native HTML and preview | Are rows, code, links, sections and reading order faithful? |
+
+Return only completion summary, artifact paths, key findings with locations, remaining risks and decisions
+needed. Save large research extracts under the assigned private directory. Reviewers have read-only access.
+Main verifies findings at source, resolves disagreements and owns all edits and state transitions.
+If evidence is missing, report uncertainty. Never interpret silence as approval.
+
+## Background research
 
 Primary sources supplied by the user or selected as the article's writing object are read and understood
 directly by Main. A research child supplements that understanding; it does not summarize the primary

@@ -17,7 +17,7 @@ Gate failure means Main inspects the diagnostic, repairs the draft, and reruns t
 While drafting, keep every falsifiable claim inside its registered ledger scope:
 - Give each fact a subject and metric (`甲增长29%` not bare `29%`); two subjects with the same number need two locations or a full-sentence entry.
 - Keep local negation, approximation, sign and full ranges (`未`, `约`, `-29%`, `15 到 20 美元`).
-- Amounts (`$50M`, `10k MRR`, `一万美元`) and counts with context (`PR`, `仓库`, `bug`, `10,000 多名开发者`) are scanned in title, summary and body — register them before writing them.
+- Amounts (`$50M`, `10k MRR`, `一万美元`) and counts with context (`PR`, `仓库`, `bug`, `10,000 多名开发者`) require review in title, summary and body — register them before writing them.
 - Timing and attribution belong to the fact: a Demo Day revenue figure cannot be moved to YC admission; multi-speaker statements keep their speaker.
 - Check link labels before freeze: prefer meaningful labels (`YouTube 原片`, `评测方法`) over generic `[链接](URL)` or adjacent duplicate `链接` words, so WeChat normalization never produces `链接（链接：URL）`.
 
@@ -36,7 +36,7 @@ paragraphs, tighten scope, or restructure when a concrete problem warrants it. R
 qualifications, relevant author perspective and privacy; a good draft can stay unchanged.
 If the thesis or evidence needs revision, return to its owning step and rerun affected existing
 Gates; if title, summary, or structure changes, rerun Step 2 before language polish.
-Do not add a checklist artifact, another blocking Gate, or an editor Agent.
+Do not add a checklist artifact, another blocking Gate, or a mandatory editor Agent.
 
 The Humanizer invocation follows the mandatory route in workflow.json. Main
 passes the current `draft.md` to `humanizer-zh`, reviews the result, and checks semantic drift,
@@ -53,8 +53,8 @@ published `description` — against the source-derived fact ledger in `understan
 Only claims registered with an exact source span, an explicit `derived` derivation, or an explicit
 `rhetoric` marker may carry a dimensioned fact, a state commitment, a counterfactual baseline, or a
 cross-source identity claim. An uncovered claim is repaired by rewriting it, or by registering its
-source span in the ledger. The check proves coverage, not truth, and Main still owns the
-reconciliation. After a ledger edit resume the controller at the failed Step 3 Gate. Freeze itself validates claim coverage and final Step 2 invariants. Do not rerun the Step 1.8 validator, which would move `last_complete_step` back to 1.
+source span in the ledger. The optional v5 check suggests candidate evidence only, and Main still owns the
+reconciliation. After a ledger edit resume the controller at the failed Step 3 Gate. Freeze checks ledger structure and final Step 2 invariants. Main verifies all claims before completion. Do not rerun the Step 1.8 validator, which would move `last_complete_step` back to 1.
 
 After the freeze Gate succeeds, use content-invariants.md for downstream text immutability. On Step 3 recovery, reuse the current draft; regenerate only if the diagnostic requires returning to the draft owner.
 

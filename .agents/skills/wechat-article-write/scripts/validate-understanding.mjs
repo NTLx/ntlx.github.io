@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadState, markStepDone, markStepFailed } from "./state-lib.mjs";
 import { postDir } from "./path-resolver.mjs";
-import { contentSections, checkSpeakerContract, extractLedgerRows, multiSpeakerSourceTypes, validateLedgerStructure } from "./claim-ledger-lib.mjs";
+import { contentSections, checkSpeakerContract, extractLedgerRows, multiSpeakerSourceTypes, validateLedgerStructure } from "./ledger-structure.mjs";
 import { spawnSync } from "node:child_process";
 import { sha256File } from "./artifact-integrity-lib.mjs";
 import { extractPrimarySourceUrlsFromMaterials, sameNormalizedSourceSet } from "./source-provenance-lib.mjs";

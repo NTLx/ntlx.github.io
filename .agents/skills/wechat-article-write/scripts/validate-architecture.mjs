@@ -216,7 +216,12 @@ if (!read("scripts/step4-images.mjs").includes("assertProjectCwd()")) errors.pus
 
 const stateLibText = read("scripts/state-lib.mjs");
 if (!stateLibText.includes("v2")) errors.push("state implementation must remain v2");
-const structureText = read("scripts/wechat-structure-lib.mjs");
+const structureText = read("scripts/delivery-structure.mjs");
+for (const name of ["advance","validate-understanding","step3-polish","step5-lib","agent-review","delivery-structure","ledger-structure"]) {
+  if (/from ["']\.\/(?:wechat-structure-lib|claim-ledger-lib)\.mjs/.test(read("scripts/"+name+".mjs")))
+    errors.push(name+" imports a v5 diagnostic into production");
+}
+if (!controllerText.includes("REVIEW_REQUIRED") || !controllerText.includes("reviewTask(")) errors.push("missing semantic review boundary");
 if (!structureText.includes("structural-parity/mixed")) errors.push("structural parity must expose subclass failure classes");
 if (structureText.includes("unexpected_text_replacement")) errors.push("structural parity must not expose misleading replacement metric");
 

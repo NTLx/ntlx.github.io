@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "5.9.0"
+  version: "6.0.0"
 ---
 
 # 微信公众号文章写作
@@ -19,8 +19,10 @@ faithful dual-platform delivery. Passing Gates does not prove editorial quality.
 Main is the default executor and owns reading, reasoning, writing, editing, native Skill invocation,
 artifact review and semantic recovery; the controller owns deterministic Gates, routing and authorized command execution.
 Main reads and understands the primary source directly; research must not replace Main's primary-source understanding.
-Background research may be delegated only when external retrieval or large material warrants it;
-see references/research-delegation.md. Skill invocation does not imply an Agent context.
+Background research may be delegated when context-heavy. Independent evidence, visual and layout
+reviews may run concurrently in isolated contexts with shared paths and read-only inputs.
+See references/research-delegation.md for scope and return format. Without isolation, Main does
+the same work sequentially. Main alone advances state and owns publication.
 Use installed native Skills and their project configuration, not substitute workflows or generic imitations.
 
 ## Start / resume
@@ -79,6 +81,12 @@ Group consecutive non-semantic operations; see action references.
   For a conditional task explicitly marked skippable, use `--skip <token>` only when unnecessary.
   For actual WeChat draft success, pass the returned media id with `--media-id <id>`, or
   `--confirmed-draft --native-mode browser` when browser mode has no id. Never infer remote success from local files.
+- REVIEW_REQUIRED: the action remains pending. Check every flagged difference against the actual
+  files and primary evidence. Read diagnostic.details_file when present. Review unflagged meaning too,
+  especially sign, attribution, timing, table row/column bindings, missing or duplicated passages and links.
+  Fix real errors at their owner and resubmit without a digest. For verified faithful output, repeat
+  the same completion including --reviewed <review_digest> and original flags. Never auto-echo a
+  digest. Stop on unresolved evidence. A digest binds bytes and task only, never authorization.
 - BLOCKED: inspect the actual diagnostic and references/troubleshooting.md, repair the owning input
   and rerun the controller. Use `--repair <action-id>` for a failed Gate that needs its earlier
   semantic owner, or a reported `build.layout` failure when repair is allowed. Do not resubmit uncertain remote writes. Use `--retry <token>` only after

@@ -29,9 +29,9 @@ describe("orchestration contract", () => {
     expect(skill).not.toContain("planning-only");
   });
 
-  test("delegates only context-heavy background research by default", () => {
+  test("supports isolated reviews and research", () => {
     expect(skill).toContain("Background research may be delegated");
-    expect(research).toContain("only normal Agent boundary");
+    expect(research).toContain("isolated review");
     expect(research).toContain("不生成 draft");
     expect(research).not.toContain("生成整篇文章");
   });
@@ -53,7 +53,7 @@ describe("orchestration contract", () => {
     expect(skill).toContain("advance.mjs <date-slug>");
     for (const script of ["step1-collect.mjs","select-related-articles.mjs","validate-understanding.mjs","step2-write.mjs","step3-polish.mjs","step4-images.mjs","step5-build.mjs","publish-blog.mjs","reconcile-blog-deploy.mjs","publish-wechat.mjs"]) expect(allActions.some(a => a.command === script)).toBe(true);
     expect(architectureValidator).toContain("production controller must execute only registered commands without a shell");
-    expect(readFileSync(resolve(skillDir,"scripts","step3-polish.mjs"),"utf8")).toContain("checkClaimCoverage");
+    expect(readFileSync(resolve(skillDir,"scripts","step3-polish.mjs"),"utf8")).toContain("validateLedgerStructure");
   });
 
   test("requires action-scoped references and explicit conflict arbitration", () => {
@@ -157,7 +157,7 @@ describe("orchestration contract", () => {
     expect(invariants).toContain("visual-draft.md");
     expect(publishing).toContain("publish");
     expect(stateLib).toContain("last_complete_step");
-    expect(readFileSync(resolve(skillDir, "scripts", "wechat-structure-lib.mjs"), "utf8"))
+    expect(readFileSync(resolve(skillDir, "scripts", "delivery-structure.mjs"), "utf8"))
       .toContain("structural-parity/mixed");
   });
 

@@ -57,9 +57,9 @@ Step 3 Gate 将最终 draft SHA256 写入 state。当前 draft hash 改变就重
 
 事实基线不在 draft 内部：漂移检查以润色前的 `draft.md` 为基准，因此无法发现「写进 draft 时
 就没有来源支持」的主张。冻结前必须把 `draft.md` 的正文、标题和 frontmatter `summary` 与
-`understanding-brief.md` 的事实账本对账，由 `validate-claims.mjs` 检查覆盖：账本之外的可证伪
+`understanding-brief.md` 的事实账本对账，由 Main 逐条核实，`validate-claims.mjs` 仅提供候选：账本之外的可证伪
 主张（数量、时长、倍数、时间线、状态承诺、反事实基线、跨源同一性）只能改写或先登记来源片段。
-该 Gate 证明覆盖、不证明真假，来源核对仍是 Main 的责任。
+匹配成功不能证明事实正确，匹配失败由 Main 回查证据。
 
 ## Site memory and originality
 

@@ -111,9 +111,9 @@ describe("F3 diagnostics grouping and full detail retention", () => {
     let cur = run();
     expect(cur.action.id).toBe("draft.write");
     const blocked = run("--complete", cur.action.token);
-    expect(blocked.status).toBe("BLOCKED");
+    expect(blocked.status).toBe("REVIEW_REQUIRED");
     const details = JSON.parse(readFileSync(blocked.diagnostic.details_file, "utf8"));
-    expect(details.issues.length).toBe(60);
+    expect(details.issues.filter(i=>i.text==="77%")).toHaveLength(60);
     expect(blocked.diagnostic.issues.length).toBeLessThan(details.issues.length);
   }, 30000);
 });
