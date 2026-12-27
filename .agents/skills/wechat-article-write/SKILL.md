@@ -23,6 +23,7 @@ Background research may be delegated when context-heavy. Independent evidence, v
 reviews may run concurrently in isolated contexts with shared paths and read-only inputs.
 See references/research-delegation.md for scope and return format. Without isolation, Main does
 the same work sequentially. Main alone advances state and owns publication.
+Skill invocation does not imply an Agent context.
 Use installed native Skills and their project configuration, not substitute workflows or generic imitations.
 
 ## Start / resume

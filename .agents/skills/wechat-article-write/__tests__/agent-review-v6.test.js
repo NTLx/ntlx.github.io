@@ -29,8 +29,12 @@ test("equal value sets still need review and changes invalidate prior acknowledg
     expect(report.issues[0].kind).toBe("table");
     expect(review(report.review_digest)).toBeNull();
     expect(review(report.review_digest,"b").code).toBe("AGENT_REVIEW");
+    writeFileSync(path.replace(".html","_预览.html"),"<p>mobile</p>");
+    const changed=review(report.review_digest);
+    expect(changed.code).toBe("AGENT_REVIEW");
+    expect(review(changed.review_digest)).toBeNull();
     writeFileSync(path,"<p>甲10% 乙20%</p>");
-    expect(review(report.review_digest).review_digest).not.toBe(report.review_digest);
+    expect(review(changed.review_digest).review_digest).not.toBe(changed.review_digest);
   } finally {rmSync(dir,{recursive:true,force:true});}
 });
 

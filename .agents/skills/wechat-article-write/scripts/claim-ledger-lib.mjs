@@ -698,8 +698,3 @@ function groupIssues(issues) {
   return [...map.values()];
 }
 
-/**
- * Shared structural check for the ledger (read-only). Returns null when structurally valid,
- * or a single root-cause diagnostic { code, message, line, fix } so callers never emit dozens
- * of downstream "no candidate" errors for one broken ledger.
- */

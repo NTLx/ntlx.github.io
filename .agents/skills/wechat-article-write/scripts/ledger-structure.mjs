@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * claim-ledger-lib.mjs — 事实账本的统一解析、claim 抽取与覆盖判定
+ * ledger-structure.mjs — 事实账本结构、位置与说话人字段，不裁决事实含义
  *
  * 理解 Gate（validate-understanding.mjs）、草稿交接（advance.mjs）、写作只读诊断
  * （validate-claims.mjs）和原子冻结（step3-polish.mjs）全部复用这里的同一套解析器，

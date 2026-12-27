@@ -710,6 +710,7 @@ async function main(o){
           const review=reviewTask(base,a.id,c.pending.token,o.reviewed);
           if(review?.code==="AGENT_REVIEW")return emit({status:"REVIEW_REQUIRED",stage:stage.id,token:c.pending.token,diagnostic:review});
           if(review)return blocked(stage.id,review.message,{diagnostic:review});
+          if(a.id==="build.layout")c.layoutReview={token:c.pending.token,digest:o.reviewed};
           if(a.id==="humanization.humanize") completeHumanizerBody(base,c.pending.token,c.pending.original_sha256);
           if(["visuals.cover","visuals.infographic","visuals.illustrate"].includes(a.id)){
             try{

@@ -1,6 +1,6 @@
 /** Read-only comparison. A digest identifies inputs, never editorial correctness or publish rights. */
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { extractBody } from "./frontmatter-lib.mjs";
 import { extractSubstantiveMarkdownBlockEntries } from "./content-parity-lib.mjs";
@@ -26,7 +26,7 @@ export function layoutIssues(markdown, html) {
     if (entry.kind === "table") {
       // Even equal sets of values may belong to different rows or periods.
       const rows = entry.display_rows ?? entry.rows;
-      const absent = rows.flat().filter(c=>c && !visible.includes(c.replace(/\s+/gu,"")));
+      const absent = rows.slice(1).flat().filter(c=>c && !visible.includes(c.replace(/\s+/gu,"")));
       issues.push({kind:"table",lines:entry.lines,rows:rows.length-1,
         absent_count:absent.length,examples:absent.slice(0,3).map(c=>c.slice(0,80))});
     }
@@ -40,14 +40,16 @@ export function layoutIssues(markdown, html) {
   return issues;
 }
 
-export function reviewTask(base, id, token, reviewed) {
+export function reviewTask(base, id, token, reviewed, {persist=true}={}) {
   const files = {};
   function read(path) { return files[path] = readFileSync(resolve(base,path),"utf8"); }
   const issues = [];
   if (id === "build.layout") {
     const names = readdirSync(base).filter(n=>/^article-wechat-source_排版_.+\([^()]+\)\.html$/u.test(n));
     if (names.length !== 1) return null; // Native discovery rejects absent/ambiguous pairs.
-    issues.push(...layoutIssues(read("article-wechat-source.md"),read(names[0])));
+    for (const item of layoutIssues(read("article-wechat-source.md"),read(names[0]))) issues.push(item);
+    const preview = names[0].replace(/\.html$/u,"_预览.html");
+    if (existsSync(resolve(base,preview))) read(preview);
   } else if (id === "draft.write" || id === "humanization.humanize") {
     const brief = read("understanding-brief.md");
     const ledger = validateLedgerStructure(brief);
@@ -67,7 +69,7 @@ export function reviewTask(base, id, token, reviewed) {
   const report = {code:"AGENT_REVIEW",action:id,review_digest:digest,issue_count:issues.length,
     message:"Inspect source and output, including subject, timing, attribution, links and every table row. Correct defects and retry. If faithful, repeat completion with --reviewed DIGEST. Never acknowledge unresolved uncertainty.",
     issues:issues.slice(0,6)};
-  if (issues.length > 6) {
+  if (persist && issues.length > 6) {
     report.details_file = resolve(base,".agent-review.json");
     writeFileSync(report.details_file,JSON.stringify({...report,issues},null,2)+"\n",{mode:0o600});
   }

@@ -1,8 +1,8 @@
 /**
  * Structural parity between article-wechat-source.md and gzh-design HTML.
  *
- * This intentionally ignores presentation. It protects only substantive H2
- * order and body image topology (count, basename order, and section index).
+ * This intentionally ignores presentation. Checks literal fragments, code blocks, heading order and image topology.
+ * Table meaning is reviewed separately by Main.
  */
 
 import { extractBody } from "./frontmatter-lib.mjs";
