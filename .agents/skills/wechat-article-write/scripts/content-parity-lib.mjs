@@ -104,9 +104,18 @@ function linkDestinationOf(n, definitions) {
 
 function collectLinkDefinitions(tree) {
   const map = new Map();
-  for (const n of tree?.children ?? []) {
-    if (n.type === "definition") map.set(String(n.identifier ?? "").trim().toLowerCase(), n);
-  }
+  // CommonMark: link reference definitions are document-scoped even inside blockquotes or list items.
+  // First definition wins when duplicates exist; code/html are leaf nodes and never yield definition AST nodes.
+  const visit = (n) => {
+    if (!n || typeof n !== "object") return;
+    if (n.type === "definition") {
+      const key = String(n.identifier ?? n.label ?? "").trim().toLowerCase();
+      if (key && !map.has(key)) map.set(key, n);
+      return;
+    }
+    for (const c of n.children ?? []) visit(c);
+  };
+  visit(tree);
   return map;
 }
 

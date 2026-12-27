@@ -413,7 +413,7 @@ function restoreCodeMarks(text, codes) {
  * - Inline code spans are masked with placeholders BEFORE punctuation splitting so `git status; git diff` or `print("a，b")` stays ONE value.
  * - Explicit period markers (`本期`, `上期`, `当期`, `去年同期` etc.) are recognized uniformly even after `：` or `（` or `/`, with `-`/`−`/`－`/`+` signs intact.
  */
-function extractCardBindings(pieces, headerCells, pieceCodesList = null) {
+function extractCardBindings(pieces, headerCells, pieceCodesList = null, rowCells = null) {
   const labels = headerCells.map(h => normalizeCell(h));
   const PERIOD_ALT = "(?:上期|上一期|去年同期|本期|当期|去年|上年)";
   const PERIOD_ONLY_RE = new RegExp("^(" + PERIOD_ALT + ")$", "u");
@@ -458,7 +458,13 @@ function extractCardBindings(pieces, headerCells, pieceCodesList = null) {
     }
     occ.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
     const kept = [];
-    for (const o of occ) if (!kept.some(k => o.start < k.end && k.start < o.end)) kept.push(o);
+    for (const o of occ) {
+      if (kept.some(k => o.start < k.end && k.start < o.end)) continue;
+      // A token immediately after an already-found label's colon is that label's VALUE (`名称：名称` -> second `名称` is value, not a new label):
+      const prevLabel = [...kept].reverse().find(k => k.end <= o.start);
+      if (prevLabel && /^\s*[：:]\s*$/u.test(raw.slice(prevLabel.end, o.start))) continue;
+      kept.push(o);
+    }
     kept.sort((a, b) => a.start - b.start);
 
     const pushValueClean = (part, labelIdx, inheritPeriod) => {
@@ -536,6 +542,20 @@ function extractCardBindings(pieces, headerCells, pieceCodesList = null) {
     if (used.has(i)) continue;
     const e = passPeriod[i];
     if (e.labelIdx !== null && e.labelOnly) {
+      // Disambiguate a standalone bare piece whose text IS exactly the source value for that column
+      // (e.g. header `名称` and rowKey `名称` both render `<p>名称</p>`, or a value equal to its column label):
+      // keep it as an unlabelled value slot for ordered slot matching instead of swallowing the next value.
+      // Explicit `<label>：<value>` (non-empty value) or colon-labelled `<label>：` never enter here with equality,
+      // so genuine column labels still bind to their labels and mismatches are rejected downstream.
+      const pieceRaw = String(pieces[e.rawPieceIdx] ?? "").trim();
+      const pieceClean = pieceRaw.replace(/^[\s：:，,、／/]+|[\s，,、]+$/gu, "").trim();
+      const expForLabel = normalizeCell(String(rowCells?.[e.labelIdx] ?? ""));
+      const matchesAnyCellValue = Array.isArray(rowCells) && rowCells.some(c => normalizeCell(String(c ?? "")) === pieceClean && pieceClean !== "");
+      if (e.period === null && !/[：:]/.test(pieceRaw) && pieceClean !== "" && (matchesAnyCellValue || pieceClean === expForLabel)) {
+        used.add(i);
+        resolved.push({ kind: "value", value: pieceClean, period: e.period });
+        continue;
+      }
       const nxt = passPeriod[i + 1];
       if (nxt && !used.has(i + 1) && nxt.labelIdx === null && !(nxt.value === "")) {
         used.add(i + 1); used.add(i);
@@ -706,9 +726,9 @@ function literalCodeCellEquals(actualStr, expectedCell, expectedSpans = []) {
 }
 
 function rowMatchesCardPieces(pieces, expRow, headerCells, codeMeta = null, pieceCodes = null) {
-  const { resolved } = extractCardBindings(pieces, headerCells, pieceCodes);
-  if (!resolved.length) return expRow.every(c => !c);
   const cells = expRow.map(c => String(c ?? ""));
+  const { resolved } = extractCardBindings(pieces, headerCells, pieceCodes, cells);
+  if (!resolved.length) return expRow.every(c => !c);
 
   const boundByColPeriod = new Map();
   const explicitUnlabelled = [];

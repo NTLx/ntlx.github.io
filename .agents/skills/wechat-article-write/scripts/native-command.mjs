@@ -139,12 +139,15 @@ async function main(argv){
       direct_child_exit_code: exitCodeOut,
       direct_child_signal: r.childSignal ?? null,
       process_group_exited: r.groupExited,
-      all_descendants_verified_gone: r.groupExited,
+      // POSIX process-group disappearance does NOT prove all descendants exited: a child spawned with
+      // detached:true creates its own session/process group and survives the original group. We do not
+      // independently track every descendant PID, so all_descendants_verified_gone stays unknown (null).
+      all_descendants_verified_gone: null,
       note: r.groupExited === true
-        ? "Direct child exit reported separately from process-group liveness; OS confirmed no group members remain."
+        ? "Process group is gone (verified via POSIX kill(-pgid, 0)); descendants spawned in detached/new sessions or process groups are NOT tracked, so all_descendants_verified_gone is unknown (null) — never treat process-group exit as proof all descendants exited."
         : r.groupExited === false
           ? "Direct child exited, but descendants in the process group were still alive — inspect/cancel by known handle; do NOT assume background grandchildren stopped."
-          : "Platform does not support POSIX process-group verification — descendant exit is UNKNOWN.",
+          : "Platform does not support POSIX process-group verification — descendant exit is UNKNOWN (all_descendants_verified_gone is null).",
     },
     ...(r.errorCode?{error_code:r.errorCode,process_error_code:r.errorCode}:{}),
     stdout_file:r.stdout,stderr_file:r.stderr,stdout_bytes:statSync(r.stdout).size,stderr_bytes:statSync(r.stderr).size,
