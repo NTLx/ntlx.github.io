@@ -112,6 +112,17 @@ export function astTableCellText(node) {
   }
   return collect(node);
 }
+export function extractCodeSpansList(node) { return extractCellCodeSpans(node); }
+export function extractCellCodeSpans(node) {
+  const spans = [];
+  (function walk(n) {
+    if (!n) return;
+    if (n.type === "inlineCode") { spans.push(String(n.value ?? "")); return; }
+    for (const c of n.children ?? []) walk(c);
+  })(node);
+  return spans;
+}
+
 function nodeHasInlineCode(node) {
   if (!node) return false;
   if (node.type === "inlineCode") return true;
@@ -136,7 +147,7 @@ export function astInlineVisible(node, { linkStyle = "wechat" } = {}) {
 
 const INLINE_CODE_MARK = (i) => `\u0005C${i}E\u0005`;
 
-function inlineTextForVisible(node, linkStyle = "wechat") {
+function inlineTextForVisible(node, linkStyle = "wechat", keepCodeSpaces = false) {
   const codeSpans = [];
   function collect(n) {
     if (!n) return "";
@@ -157,8 +168,16 @@ function inlineTextForVisible(node, linkStyle = "wechat") {
     if (n.children) return n.children.map(collect).join("");
     return typeof n.value === "string" ? n.value : "";
   }
-  const joined = collect(node).replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/gu, "$1").replace(/~~(?=\S)([\s\S]*?\S)~~/gu, "$1").replace(/\s+/gu, "");
-  return joined.replace(new RegExp(`\\u0005C(\\d+)E\\u0005`, "gu"), (_m, i) => String(codeSpans[Number(i)] ?? "").replace(/\s+/gu, ""));
+  const joined = collect(node)
+    .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/gu, "$1")
+    .replace(/~~(?=\S)([\s\S]*?\S)~~/gu, "$1");
+  // Strip spaces OUTSIDE code markers, keep code spans encoded verbatim between \u0005 markers, then decode:
+  const tokens = joined.split(/(\u0005C\d+E\u0005)/u);
+  return tokens.map((part) => {
+    const m = /^\u0005C(\d+)E\u0005$/u.exec(part);
+    if (m) { const cs = codeSpans[Number(m[1])] ?? ""; return keepCodeSpaces ? cs : cs.replace(/\s+/gu, ""); }
+    return part.replace(/\s+/gu, "");
+  }).join("");
 }
 
 function lineRangeFor(node, bodyFirstLine) {
@@ -203,9 +222,10 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
     if (node.type === "table") {
       const rows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => astTableCellText(cell)));
       const codeFlags = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => nodeHasInlineCode(cell)));
+      const codeSpansByCell = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => extractCellCodeSpans(cell)));
       const displayRows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => astInlineVisible(cell).replace(/\s+/gu, " ").trim()));
       const flat = rows.flat();
-      if (flat.length) pushEntry(node, "table", flat.map(c => c.replace(/\s+/gu, "")).join(" "), { rows, display_rows: displayRows, code_flags: codeFlags });
+      if (flat.length) pushEntry(node, "table", flat.map(c => c.replace(/\s+/gu, "")).join(" "), { rows, display_rows: displayRows, code_flags: codeFlags, code_spans_by_cell: codeSpansByCell });
       return;
     }
     if (node.type === "html") {
@@ -224,14 +244,14 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
     if (node.type === "paragraph") {
       const meaningful = (node.children ?? []).filter((c) => !(c.type === "text" && String(c.value ?? "").trim() === ""));
       if (meaningful.length === 1 && meaningful[0].type === "image") return;
-      pushEntry(node, insideListItem ? "list" : "paragraph", inlineTextForVisible(node));
+      pushEntry(node, insideListItem ? "list" : "paragraph", inlineTextForVisible(node), { code_spans: extractCellCodeSpans(node), parity_text: inlineTextForVisible(node, "wechat", true) });
       return;
     }
     if (node.type === "list") {
       for (const item of node.children ?? []) {
         const blocks = (item.children ?? []).filter((c) => c.type !== "paragraph" || c.children?.some((x) => !(x.type === "text" && x.value.trim() === "")));
         if (blocks.length === 1 && blocks[0].type === "paragraph") {
-          pushEntry(blocks[0], "list", inlineTextForVisible(blocks[0]), {}, item);
+          pushEntry(blocks[0], "list", inlineTextForVisible(blocks[0]), { code_spans: extractCellCodeSpans(blocks[0]), parity_text: inlineTextForVisible(blocks[0], "wechat", true) }, item);
         } else {
           for (const child of blocks) visitBlock(child, true);
         }
@@ -273,7 +293,7 @@ function canonicalizeSubstantiveBlocks(markdown) {
     }
     // Use the FULL normalized block text (entry.text), never truncated display_text,
     // so long paragraphs differing after char 200 still fail parity.
-    const text = entry.text.replace(LINK_WRAPPER_INLINE_RE, "$1");
+    const text = (entry.parity_text ?? entry.text).replace(LINK_WRAPPER_INLINE_RE, "$1");
     if (/^https?:\/\//iu.test(text) && blocks.length > 0) {
       blocks[blocks.length - 1] += text;
     } else if (text) {

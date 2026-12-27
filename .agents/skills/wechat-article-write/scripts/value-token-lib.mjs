@@ -93,7 +93,7 @@ export function extractTokens(piece, { includeTextTokens = true } = {}) {
   const spans = [];
   // Alphanumeric product/model IDs like `A1`, `GPT4` are single text tokens — never split `A1` into text `A` + num `1`.
   const protectedIds = [];
-  const textForScan = compact.replace(/[A-Za-z]{1,8}\d+(?:[A-Za-z0-9-]*)?/gu, (idStr, offset) => {
+  const textForScan = compact.replace(/[A-Za-z][A-Za-z0-9]*-?\d+(?:\.\d+)?[A-Za-z0-9-]*/gu, (idStr, offset) => {
     protectedIds.push({ start: offset, end: offset + idStr.length, value: idStr });
     return "　".repeat(idStr.length); // full-width spaces length-preserving placeholder (not matched as digits)
   });

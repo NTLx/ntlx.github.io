@@ -311,6 +311,7 @@ function absoluteWechatCapsule(base,raw){
   const c=JSON.parse(raw.trim().split("\n").at(-1));
   return {...c,input:resolve(base,"article-wechat.html"),cover:resolve(base,basename(c.cover))};
 }
+function shellQuote(s) { return "'" + String(s).replace(/'/gu, "'\\''") + "'"; }
 function recordHandoffCapsule(base, payload) {
   try {
     const line = JSON.stringify({ ts: new Date().toISOString(), event: "capsule-issued", workflow_revision: revision, ...payload }) + "\n";
@@ -400,7 +401,7 @@ function buildLayoutConstraints(base,cursor){
       ...(derived?{selected_theme:derived}:{}),
       derive_script:resolve(skillDir,"scripts/describe-gzh-theme.mjs"),
       derive_argv:["bun","run",resolve(skillDir,"scripts/describe-gzh-theme.mjs"),"<theme-id>",sourceFile],
-      derive_command:`bun run ${resolve(skillDir,"scripts/describe-gzh-theme.mjs")} <theme-id> ${sourceFile}`,
+      derive_command:`bun run ${shellQuote(resolve(skillDir,"scripts/describe-gzh-theme.mjs"))} ${shellQuote("<theme-id>")} ${shellQuote(sourceFile)}`,
     },
     read_only_checks:{
       mobile_preview:`bun run ${resolve(skillDir,"scripts/wechat-mobile-preview.mjs")} <preview-html> --out ${resolve(base,".review-previews")}`,

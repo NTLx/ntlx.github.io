@@ -224,6 +224,23 @@ async function inspectWidthInNewTarget(cdp, cssWidth, pageUrl, outDir) {
           }
         }
       }
+      for (const el of document.querySelectorAll('p, div, span, pre, code, section, li, h2, h3')) {
+        const cs = getComputedStyle(el);
+        if (cs.overflowX !== 'hidden' && cs.overflowX !== 'clip') continue;
+        if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) {
+          const txt = (el.textContent || '').trim();
+          if (!txt) continue;
+          let p = el.parentElement, inScroll = false;
+          while (p && p !== document.body) {
+            const pcs = getComputedStyle(p);
+            if (pcs.overflowX === 'auto' || pcs.overflowX === 'scroll') { inScroll = true; break; }
+            p = p.parentElement;
+          }
+          if (!inScroll && !clipped.some(c => c.tag === el.tagName.toLowerCase() && c.text === txt.slice(0, 50))) {
+            clipped.push({ tag: el.tagName.toLowerCase(), width: el.scrollWidth, text: txt.slice(0, 50), inner_clipped: true });
+          }
+        }
+      }
       const imgs = [...document.images].map(img => ({ src: (img.getAttribute('src') || '').slice(0, 120), complete: img.complete, naturalWidth: img.naturalWidth, renderedWidth: Math.round(img.getBoundingClientRect().width) }));
       const unloaded = imgs.filter(i => !i.complete || i.naturalWidth === 0);
       const pText = document.getElementById('p') ? document.getElementById('p').textContent : null;
@@ -340,7 +357,10 @@ export async function checkMobilePreview(htmlPath, { widths = [375, 390], outDir
         proc.once("exit", () => { clearTimeout(t); resolveExit(); });
       });
     }
-    if (serverHandle?.server) await new Promise((r) => serverHandle.server.close(() => r()));
+    if (serverHandle?.server) {
+      try { serverHandle.server.closeAllConnections?.(); } catch {}
+      await new Promise((r) => { const t = setTimeout(r, 500); serverHandle.server.close(() => { clearTimeout(t); r(); }); });
+    }
     if (tempPreview?.tempRoot) { try { rmSync(tempPreview.tempRoot, { recursive: true, force: true }); } catch {} }
     try { rmSync(profile, { recursive: true, force: true }); } catch {}
   }

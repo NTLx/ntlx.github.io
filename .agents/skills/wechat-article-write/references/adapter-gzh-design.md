@@ -88,8 +88,9 @@ These are derived from the same rules `gzh-fidelity-lib.mjs` uses at finalize: n
 (`01`, `02`) only when the selected theme's mapping requires them, `END` when its skeleton has it,
 `本文看点` guide only for themes defining it at `h2_count >= 3`, exact author signature and CTA from
 Parent `EXTEND.md`, and keyword underline CSS tokens + minimum count for that theme only. You do not
-need to read parent source code to discover these. Use the emitted `derive_command` after switching
-themes (switching is only allowed before a failed repair locks you to one theme).
+need to read parent source code to discover these. Prefer the emitted `derive_argv` array after switching
+themes (switching is only allowed before a failed repair locks you to one theme) so paths with spaces never
+split; if using `derive_command` as a shell string, keep its single-quoted paths intact.
 
 HTML attributes must use ASCII quotes (`style="..."`), while visible text keeps its original punctuation
 and straight quotes. `<blockquote>` renders naturally without literal `>` prefixes; tables must preserve

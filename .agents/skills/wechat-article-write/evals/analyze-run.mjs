@@ -72,30 +72,18 @@ const rawRows = readFileSync(file, "utf8").split(/\r?\n/u).filter((line) => line
 const sessionKey = (r) => r.session_id === undefined || r.session_id === null ? "" : String(r.session_id);
 
 // Separate non-usage lifecycle markers from usage-bearing records before window assignment.
-const isTerminalMarker = (r) => r.event === "terminal" || r.terminal === true || r.kind === "terminal";
-const terminalSeqBySession = new Map();
-let globalTerminalSeq = null;
-for (const r of rawRows) {
-  if (!isTerminalMarker(r)) continue;
-  if (r.session_id === undefined || r.session_id === null) globalTerminalSeq = globalTerminalSeq === null ? r._index : Math.min(globalTerminalSeq, r._index);
-  else {
-    const sk = sessionKey(r);
-    terminalSeqBySession.set(sk, Math.min(terminalSeqBySession.get(sk) ?? Infinity, r._index));
-  }
-}
 const tsEpoch = (r) => typeof r.ts === "string" && r.ts ? Date.parse(r.ts) : NaN;
-const terminalTsBySession = new Map();
-let globalTerminalTs = null;
-for (const r of rawRows) {
+const isTerminalMarker = (r) => r.event === "terminal" || r.terminal === true || r.kind === "terminal";
+const terminalBoundaries = [];
+for (let i = 0; i < rawRows.length; i++) {
+  const r = rawRows[i];
   if (!isTerminalMarker(r)) continue;
-  const epoch = tsEpoch(r);
-  if (!Number.isFinite(epoch)) continue;
-  if (r.session_id === undefined || r.session_id === null) globalTerminalTs = globalTerminalTs === null ? epoch : Math.min(globalTerminalTs, epoch);
-  else {
-    const sk = sessionKey(r);
-    const prev = terminalTsBySession.get(sk);
-    terminalTsBySession.set(sk, prev === undefined ? epoch : Math.min(prev, epoch));
-  }
+  const epoch = typeof r.ts === "string" && r.ts ? Date.parse(r.ts) : NaN;
+  terminalBoundaries.push({
+    index: i,
+    sessionKey: r.session_id !== undefined && r.session_id !== null ? sessionKey(r) : null,
+    ts: Number.isFinite(epoch) ? epoch : null,
+  });
 }
 
 function classifyWindow(r) {
@@ -105,22 +93,12 @@ function classifyWindow(r) {
   if (explicitKind === "unattributed" || r.window === "unknown") return "unattributed";
   const sk = sessionKey(r);
   const rEpoch = tsEpoch(r);
-  const afterAny = (globalSeq, sessionSeq, globalTs, sessionTs) => {
-    const checks = [];
-    // Global boundary:
-    if (globalTs !== undefined && globalTs !== null && globalTs !== undefined && Number.isFinite(globalTs) && Number.isFinite(rEpoch)) checks.push(rEpoch > globalTs);
-    else if (globalSeq !== undefined && globalSeq !== null) checks.push(r._index > globalSeq);
-    // Session-specific boundary:
-    if (sessionSeq !== undefined && sessionSeq !== null) {
-      if (sessionTs !== undefined && sessionTs !== null && Number.isFinite(sessionTs) && Number.isFinite(rEpoch)) checks.push(rEpoch > sessionTs);
-      else checks.push(r._index > sessionSeq);
-    }
-    return checks.some(Boolean);
-  };
-  if (afterAny(globalTerminalSeq, r.session_id !== undefined && r.session_id !== null ? terminalSeqBySession.get(sk) : undefined, globalTerminalTs, r.session_id !== undefined && r.session_id !== null ? terminalTsBySession.get(sk) : undefined)) {
-    return "post_completion_wakeup";
-  }
-  return "production";
+  const isPost = terminalBoundaries.some((b) => {
+    if (b.sessionKey !== null && b.sessionKey !== sk) return false;
+    if (b.ts !== null && Number.isFinite(rEpoch) && rEpoch !== b.ts) return rEpoch > b.ts;
+    return r._index > b.index;
+  });
+  return isPost ? "post_completion_wakeup" : "production";
 }
 const nonTerminal = rawRows.filter((r) => !isTerminalMarker(r));
 for (const r of nonTerminal) r._window = classifyWindow(r);

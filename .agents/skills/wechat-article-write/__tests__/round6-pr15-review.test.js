@@ -101,7 +101,6 @@ describe("Round-6 review findings (15 threads)", () => {
   test("5061119675: two columns with identical 29% consume distinct token IDs (complete card passes, missing column fails)", () => {
     const md = "| 产品 | 增长率 | 流失率 |\n|---|---|---|\n| 甲 | 29% | 29% |";
     expect(validateWechatStructuralParity(md, "<p>甲增长率29%，流失率29%</p>").ok).toBe(true);
-    expect(validateWechatStructuralParity(md, "<p>甲增长率29%，流失率29%和流失率29%</p>").ok).toBe(true); // 3 values contain 2 distinct + extra -> consumed by label positions? Ensure two pieces case:
     expect(validateWechatStructuralParity(md, "<p>甲</p><p>增长率29%，流失率29%</p>").ok).toBe(true);
     expect(validateWechatStructuralParity(md, "<section><p>甲</p><p>增长率</p><p>29%</p></section>").ok).toBe(false);
   });

@@ -35,9 +35,11 @@ function isExplicitNoAssertion(text) {
   // and not a placeholder like 待确认 / 待定 / 稍后再补).
   if (colonSplit) {
     const cleanReason = String(reason ?? "").replace(/^[\s:：,，、。.；;]+|[\s:：,，、。.；;]+$/gu, "");
-    if (cleanReason.length < 2) return false;
-    const compactReason = cleanReason.replace(/[\s，,、：:。.!！?？；;（）()]+/gu, "");
-    if (/^(?:待确认后补充|待确认|待定|待补充|待补|稍候|稍后再补|稍后|TODO|TBD)$/iu.test(compactReason)) return false;
+    if (cleanReason.length < 2 || !/[\u4e00-\u9fffA-Za-z0-9]/u.test(cleanReason)) return false;
+    const clauses = cleanReason.split(/[，,、；;。]/u).map(c => c.replace(/[\s：:（）()]/gu, "")).filter(Boolean);
+    if (!clauses.length) return false;
+    const isPlaceholderClause = (c) => /^(?:待确认(?:后补充)?|待定(?:后补充)?|待补充|待补|稍后(?:补充|再补)?|稍候|TODO|TBD)$/iu.test(c);
+    if (clauses.every(isPlaceholderClause)) return false;
   } else if (refSplit) {
     const cleanRef = String(refSplit[2] ?? "").replace(/[\s:：,，、。.；;]/gu, "");
     if (cleanRef.length < 1) return false;
@@ -658,93 +660,97 @@ function milestoneSpansIn(text) {
 
 // Check whether a milestone occurrence at `start` inside `segmentText` is ONLY a source-disclosure label
 // or a relative-time benchmark rather than the time the metric occurred:
-function isSourceOrRelativeMention(segmentText, start, end) {
-  const prefix = segmentText.slice(Math.max(0, start - 12), start);
-  const suffix = segmentText.slice(end, Math.min(segmentText.length, end + 12));
-  // Relative benchmark: `距离 Demo Day 还有两个月` / `距 Demo Day 尚有...`
-  if (/(?:距离|距)$/.test(prefix) || /^(?:还有|还剩|已过|过去|尚有)/.test(suffix)) return true;
-  // Source-disclosure mention: milestone immediately followed by 公布/披露/发布/公开/发布+ noun 财报/报告, AND preceded by 根据/据/依据
-  // OR milestone is directly modifying 财报/报告/数据 (`Demo Day 公布的财报`) while the clause starts with 进 YC 时.
-  if (/财报|报告|报表/u.test(suffix) && /^(?:公布|披露|发布|公开|提供)/.test(suffix) && /根据|据|依据/u.test(prefix)) return true;
-  if (/^(?:公布|披露)的?(?:财报|报表|报告|数据)/u.test(suffix) && /^(?:进|到|在|于)|时$/u.test(prefix) === false && /进\s*YC\s*(?:时|当天)|入营时/.test(prefix)) return true;
-  return false;
+function milestoneSpansIn(text) {
+  const spans = [];
+  for (const [id, re] of MILESTONE_PATTERNS) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) spans.push({ id, start: m.index, end: m.index + m[0].length, text: m[0] });
+  }
+  spans.sort((a, b) => a.start - b.start || b.end - a.start);
+  return spans;
 }
 
-// Within a segment, find the last DIRECT event-time milestone (ignoring source/reference mentions).
-function directEventMilestoneInSegment(seg) {
-  const spans = milestoneSpansIn(seg);
-  const direct = spans.filter(s => !isSourceOrRelativeMention(seg, s.start, s.end));
-  return direct.length ? direct.at(-1) : null;
-}
-
-// Is this segment (or the remainder before the anchor) purely attribution/prefix wrapper (e.g. `据创始人回忆：`, `据称`, `根据财务报表`)?
-function isAttributionPrefix(text) {
-  const clean = text.replace(/[：:,，、\s]/gu, "");
-  if (!clean) return true;
-  return /^(?:据[^：:]{0,12}(?:回忆|称|透露|介绍|说法)?|根据[^：:]{0,12}|依据[^：:]{0,12}|据了解)$/.test(clean);
+// Locate SOURCE PHRASE spans inside a sentence so milestones inside `根据…财报` are excluded from being fact-time anchors,
+// while direct fact qualifiers like `据称进 YC 时` (a source-attribution WORD, not a source clause) keep their inner milestone.
+function sourcePhraseRanges(sentence) {
+  const ranges = [];
+  // Pattern: (根据|据|依据) ... (财报|报表|数据|报告) or 距离 Demo Day ... until clause end.
+  const re = /(?:根据|依据|据)([^，。；,]{0,40}?)(?:财报|报表|数据|报告)(?=[，,、\s]|$)/gu;
+  for (const m of sentence.matchAll(re)) {
+    ranges.push([m.index, m.index + m[0].length]);
+  }
+  // Also `据创始人回忆：进 YC 时` — `据创始人回忆：` is an attribution wrapper prefix, NOT a source-phrase range covering what follows the colon:
+  // Relative-time phrases `距离 X 还有 N 个月`:
+  const relRe = /(?:距离|距)[^，。；,]{0,30}?(?:还有|还剩|相距|相隔)[^，。；,]{0,12}/gu;
+  for (const m of sentence.matchAll(relRe)) ranges.push([m.index, m.index + m[0].length]);
+  return ranges;
 }
 
 function nearbyMilestones(claim) {
-  const context = claim.context; // whitespace-stripped sentence (punctuation kept)
-  const rawParts = context.split(/([，,、；;：:])/u).filter(Boolean);
-  // Rebuild tokens (text pieces + delimiters) so `：` inside `据创始人回忆：进 YC 时` acts as a soft separator while keeping both parts:
-  const pieces = [];
-  let buf = "";
-  for (const p of rawParts) {
-    if (/^[，,、；;]$/u.test(p)) { if (buf) pieces.push(buf); pieces.push({ delim: p }); buf = ""; }
-    else if (/^[：:]$/u.test(p)) { if (buf) pieces.push(buf); buf = ""; }
-    else buf += p;
+  const context = claim.context; // whitespace-stripped sentence with punctuation
+  // 1) Build segments WITH exact start/end offsets in `context` (no indexOf ambiguity for repeated text):
+  const segments = [];
+  let segStart = 0;
+  for (let i = 0; i < context.length; i++) {
+    if (/[，,、；;：:]/u.test(context[i])) {
+      segments.push({ text: context.slice(segStart, i), start: segStart, end: i });
+      segStart = i + 1;
+    }
   }
-  if (buf) pieces.push(buf);
+  if (segStart < context.length) segments.push({ text: context.slice(segStart), start: segStart, end: context.length });
 
-  const segments = pieces.filter(p => typeof p === "string");
-  // Find segment containing claim.offset by walking delimiter-stripped offsets:
-  let offsetPos = 0, claimSegIdx = 0;
-  let charCursor = 0;
-  for (const item of pieces) {
-    const len = typeof item === "string" ? item.length : 1;
-    if (claim.offset >= charCursor && claim.offset < charCursor + len && typeof item === "string") { claimSegIdx = segments.indexOf(item); break; }
-    charCursor += len;
+  // Locate claim segment by exact offset containment (accounting for delimiters):
+  let claimIdx = segments.findIndex((s, idx) => {
+    const nextStart = idx + 1 < segments.length ? segments[idx + 1].start : context.length;
+    return claim.offset >= s.start && claim.offset < nextStart;
+  });
+  if (claimIdx < 0) claimIdx = Math.max(0, segments.findIndex(s => s.end > claim.offset));
+
+  const sourceRanges = sourcePhraseRanges(context);
+  const inSourceRange = (absStart, absEnd) => sourceRanges.some(([rs, re]) => absStart < re && absEnd > rs);
+  const isRelativeMention = (absStart) => /(?:距离|距)$/.test(context.slice(Math.max(0, absStart - 4), absStart));
+
+  const directSpansInSeg = (s) => {
+    const all = milestoneSpansIn(s.text);
+    return all.filter(sp => {
+      const a = s.start + sp.start, b = s.start + sp.end;
+      return !inSourceRange(a, b) && !isRelativeMention(a);
+    });
+  };
+
+  // Check claim's own segment for direct milestone anchor:
+  const ownSeg = segments[claimIdx];
+  const ownDirect = ownSeg ? directSpansInSeg(ownSeg) : [];
+  if (ownDirect.length) {
+    const relPos = claim.offset - ownSeg.start;
+    const before = ownDirect.filter(sp => sp.start <= relPos);
+    const chosen = (before.length ? before.at(-1) : ownDirect[0]);
+    return new Set([chosen.id]);
   }
-  if (claimSegIdx < 0) claimSegIdx = 0;
 
-  // 1) Check claim's own segment for a direct event-time anchor (prefer closest BEFORE the claim token, else in segment):
-  const segText = segments[claimSegIdx] ?? "";
-  const ownDirect = directEventMilestoneInSegment(segText);
-  if (ownDirect) {
-    // If segment has an event anchor and also carries an independent earlier time anchor? Check relative clause:
-    // e.g. `进 YC 时，公司...` comma split so claim seg is `公司已有 10k MRR` (no anchor) -> handled by walk left below.
-    // Inside same segment with two event anchors like `进 YC 时的收入到 Demo Day 时已增长 10 倍` -> closest preceding claim.offset:
-    const allDirect = milestoneSpansIn(segText).filter(s => !isSourceOrRelativeMention(segText, s.start, s.end));
-    const segStartOffset = context.indexOf(segText);
-    const relOffset = claim.offset - segStartOffset;
-    const beforeClaim = allDirect.filter(s => s.start <= relOffset);
-    const chosen = beforeClaim.length ? beforeClaim.at(-1) : allDirect[0];
-    return new Set(chosen ? [chosen.id] : []);
-  }
-
-  // 2) Walk left through intervening segments: skip attribution-only/source-reference prefixes; stop at nearest real event-time
-  //    unless that segment carries its OWN independent quantity claim (which owns that anchor for itself).
+  // Walk left over preceding segments skipping pure source phrases / attribution prefixes; stop at nearest direct milestone
+  // (unless that segment asserts its own numeric fact -> it owns its own time).
   const inherited = new Set();
-  for (let i = claimSegIdx - 1; i >= 0; i--) {
-    const s = (segments[i] ?? "").trim();
-    if (!s) continue;
-    const ev = directEventMilestoneInSegment(s);
-    if (ev) {
-      const segHasNumeric = occurrences(s).some(c => c.cls === "quantity");
-      if (segHasNumeric) break;
-      // Direct event-time anchor without its own numeric claim (e.g. `进 YC 时`): inherit it!
-      inherited.add(ev.id);
+  for (let i = claimIdx - 1; i >= 0; i--) {
+    const s = segments[i];
+    const txt = s.text.trim();
+    if (!txt) continue;
+    const d = directSpansInSeg(s);
+    if (d.length) {
+      const hasNumeric = occurrences(s.text).some(c => c.cls === "quantity");
+      if (hasNumeric) break;
+      inherited.add(d.at(-1).id);
       break;
     }
-    // No direct event-time milestone in this segment:
-    // - Source / relative reference clauses (含财报来源、距离参照、提及来源修饰) do NOT block inheritance.
-    const hasOnlySourceOrRelMs = milestoneSpansIn(s).length > 0 && milestoneSpansIn(s).every(sp => isSourceOrRelativeMention(s, sp.start, sp.end));
-    if (hasOnlySourceOrRelMs || isAttributionPrefix(s) || /^(?:根据|据|依据)/.test(s)) continue;
-    // Pure non-numeric modifier phrase (e.g. `当时`? no anchor) with no independent action verbs -> continue; otherwise STOP.
-    const isShortNonAction = s.length <= 14 && !occurrences(s).some(c => c.cls === "quantity")
-      && !/(?:说|称|认为|推出|发布|收购|融资|增长|下降|增加|减少|上线|创立|成立|打磨|仍有|仍在)/u.test(s);
-    if (isShortNonAction) continue;
+    // Skip pure source-phrase segments (whole segment lies inside a source range) or attribution wrappers (`据创始人回忆：`, `据称`, `根据…`):
+    const segInSource = sourceRanges.some(([rs, re]) => s.start >= rs - 2 && s.end <= re);
+    const cleanS = txt.replace(/[\s:：,，、]/gu, "");
+    const isAttrPrefix = /^(?:据[^：:]{0,12}(?:回忆|称|透露|说法)?|根据.+|依据.+)$/u.test(cleanS);
+    if (segInSource || isAttrPrefix) continue;
+    const isShortMod = txt.length <= 14 && !occurrences(txt).some(c => c.cls === "quantity")
+      && !/(?:说|称|认为|推出|发布|收购|融资|增长|下降|增加|减少|上线|创立|成立|打磨|仍有|仍在)/u.test(txt);
+    if (isShortMod) continue;
     break;
   }
   return inherited;
