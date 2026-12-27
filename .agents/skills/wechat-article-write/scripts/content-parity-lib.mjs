@@ -149,6 +149,8 @@ const INLINE_CODE_MARK = (i) => `\u0005C${i}E\u0005`;
 
 function inlineTextForVisible(node, linkStyle = "wechat", keepCodeSpaces = false) {
   const codeSpans = [];
+  const urlSpans = [];
+  const URL_MARK = (i) => `\u0006U${i}U\u0006`;
   function collect(n) {
     if (!n) return "";
     if (n.type === "inlineCode") {
@@ -162,8 +164,14 @@ function inlineTextForVisible(node, linkStyle = "wechat", keepCodeSpaces = false
     if (n.type === "link") {
       const label = (n.children ?? []).map(collect).join("");
       const url = n.url ?? "";
-      if (!url || label.trim() === url) return url || label;
-      return linkStyle === "wechat" ? `${label}（链接：${url}）` : `${label} ${url}`;
+      // Protect ONLY the clean URL head (up to fullwidth `）` / CJK / `*` from bare-URL autolink over-capture),
+      // so literal `~~` inside the URL survives while adjacent `**粗体**` emphasis is still parsed normally.
+      const cleanUrlHead = url.match(/^https?:\/\/[^\s\u4e00-\u9fff\uff00-\uffef*]+/iu)?.[0] ?? "";
+      const tailAfterHead = url.slice(cleanUrlHead.length);
+      const protectedHead = cleanUrlHead ? (urlSpans.push(cleanUrlHead), URL_MARK(urlSpans.length - 1)) : "";
+      const protectedUrl = protectedHead + tailAfterHead;
+      if (!url || label.trim() === url) return protectedUrl || label;
+      return linkStyle === "wechat" ? `${label}（链接：${protectedUrl}）` : `${label} ${protectedUrl}`;
     }
     if (n.children) return n.children.map(collect).join("");
     return typeof n.value === "string" ? n.value : "";
@@ -171,11 +179,13 @@ function inlineTextForVisible(node, linkStyle = "wechat", keepCodeSpaces = false
   const joined = collect(node)
     .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/gu, "$1")
     .replace(/~~(?=\S)([\s\S]*?\S)~~/gu, "$1");
-  // Strip spaces OUTSIDE code markers, keep code spans encoded verbatim between \u0005 markers, then decode:
-  const tokens = joined.split(/(\u0005C\d+E\u0005)/u);
+  // Strip spaces OUTSIDE code/url markers; restore URLs AFTER emphasis/space cleanup so URL chars (`~~`, etc.) stay literal:
+  const tokens = joined.split(/(\u0005C\d+E\u0005|\u0006U\d+U\u0006)/u);
   return tokens.map((part) => {
-    const m = /^\u0005C(\d+)E\u0005$/u.exec(part);
-    if (m) { const cs = codeSpans[Number(m[1])] ?? ""; return keepCodeSpaces ? cs : cs.replace(/\s+/gu, ""); }
+    const cm = /^\u0005C(\d+)E\u0005$/u.exec(part);
+    if (cm) { const cs = codeSpans[Number(cm[1])] ?? ""; return keepCodeSpaces ? cs : cs.replace(/\s+/gu, ""); }
+    const um = /^\u0006U(\d+)U\u0006$/u.exec(part);
+    if (um) return urlSpans[Number(um[1])] ?? "";
     return part.replace(/\s+/gu, "");
   }).join("");
 }

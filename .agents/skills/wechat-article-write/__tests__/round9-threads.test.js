@@ -118,7 +118,8 @@ describe("Round-9 remaining threads", () => {
     expect(src).toContain("classifyInnerClippedItem.toString()");
   });
 
-  test("Summary suggested cleanups: no leftover placeholder cursors in table loop (behavior already covered)", () => {
-    expect(true).toBe(true);
+  test("Summary suggested cleanups: table moved entirely after next H3 is rejected by structural parity", () => {
+    const md = "| 产品 | 增长率 |\n|---|---|\n| 甲 | 29% |\n\n### 下半年\n\n| 产品 | 增长率 |\n|---|---|\n| 乙 | 15% |";
+    expect(validateWechatStructuralParity(md, "<h2>经营</h2><h3>上半年</h3><h3>下半年</h3><p>甲29%</p><p>乙15%</p>").ok).toBe(false);
   });
 });

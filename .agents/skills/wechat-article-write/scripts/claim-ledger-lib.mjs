@@ -34,9 +34,13 @@ function isExplicitNoAssertion(text) {
   // If a reason clause was explicitly introduced, its payload must contain substantive content (not just ":" or punctuation,
   // and not a placeholder like 待确认 / 待定 / 稍后再补).
   if (colonSplit) {
-    const cleanReason = String(reason ?? "").replace(/^[\s:：,，、。.；;]+|[\s:：,，、。.；;]+$/gu, "");
-    if (cleanReason.length < 2 || !/[\u4e00-\u9fffA-Za-z0-9]/u.test(cleanReason)) return false;
-    const clauses = cleanReason.split(/[，,、；;。！!？?…]+/u).map(c => c.replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, "").replace(/^[「『“"']+|[」』”"']+$/gu, "")).filter(Boolean);
+    const rawReason = String(reason ?? "");
+    // Comparison-only compact form strips ALL internal whitespace and Unicode punctuation/symbols
+    // (so `T.B.D.`, `T.O.D.O.`, `待 定` cannot evade pure-placeholder detection). Original reason is
+    // left intact for diagnostics and substantive-explanation acceptance.
+    const compactAll = rawReason.replace(/[\s\p{P}\p{S}]+/gu, "");
+    if (compactAll.length < 2 || !/[\u4e00-\u9fffA-Za-z0-9]/u.test(compactAll)) return false;
+    const clauses = rawReason.split(/[，,、；;。！!？?…]+/u).map(c => c.replace(/[\s\p{P}\p{S}]+/gu, "")).filter(Boolean);
     if (!clauses.length) return false;
     const isPlaceholderClause = (c) => /^(?:待确认(?:后补充)?|待定(?:后补充)?|待补充|待补|稍后(?:补充|再补)?|稍候|TODO|TBD)$/iu.test(c);
     if (clauses.every(isPlaceholderClause)) return false;
@@ -665,14 +669,26 @@ function nonEventMilestoneRanges(sentence) {
   // `据 Demo Day 公布的财报显示` and `根据 Demo Day 当天公布的财报` are fully covered.
   for (const re of [
     /(?:根据|依据|据)[^，。；,：:]{0,20}?(?:公布|披露|发布|公开|提供)(?:[^，。；,：:]{0,8}?(?:财报|数据|报告|资料)|的?[^，。；,：:]{0,6}?显示|财报)(?:显示|表明)?/gu,
-    /(?:根据|依据)[^，。；,：:]{0,20}?(?:财报|报表|数据|报告)(?:显示|表明)?/gu,
+    /(?:根据|依据|据)[^，。；,：:]{0,20}?(?:财报|报表|数据|报告)(?:显示|表明)?/gu,
   ]) {
     for (const m of sentence.matchAll(re)) ranges.push([m.index, m.index + m[0].length]);
   }
-  // Relative-time phrase: (距离|距|离) <milestone> (还有|还剩|尚有|只差|已过去|相差) ...
-  const relRe = /(?:距离|距|离)[^，。；,]{0,30}?(?:还有|还剩|尚有|只差|仅|只差|相差|过去)/gu;
+  // Relative-time phrase: (距离|距|离) <milestone> (还有|还剩|尚有|只差|仅|不到|不足|相差|过去) ...
+  const relRe = /(?:距离|距|离)[^，。；,]{0,30}?(?:还有|还剩|尚有|只差|仅|不到|不足|相差|过去)/gu;
   for (const m of sentence.matchAll(relRe)) ranges.push([m.index, m.index + m[0].length]);
   return ranges;
+}
+
+// A segment that ONLY discloses a source (`据 Demo Day 财报显示`) or states a relative offset to a
+// milestone (`距 Demo Day 不到两个月`) is NOT itself a direct event-time anchor; it must be skipped
+// when inheriting a preceding event time (`进 YC 时`) for a following metric clause.
+function isSourceOrRelativeSegment(segText, segStart, segEnd, nonEventRanges) {
+  const t = segText.trim();
+  if (!t) return false;
+  if (nonEventRanges.some(([rs, re]) => segStart >= rs - 2 && segEnd <= re)) return true;
+  if (/^(?:根据|依据|据)[^，。；,]{0,24}?(?:财报|报表|数据|报告|显示|称|透露|回忆)/u.test(t)) return true;
+  if (/^(?:距离|距|离).{0,24}?(?:还有|还剩|尚有|只差|仅|不到|不足|相差|过去)/u.test(t)) return true;
+  return false;
 }
 
 function nearbyMilestones(claim) {
@@ -714,16 +730,16 @@ function nearbyMilestones(claim) {
     const s = segments[i];
     const txt = s.text.trim();
     if (!txt) continue;
+    if (isSourceOrRelativeSegment(s.text, s.start, s.end, nonEventRanges)) continue;
     const d = directSpansInSeg(s);
     if (d.length) {
       if (occurrences(s.text).some(c => c.cls === "quantity")) break;
       inherited.add(d.at(-1).id);
       break;
     }
-    const segInNonEvent = nonEventRanges.some(([rs, re]) => s.start >= rs - 2 && s.end <= re);
     const cleanS = txt.replace(/[\s:：,，、]/gu, "");
     const isAttrPrefix = /^(?:据[^：:]{0,12}(?:回忆|称|透露|说法)?|根据.+|依据.+)$/u.test(cleanS);
-    if (segInNonEvent || isAttrPrefix) continue;
+    if (isAttrPrefix) continue;
     const isShortMod = txt.length <= 14 && !occurrences(txt).some(c => c.cls === "quantity")
       && !/(?:说|称|认为|推出|发布|收购|融资|增长|下降|增加|减少|上线|创立|成立|打磨|仍有|仍在)/u.test(txt);
     if (isShortMod) continue;

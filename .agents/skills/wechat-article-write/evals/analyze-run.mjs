@@ -74,7 +74,9 @@ const sessionKey = (r) => r.session_id === undefined || r.session_id === null ? 
 // Separate non-usage lifecycle markers from usage-bearing records before window assignment.
 const tsEpoch = (r) => typeof r.ts === "string" && r.ts ? Date.parse(r.ts) : NaN;
 const isTerminalFlag = (r) => r.event === "terminal" || r.terminal === true || r.kind === "terminal";
-const hasUsageFields = (r) => (typeof r.input === "number" && r.input > 0) || (typeof r.cached === "number" && r.cached > 0) || (typeof r.output === "number" && r.output > 0);
+// Presence of any usage FIELD (regardless of value, including explicit 0 or cache_write-only) makes the
+// record a usage-bearing request; only rows without any usage field (`{terminal:true}`) are pure markers.
+const hasUsageFields = (r) => ["input", "cached", "output"].some((k) => hasNum(r, k)) || (hasCacheWrite && hasNum(r, "cache_write")) || (hasNum(r, "cache_write") && r.cache_write > 0);
 // Pure terminal markers carry NO token usage: excluded from aggregation. Terminal flags WITH usage still count in production and close the window AFTER their own index.
 const isTerminalMarker = (r) => isTerminalFlag(r) && !hasUsageFields(r);
 const isBoundaryEvent = isTerminalFlag;
@@ -83,8 +85,10 @@ for (let i = 0; i < rawRows.length; i++) {
   const r = rawRows[i];
   if (!isBoundaryEvent(r)) continue;
   const epoch = typeof r.ts === "string" && r.ts ? Date.parse(r.ts) : NaN;
+  const hasId = r.id !== undefined && r.id !== null && String(r.id).trim() !== "";
   terminalBoundaries.push({
     index: r._index,
+    idKey: hasId ? JSON.stringify([sessionKey(r), String(r.id)]) : null,
     sessionKey: r.session_id !== undefined && r.session_id !== null ? sessionKey(r) : null,
     ts: Number.isFinite(epoch) ? epoch : null,
   });
@@ -96,10 +100,14 @@ function classifyWindow(r) {
   if (explicitKind === "post_completion_wakeup" || explicitKind === "post-completion-wakeup" || r.post_completion === true || r.after_completion === true) return "post_completion_wakeup";
   if (explicitKind === "unattributed" || r.window === "unknown") return "unattributed";
   const sk = sessionKey(r);
+  const hasId = r.id !== undefined && r.id !== null && String(r.id).trim() !== "";
+  const ownIdKey = hasId ? JSON.stringify([sk, String(r.id)]) : null;
   const rEpoch = tsEpoch(r);
   const isPost = terminalBoundaries.some((b) => {
     if (b.sessionKey !== null && b.sessionKey !== sk) return false;
     if (r._index === b.index) return false; // the terminal row itself is BEFORE its own boundary
+    // Replays of the SAME terminal request (same session + id) share its pre-boundary position: idempotent.
+    if (ownIdKey !== null && b.idKey !== null && ownIdKey === b.idKey) return false;
     if (b.ts !== null && Number.isFinite(rEpoch) && rEpoch !== b.ts) return rEpoch > b.ts;
     return r._index > b.index;
   });
