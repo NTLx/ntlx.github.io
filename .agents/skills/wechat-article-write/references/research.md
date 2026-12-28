@@ -63,3 +63,6 @@ asking the research child for a targeted supplement.
 只收回已废弃且可安全取消的自有任务（用宿主提供的任务句柄/取消机制，**禁止按进程名批量 kill**，绝不动不属于本次运行的任务）。涉及外部写入或结果未知的任务先核实结果，绝不主动打断后重发；若某宿主不支持取消或结果不可观测，明确记录剩余状态并如实报告「后台唤醒为未知」，不声称能拦截宿主全部通知。
 
 对于已落盘的 URL 来源，可直接使用 `bun run .agents/skills/wechat-article-write/scripts/source-cache.mjs <date-slug> record <url> <material-relative-file> <method> <coverage>`，再次核验前使用同脚本 `find <url>`。索引是检索缓存，不替代 materials.md 的来源与证据记录；只在实际内容哈希、覆盖范围、时效均满足时复用。相同 URL 的不同获取版本用不同材料文件保留。不要记录含密钥的 URL。文件路径相对于 material/，不是仓库根目录。
+
+If a retrieval endpoint times out, pause the batch for that endpoint and try a permitted alternate source before retrying. A single timeout does not establish permanent unavailability.
+

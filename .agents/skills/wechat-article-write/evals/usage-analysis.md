@@ -1,5 +1,7 @@
 # Offline usage analysis
 
+For a single session with repeated usage snapshots, pass `--dedupe-by message-id --terminal-message-id LAST_PRODUCTION_ID --emit-cache-write true` to normalize-host-jsonl.mjs. Choose the actual last production response, not a later retrospective mentioning DONE. Do not combine with a terminal regex. Analyze normalized output with `--has-cache-write` and NEVER `--input-excludes-cached`. Normalization already includes cached input. Declare cache-write inclusion separately only when the host semantics require it. Missing counters are not evidence of zero usage.
+
 Run `node evals/analyze-run.mjs normalized-usage.jsonl [flags]` from the Skill directory.
 The tool is offline-only and never writes `.pipeline-state.json` or any telemetry table.
 

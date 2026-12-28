@@ -98,3 +98,8 @@ commit and does not create a new commit.
 
 离线复盘计量（可选，绝不写入 `.pipeline-state.json`）：
 - 用 `evals/normalize-host-jsonl.mjs` 只提取会话/请求 ID、时间戳与 token 字段，再用 `evals/analyze-run.mjs` 分开统计主任务生产、完成后唤醒（post-completion wakeup）与复盘窗口；缓存读、未命中、缓存写、输出分别列出，按字段对账，只对全部四个核心字段都匹配的结果标 `independently_verified: true`。未完成对账时不报任何节省百分比。
+
+## Waiting for the controller
+
+Completing build.layout can continue through verification, deployment and reconciliation before returning publish.wechat. If the host backgrounds it, follow that exact job's completion event or nonblocking status. Never start another controller, sleep loop or artifact waiter alongside it. The capsule lives in workflow_cursor.wechatCapsule. No separate capsule file is expected.
+

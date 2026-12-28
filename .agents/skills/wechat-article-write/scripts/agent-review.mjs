@@ -39,6 +39,17 @@ export function layoutIssues(markdown, html) {
   const readable = reviewText.replace(/\x00CODE_\d+\x00/gu," ");
   differences(text,readable,"source_only",issues);
   differences(readable,text,"html_only",issues);
+  // Group isolated short labels only. Never auto-approve or hide changed quantities.
+  const labels=issues.filter(x=>x.direction==="html_only" && x.kind==="number" && /^\d{1,2}$/u.test(x.text)
+    && /^\s*$/u.test(readable.slice(readable.lastIndexOf("\n",x.offset-1)+1,x.offset))
+    && /^[ \t]*$/u.test(readable.slice(x.offset+x.text.length).split("\n",1)[0]));
+  if(labels.length>1){
+    const grouped=new Set(labels);
+    const rest=issues.filter(x=>!grouped.has(x));
+    issues.length=0;
+    issues.push(...rest,{kind:"possible_labels",direction:"html_only",count:labels.length,
+      text:"Check isolated labels against headings, lists and numeric claims.",values:[...new Set(labels.map(x=>x.text))]});
+  }
   return issues;
 }
 

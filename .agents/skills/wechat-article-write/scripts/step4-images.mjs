@@ -32,7 +32,7 @@ try {
     throw new Error("draft.md changed after Step 3; rerun humanizer-zh and Step 3");
   }
   if (args.includes("--initialize-only")) {
-    const status = initializeVisualDraft(base);
+    const status = initializeVisualDraft(base,{refreshText:state.last_complete_step===3});
     process.stdout.write(`step4: ${status} visual-draft.md\n`);
   } else {
     const draft = readFileSync(draftPath, "utf8");

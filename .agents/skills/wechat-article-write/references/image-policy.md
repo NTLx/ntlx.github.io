@@ -74,6 +74,12 @@ Source evidence is never regenerated or restyled to fit the design.
 检查清晰度、完整性、裁切、时效性和误导风险；禁止把生成重绘当作原始证据。
 没有合适原图时交给 illustrator 判断视觉辅助形式。
 
+## Native WeChat body preview
+
+When WeChat is requested, prefer retaining the original PNG rather than adding a lossy intermediate for blog size. Run the build.layout wechat_body_preview_argv (review-image.mjs SLUG --wechat-body) using the installed baoyu-post-to-wechat script dependencies. It invokes the same processor locally on the final body rasters. Inspect the returned file paths, especially dense text. This is neither an upload receipt nor proof of server pixels. If dependencies are unavailable, report preview as unverified. Keep previews private and never swap them into the approved article.
+
+Before generation distinguish capability, limitation and mitigation in the native structured content. Label positive and negative icons. Preserve technical meaning, simplify dense wording where accurate and inspect complex characters at full resolution.
+
 ## Final raster review and compression
 
 Main MUST visually review the exact final root cover and every referenced local image, including reused

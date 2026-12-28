@@ -3,7 +3,7 @@
  * Reads exact source bytes, never modifies them. Preview is not a review receipt.
  */
 import {existsSync,mkdirSync,readFileSync,writeFileSync,realpathSync,lstatSync} from "node:fs";
-import {resolve,relative,isAbsolute,sep} from "node:path";
+import {resolve,relative,isAbsolute,sep,basename,extname} from "node:path";
 import {createHash} from "node:crypto";
 import sharp from "sharp";
 import {postDir,assertProjectCwd} from "./path-resolver.mjs";
@@ -18,6 +18,7 @@ usage:
   review-image.mjs <date-slug> --files <post-relative-image>... [--width N] [--contact-sheet]
   review-image.mjs <date-slug> --all-final [--width N] [--contact-sheet]
   review-image.mjs <date-slug> <image|--files ...> --meta
+  review-image.mjs <date-slug> --wechat-body
   review-image.mjs --help
 
 Options:
@@ -37,7 +38,19 @@ Run from the project root: bun run .agents/skills/wechat-article-write/scripts/r
 async function main(argv){
   assertProjectCwd();
   if(argv.includes("--help")||argv[0]==="--help"){process.stdout.write(HELP);return;}
-  const [slug,image,...rest]=argv;
+  const positional=[],options=[];
+  for(let i=0;i<argv.length;i++){
+    const arg=argv[i];
+    if(["--width","--crop"].includes(arg)){
+      if(!argv[i+1]||argv[i+1].startsWith("--"))throw Error("missing value: "+arg);
+      options.push(arg,argv[++i]);
+    }else if(["--meta","--contact-sheet"].includes(arg))options.push(arg);
+    else if(arg.startsWith("--")&&!["--files","--all-final","--wechat-body"].includes(arg))throw Error("unknown option: "+arg);
+    else positional.push(arg);
+  }
+  const [slug,image,...files]=positional;
+  if(files.some(f=>f.startsWith("--")) || (image!=="--files" && files.length))throw Error("invalid image arguments");
+  const rest=[...files,...options];
   if(!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug??"")||!image||isAbsolute(image))throw Error(HELP.split("\n").find(line=>line.includes("usage"))??"usage: review-image.mjs <date-slug> <post-relative-image>");
   let width=768,crop=null,seen=new Set(),explicit=[],contactSheet=false,metaOnly=false;
   if(image==="--files"){
@@ -61,6 +74,15 @@ async function main(argv){
   if(contactSheet&&crop)throw Error("contact sheet does not support crop");
   if(contactSheet&&image!=="--all-final"&&image!=="--files")throw Error("contact sheet requires --all-final or --files");
   const base=realpathSync(postDir(slug));
+  if(image==="--wechat-body"){
+    if(options.length)throw Error("--wechat-body takes no review modifiers");
+    const names=(await allFinalNames(base)).slice(1);
+    const images=[];
+    const processor=await import("../../baoyu-post-to-wechat/scripts/wechat-image-processor.ts");
+    for(const name of new Set(names))images.push(await prepareBodyPreview(base,name,processor));
+    console.log(JSON.stringify({images,notice:"Local native body conversion only. Inspect each preview. No upload or server-side verification."}));
+    return;
+  }
   if(metaOnly){
     const names=image==="--files"?[...new Set(explicit)]:image==="--all-final"?await allFinalNames(base):[image];
     const rows=[];for(const name of names)rows.push(await metadata(base,name));
@@ -81,6 +103,30 @@ async function main(argv){
   }
   console.log(JSON.stringify(await preview(base,image,width,crop)));
 }
+export async function prepareBodyPreview(base,name,processor){
+  const source=resolve(base,name);
+  if(!inside(base,source)||realpathSync(source)!==source||!lstatSync(source).isFile())throw Error("unsafe image path");
+  const buffer=readFileSync(source);
+  const detected=processor.detectImageFormatFromBuffer(buffer);
+  if(!detected)throw Error("unknown image format: "+name);
+  const result=await processor.prepareWechatBodyImageUpload({
+    buffer,filename:basename(source),fileSize:buffer.length,...detected
+  });
+  const digest=hash(result.buffer);
+  let preview=source;
+  if(result.wasProcessed){
+    const dir=resolve(base,".review-previews");
+    mkdirSync(dir,{recursive:true,mode:0o700});
+    if(realpathSync(dir)!==dir)throw Error("unsafe preview directory");
+    const ext=extname(result.filename).toLowerCase();
+    if(!/^\.(png|jpe?g)$/u.test(ext))throw Error("unexpected prepared format");
+    preview=resolve(dir,"wechat-"+digest+ext);
+    try{writeFileSync(preview,result.buffer,{flag:"wx",mode:0o600});}
+    catch(error){if(error.code!=="EEXIST"||!lstatSync(preview).isFile()||hash(readFileSync(preview))!==digest)throw error;}
+  }
+  return {source:name,source_sha256:hash(buffer),preview,sha256:digest,bytes:result.buffer.length,processed:result.wasProcessed,notes:result.processingNotes};
+}
+
 async function allFinalNames(base){
   const covers=["cover.png","cover.jpg"].filter(name=>existsSync(resolve(base,name)));
   if(covers.length!==1)throw Error("expected exactly one final root cover");
@@ -158,4 +204,4 @@ async function preview(base,image,width,crop){
   return {source:source,source_sha256:sourceSha,source_width:meta.width,source_height:meta.height,
     preview:target,preview_sha256:previewSha,width:info.width,height:info.height,crop,review:"Open preview; use original-size crop or native viewer if text/detail cannot be resolved. No review or publication receipt."};
 }
-try{await main(process.argv.slice(2));}catch(error){process.stderr.write("review-image: "+error.message+"\n");process.exitCode=2;}
+if(import.meta.main)try{await main(process.argv.slice(2));}catch(error){process.stderr.write("review-image: "+error.message+"\n");process.exitCode=2;}

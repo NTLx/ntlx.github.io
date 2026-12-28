@@ -26,7 +26,7 @@ import { readFileSync } from "node:fs";
 const argv = process.argv.slice(2);
 const values = {};
 const positional = [];
-const VALUE_FLAGS = new Set(["dedupe-by", "input-mode", "cache-write-in-input", "emit-cache-write", "terminal-pattern"]);
+const VALUE_FLAGS = new Set(["terminal-message-id", "dedupe-by", "input-mode", "cache-write-in-input", "emit-cache-write", "terminal-pattern"]);
 for (let i = 0; i < argv.length; i += 1) {
   const a = argv[i];
   if (!a.startsWith("--")) { positional.push(a); continue; }
@@ -51,6 +51,9 @@ if (inputModeFlag !== null && !["includes-cached", "excludes-cached"].includes(i
 const boolOpt = (name) => values[name] === "true" || values[name] === "1";
 const cacheWriteInInput = boolOpt("cache-write-in-input");
 const emitCacheWrite = boolOpt("emit-cache-write");
+const terminalId=values["terminal-message-id"];
+if(terminalId && values["terminal-pattern"]!==undefined) throw Error("use only one terminal selector");
+let terminalFound=false;
 let terminalRe = null;
 if (values["terminal-pattern"] !== undefined) {
   try { terminalRe = new RegExp(values["terminal-pattern"], "u"); }
@@ -104,7 +107,9 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
     ...(ts ? { ts } : {}),
   };
   const isExplicitTerminal = r.event === "terminal" || r.terminal === true || r.kind === "terminal";
-  const isRegexTerminal = matchesTerminal(r);
+  const exact=terminalId && r.message?.id===terminalId && (r.message?.usage || r.usage);
+  const isRegexTerminal = (exact && !terminalFound) || matchesTerminal(r);
+  if(exact)terminalFound=true;
 
   // Pure marker with no usage FIELDS -> emit one terminal marker.
   // Presence of any usage field (including cache_write-only or explicit 0) makes it a usage-bearing request.
@@ -219,9 +224,10 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
   if (emitTerminalAfter || emitPureTerminalAfterUsage) out.push({ ...(sessionId !== undefined ? { session_id: String(sessionId) } : {}), ...(baseFields.id !== undefined ? { id: baseFields.id } : {}), ...(ts ? { ts } : {}), event: "terminal" });
 }
 
+if(terminalId && !terminalFound)throw Error("terminal message id not found with usage");
 process.stdout.write(out.map((r) => JSON.stringify(r)).join("\n") + (out.length ? "\n" : ""));
 process.stderr.write(JSON.stringify({
   duplicate_snapshots: duplicates, normalized_records: out.length, flat_records: flatCount, skipped_non_usage_lines: skippedNonUsage,
   records_with_missing_token_fields: incompleteCount, notes: [...notes],
-  normalization_contract: "Output `input` is total input including cached (analyze-run default). When excludes-cached lacks cached, `input` is omitted (never assumed 0 cache) so analyze-run treats it as incomplete.",
+  normalization_contract: "Output `input` is total input including cached (analyze-run default). Never pass --input-excludes-cached on normalized data. Use --emit-cache-write true to retain cache_write. When excludes-cached lacks cached, `input` is omitted (never assumed 0 cache) so analyze-run treats it as incomplete.",
 }) + "\n");

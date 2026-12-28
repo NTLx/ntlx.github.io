@@ -144,6 +144,10 @@ export function decideCompressionForFile(info, { targetChannels = ["blog", "wech
     compressBenefit = true;
     reasons.push(`PNG at ${kb} KB may benefit from lossless/reformat compression if size budget matters`);
   }
+  if (targetChannels.includes("wechat") && fmt==="png") {
+    compressBenefit=false;
+    reasons.push("Keep the original PNG for native WeChat processing. Avoid a lossy WebP intermediate. If needed, use lossless PNG optimization only and inspect --wechat-body before delivery.");
+  }
   if (info?.has_alpha) reasons.push("has alpha transparency — converting to JPEG would drop alpha; require explicit format compatibility reason");
   if (targetChannels.includes("wechat") && fmt === "webp") {
     reasons.push("WeChat native upload path handles accepted body formats at upload time; do not double-transcode blindly");
@@ -158,7 +162,7 @@ export function decideCompressionForFile(info, { targetChannels = ["blog", "wech
 }
 
 /** Gather actual on-disk size/dimension/format/alpha for current body refs and root cover. */
-export async function assessCompressionCandidates(base) {
+export async function assessCompressionCandidates(base,targetChannels) {
   const items = [];
   const visualPath = resolve(base, "visual-draft.md");
   if (existsSync(visualPath)) {
@@ -166,7 +170,7 @@ export async function assessCompressionCandidates(base) {
       const p = resolve(base, img.src);
       if (!existsSync(p)) continue;
       const meta = await sharp(p).metadata();
-      items.push({ ...decideCompressionForFile({ path: img.src, size_bytes: statSync(p).size, width: meta.width, height: meta.height, has_alpha: meta.hasAlpha, format: meta.format }), role: "body" });
+      items.push({ ...decideCompressionForFile({ path: img.src, size_bytes: statSync(p).size, width: meta.width, height: meta.height, has_alpha: meta.hasAlpha, format: meta.format },{targetChannels}), role: "body" });
     }
   }
   for (const cover of ["cover.png", "cover.jpg"]) {
