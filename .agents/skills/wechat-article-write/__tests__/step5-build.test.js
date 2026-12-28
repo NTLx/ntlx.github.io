@@ -101,6 +101,21 @@ function writeNativeGzh(fixture, html, { themeName = "石墨极简风", themeId 
 }
 
 describe("step5-build", () => {
+  test("preflight reports missing source and signature together without consuming state",()=>{
+    const f=makeFixture(); cleanup.push(f.root);
+    const state=join(f.postDir,".pipeline-state.json");
+    const before=readFileSync(state,"utf8");
+    writeFileSync(join(f.postDir,"article-wechat-source.md"),"必须完整显示的内容。");
+    const {cleanPath}=writeNativeGzh(f,"<p>其他</p>");
+    writeFileSync(cleanPath,"<p>其他</p>");
+    const r=spawnSync("bun",["run",resolve(import.meta.dir,"../scripts/preflight-layout.mjs"),f.slug],
+      {cwd:f.repoRoot,env:{...process.env,PIPELINE_REPO_ROOT:f.repoRoot,PIPELINE_POSTS_ROOT:f.postsRoot},encoding:"utf8"});
+    expect(r.status).toBe(2);
+    const report=JSON.parse(r.stdout);
+    expect(report.failures.map(x=>x.name)).toEqual(expect.arrayContaining(["publication","delivery"]));
+    expect(readFileSync(state,"utf8")).toBe(before);
+    expect(existsSync(join(f.postDir,"article-wechat.html"))).toBe(false);
+  });
   const cleanup = [];
 
   afterEach(() => {

@@ -21,9 +21,9 @@ While drafting, keep every falsifiable claim inside its registered ledger scope:
 - Timing and attribution belong to the fact: a Demo Day revenue figure cannot be moved to YC admission; multi-speaker statements keep their speaker.
 - Check link labels before freeze: prefer meaningful labels (`YouTube 原片`, `评测方法`) over generic `[链接](URL)` or adjacent duplicate `链接` words, so WeChat normalization never produces `链接（链接：URL）`.
 
-Optional read-only self-check (never writes state and never reruns Step 1.8):
-`bun run .agents/skills/wechat-article-write/scripts/validate-claims.mjs <date-slug> --json --suggest --draft <draft-path>`.
-For non-Markdown or ad-hoc text snippets, import `checkClaimCoverage` from `claim-ledger-lib.mjs` in a one-off `bun -e` call instead of writing throwaway alignment scripts.
+Main checks the actual source span, including the scope of any derivation. The old lexical matcher
+is for offline investigation. Never loop until it passes or generate mechanical aliases. Register a
+new row only for new evidence or a genuinely distinct fact.
 
 ### Step 3 — Humanization
 

@@ -2,6 +2,7 @@
 /** Capture a native Specialist CLI's noisy output without rewriting its workflow.
  * Caller remains responsible for interpreting native structured output and side effects.
  */
+import { observeGeneration } from "./visual-native.mjs";
 import { mkdirSync, realpathSync, openSync, closeSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -124,8 +125,10 @@ async function main(argv){
   const base=realpathSync(postDir(slug)),dir=resolve(base,".native-logs");
   mkdirSync(dir,{recursive:true,mode:0o700});
   if(realpathSync(dir)!==dir)throw Error("unsafe native log directory");
+  const capture=observeGeneration(base,command,args);
   const r = await runBounded(base, dir, command, args, timeoutMs);
   const ok = r.childCode === 0 && !r.childSignal && !r.errorCode && !r.timedOut && !r.abortedByWrapper;
+  if(ok && capture) capture(r.stdout);
   const exitCodeOut = r.childCode ?? null;
   const processExitCode = ok ? 0 : (r.timedOut ? 2 : (exitCodeOut !== null && exitCodeOut > 0 && exitCodeOut <= 125 ? exitCodeOut : 2));
   console.log(JSON.stringify({
@@ -151,7 +154,7 @@ async function main(argv){
     },
     ...(r.errorCode?{error_code:r.errorCode,process_error_code:r.errorCode}:{}),
     stdout_file:r.stdout,stderr_file:r.stderr,stdout_bytes:statSync(r.stdout).size,stderr_bytes:statSync(r.stderr).size,
-    instruction:"Inspect only required native result fields or relevant failure lines. Exit success is not artifact validation or proof of remote delivery.",
+    instruction:r.timedOut?"Reconcile the actual output, native logs and lock owner before retry. Never delete a shared lock or assume detached children exited.":"Inspect only required native result fields or relevant failure lines. Exit success is not artifact validation or proof of remote delivery.",
   }));
   process.exitCode = processExitCode;
 }

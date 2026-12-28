@@ -11,6 +11,8 @@ import { workflow, validateWorkflow, stageFor, selectActions, missingSkills, STR
 import { assertFinalizedArtifactFreshness, assertStep4Freshness, sha256File } from "./artifact-integrity-lib.mjs";
 import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "./humanizer-body-lib.mjs";
 import { validateLedgerStructure } from "./ledger-structure.mjs";
+import { nativeVisual, verifyGeneration } from "./visual-native.mjs";
+import { getWechatAuthorProfile } from "./config-lib.mjs";
 import { reviewTask } from "./agent-review.mjs";
 import { resolveUpdateTarget, buildUpdateIdentity, updateIdentityProblem, existingArtifactMismatch } from "./same-source-lib.mjs";
 import { extractPrimarySourceUrlsFromMaterials, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet } from "./source-provenance-lib.mjs";
@@ -381,7 +383,9 @@ function buildLayoutConstraints(base,cursor){
       derive_script:resolve(skillDir,"scripts/describe-gzh-theme.mjs"),
       ...buildDeriveInvocation("<theme-id>", sourceFile, resolve(skillDir,"scripts/describe-gzh-theme.mjs")),
     },
+    canonical_signature:getWechatAuthorProfile().signature,
     read_only_checks:{
+      preflight_argv:["bun","run",resolve(skillDir,"scripts/preflight-layout.mjs"),basename(base)],
       mobile_preview:`bun run ${resolve(skillDir,"scripts/wechat-mobile-preview.mjs")} <preview-html> --out ${resolve(base,".review-previews")}`,
       attribute_preflight_note:"HTML start-tag attributes require ASCII quote delimiters (' or \"); Chinese punctuation and real quotes inside text are fine. Inline literal '>' in prose is fine.",
     },
@@ -417,6 +421,7 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
   return {status:"ACTION_REQUIRED",stage:stage.id,action:{
     id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),workdir:repoRoot(),controller:resolve(skillDir,"scripts","advance.mjs"),skill_dir:skillDir,kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
     task:action.task,
+    ...nativeVisual(base,action.skill),
     ...(["draft.write","humanization.humanize","build.layout"].includes(action.id)?{
       review:"Main verifies semantic fidelity before --complete. REVIEW_REQUIRED retains this token. Check differences against evidence; --reviewed is only for verified outputs.",
     }:{}),
@@ -432,12 +437,7 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
     ...(action.id==="build.layout"&&cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts,total_repairs:cursor.recovery.total_repairs,progress:cursor.recovery.progress,repair_allowed:cursor.recovery.repair_allowed,issues:cursor.recovery.active?.issues??[],diagnostic:cursor.recovery.history.find(x=>x.failure_class===cursor.recovery.failure_class)?.diagnostic}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
     ...(action.id==="draft.write"||action.id==="humanization.editorial-review"?{
-      claim_precheck:{
-        ledger_rules:"Claim phrases must carry subject + metric (not bare numbers); keep negation, approximation and ranges local; use | for equivalent phrasings or fact:F<ID> after re-verifying subject/unit/timing/attribution. High-risk amounts ($50M, 10k MRR, 一万美元) and nearby event milestones (e.g. Demo Day vs YC admission) must match the same evidence. Check title, summary and body.",
-        read_only_command:`bun run ${resolve(skillDir,"scripts/validate-claims.mjs")} ${basename(base)} --json --suggest${action.id==="draft.write"?" --draft <draft-path>":""}`,
-        link_and_structure:"Prefer specific link labels (YouTube 原片 / 评测方法) over bare '链接' labels or adjacent duplicate '链接'; verify structural count promises (e.g. '三次转向') match the distinct milestones actually presented.",
-        note:"Optional v5 suggestions only, never a semantic verdict; never reruns Step 1.8 (which would move last_complete_step back to 1).",
-      },
+      evidence_review:"Verify subject, timing, qualifiers and units against cited evidence. Resolve REVIEW_REQUIRED by judgement. Do not generate aliases or run legacy coverage loops.",
     }:{}),
     ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft --native-mode browser only for browser mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
     ...(resumed?{resume:"Existing task was already dispatched. Inspect existing output; reuse it if valid. Do not repeat an uncertain external effect. For WeChat, reconcile the existing draft before acknowledgement; if creation cannot be ruled out, stop."}:{}),
@@ -543,6 +543,19 @@ async function main(o){
     let request=o.complete?"complete":o.fail?"fail":o.skip?"skip":o.repair?"repair":o.retry?"retry":null;
     for(let loop=0;loop<80;loop++){
       state=readState(o.slug);
+      // v6.1 changes task prose only. Preserve tokens, authorization and unresolved writes.
+      if(revision==="97e457606d0c870535175d02c23f056a54fecc8049c82bb7b92c4203647ecf5e" &&
+         state.workflow_cursor?.revision==="2ce07ead7531f4c536adb042a6f40ed8fbebe51b81de827a5eec3102735e420b")
+      {
+        const cursor=state.workflow_cursor;
+        cursor.revision=revision;
+        if(cursor.stage==="visuals" && stageFor(4).actions[cursor.index]?.id==="visuals.illustrate"){
+          // v6.0 accepted this lead before dispatching the body illustrator.
+          const [lead]=validateLeadPlacement(readFileSync(resolve(base,"draft.md"),"utf8"),readFileSync(resolve(base,"visual-draft.md"),"utf8"));
+          cursor.legacyLeadSha=sha256File(resolve(base,lead.src));
+          saveCursor(o.slug,cursor);
+        }
+      }
       let step=nextStep(o.slug);
       if(o.handoff&&step===4&&state.last_complete_step===3&&!state.failed_step){
         if(state.workflow_cursor?.pending&&state.workflow_cursor.revision!==revision)throw Error("unfinished task was issued by another workflow revision; finish or explicitly reconcile it before handoff");
@@ -719,10 +732,17 @@ async function main(o){
                 if(covers.length!==1)throw Error("expected exactly one root cover");
                 await assertUsableRaster(resolve(base,covers[0]));
                 assertCoverPixelAspect(resolve(base,covers[0]));
+                verifyGeneration(base,a.skill,covers[0]);
               }else{
                 const visual=readFileSync(resolve(base,"visual-draft.md"),"utf8");
-                validateLeadPlacement(readFileSync(resolve(base,"draft.md"),"utf8"),visual);
-                if(a.id==="visuals.illustrate")validateIllustratorCompletion(visual,base);
+                const [lead,...body]=validateLeadPlacement(readFileSync(resolve(base,"draft.md"),"utf8"),visual);
+                if(a.id!=="visuals.illustrate" || c.legacyLeadSha!==sha256File(resolve(base,lead.src)))
+                  verifyGeneration(base,"baoyu-infographic",lead.src);
+                if(a.id==="visuals.illustrate"){
+                  validateIllustratorCompletion(visual,base);
+                  const sources=state.image_preferences?.reuse_source_images===false?[]:collectOriginalSourceAssets(base);
+                  for(const image of body)verifyGeneration(base,a.skill,image.src,sources);
+                }
               }
             }catch(error){
               return blocked(stage.id,error.message,{action:a.id,token:c.pending.token,diagnostic:{owner:a.id,code:"VISUAL_COMPLETION_INVALID"},repair_allowed:true,completion_args:["--complete",c.pending.token]});

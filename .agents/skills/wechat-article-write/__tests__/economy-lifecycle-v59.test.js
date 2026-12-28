@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import {nativeFixture} from "./visual-native-fixture.mjs";
 import sharp from "sharp";
 import { decideCompressionForFile, assessCompressionCandidates } from "../scripts/visual-asset-sync.mjs";
 import { summarizeAcquisitionResults } from "../scripts/source-cache.mjs";
@@ -47,11 +48,13 @@ describe("V1/V2 visual and compression decision guidance", () => {
     const cover = run("--through", "visuals");
     writeFileSync(join(dir, "visual-draft.md"), "d");
     await sharp({ create: { width: 235, height: 100, channels: 3, background: "white" } }).png().toFile(join(dir, "cover.png"));
+    nativeFixture(dir,"cover","cover.png");
     const lead = run("--complete", cover.action.token);
     mkdirSync(join(dir, "imgs"), { recursive: true });
     await sharp({ create: { width: 200, height: 100, channels: 3, background: "red" } }).png().toFile(join(dir, "imgs/00-infographic-core-summary.png"));
     // Ensure lead placement file exists before re-acking lead token.
     writeFileSync(join(dir, "visual-draft.md"), "![lead](imgs/00-infographic-core-summary.png)\n\n" + "d");
+    nativeFixture(dir,"infographic","imgs/00-infographic-core-summary.png");
     const illu = run("--complete", lead.action.token);
     if (illu.status === "BLOCKED" && illu.action === undefined) {
       // lead outputs check passed? If failed on missing token, ack from fresh state via re-query.

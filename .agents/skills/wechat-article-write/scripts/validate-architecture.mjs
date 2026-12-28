@@ -94,8 +94,7 @@ const baoyuConfig = (specialist) => {
   const configPath = resolve(baoyuSkillsRoot, specialist, "EXTEND.md");
   return existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
 };
-// Project visual preferences are pinned policy: the three raster owners keep the documented
-// palette, style, and backend so every generated image shares one project tone.
+// Pin interface invariants only. Native project configuration owns the visual choices.
 const requirePreferences = (specialist, preferences) => {
   const config = parseFrontmatter(baoyuConfig(specialist));
   for (const [key, expected] of Object.entries(preferences)) {
@@ -103,43 +102,10 @@ const requirePreferences = (specialist, preferences) => {
   }
 };
 
-requirePreferences("baoyu-cover-image", {
-  version: "3",
-  preferred_palette: "bright-vivid-warm",
-  preferred_text: "none",
-  preferred_mood: "bold",
-  default_aspect: "2.35:1",
-  quick_mode: "true",
-  language: "zh",
-  preferred_image_backend: "baoyu-image-gen",
-});
-if (!/^custom_palettes:[\s\S]*?name:\s*bright-vivid-warm\s*$/mu.test(baoyuConfig("baoyu-cover-image"))) {
-  errors.push("baoyu-cover-image project custom_palettes must define bright-vivid-warm");
-}
-requirePreferences("baoyu-infographic", {
-  version: "1",
-  preferred_style: "claymation",
-  preferred_aspect: "landscape",
-  language: "zh",
-  preferred_image_backend: "baoyu-image-gen",
-});
-requirePreferences("baoyu-article-illustrator", {
-  version: "1",
-  "preferred_style.name": "notion",
-  preferred_palette: "macaron",
-  language: "zh",
-  default_output_dir: "imgs-subdir",
-  generation_batch_size: "1",
-  preferred_image_backend: "baoyu-image-gen",
-});
-
-// Raster owners use their native styles plus the Parent art-direction overlay, never a project
-// composite style. Cover's custom_palettes stay legal: a palette is not a style.
-for (const specialist of ["baoyu-cover-image", "baoyu-infographic", "baoyu-article-illustrator"]) {
-  if (/^custom_styles:/mu.test(baoyuConfig(specialist))) {
-    errors.push(`${specialist} project custom_styles are not allowed; use native styles plus the Parent art-direction overlay`);
-  }
-}
+for (const owner of ["baoyu-cover-image","baoyu-infographic","baoyu-article-illustrator"])
+  requirePreferences(owner,{preferred_image_backend:"baoyu-image-gen"});
+requirePreferences("baoyu-article-illustrator",{generation_batch_size:"1",default_output_dir:"imgs-subdir"});
+if (JSON.stringify(workflow).includes("validate-claims.mjs")) errors.push("Legacy matcher must remain offline");
 
 // The raster backend itself is capped at one worker, so serialization does not rest on the current
 // provider default concurrency (codex-cli is 1, but google/openai/dashscope and others are not).

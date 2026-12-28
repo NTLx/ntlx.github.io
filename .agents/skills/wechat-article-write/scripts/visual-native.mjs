@@ -1,0 +1,84 @@
+/** Native files are evidence of the mechanical path only. Main reviews the design itself. */
+import { existsSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
+import { resolve, relative, sep } from "node:path";
+import { createHash } from "node:crypto";
+import { PROJECT_ROOT } from "./path-resolver.mjs";
+
+const repoRoot = () => resolve(process.env.PIPELINE_REPO_ROOT ?? PROJECT_ROOT);
+const owners = {
+  "baoyu-cover-image":"cover",
+  "baoyu-infographic":"infographic",
+  "baoyu-article-illustrator":"imgs",
+};
+const backend = "baoyu-image-gen";
+const hash = file => createHash("sha256").update(readFileSync(file)).digest("hex");
+const cli = () => resolve(repoRoot(),".agents/skills",backend,"scripts/main.ts");
+function inputs(skill) {
+  return [resolve(repoRoot(),".agents/skills",skill,"SKILL.md"),resolve(repoRoot(),".baoyu-skills",skill,"EXTEND.md")];
+}
+
+export function nativeVisual(base,skill) {
+  if (!owners[skill]) return {};
+  const files = [...inputs(skill),...inputs(backend)];
+  base=realpathSync(base);
+  for (const file of [...files,cli()]) if (!existsSync(file)) throw Error("Restore missing native input: "+file);
+  return {native_visual:{
+    read_first:files,
+    work_dir:resolve(base,owners[skill]),
+    instruction:"Invoke the installed owner. Load its own preferences and referenced templates before design. Save the full prompt in work_dir/prompts. Invoke the configured backend from project_root with the argv below, substituting absolute paths. Keep required native reference/aspect options. Inspect final bytes. Never fabricate missing artifacts.",
+    argv:["bun","run",resolve(import.meta.dir,"native-command.mjs"),relative(resolve(base,".."),base),"--","bun","run",cli(),"--promptfiles","<prompt.md>","--image","<final-raster>","--json"]
+  }};
+}
+
+function fingerprint(base,skill,prompt) {
+  const root=realpathSync(resolve(base,owners[skill],"prompts"));
+  if (!root.startsWith(realpathSync(base)+sep) || !realpathSync(prompt).startsWith(root+sep) ||
+      !prompt.endsWith(".md") || !readFileSync(prompt,"utf8").trim()) throw Error("Expected a nonempty native owner prompt in "+root);
+  const files=[...inputs(skill),...inputs(backend),prompt];
+  if(skill==="baoyu-infographic") {
+    for(const name of ["analysis.md","structured-content.md"]) {
+      const file=resolve(base,"infographic",name);
+      if(!readFileSync(file,"utf8").trim())throw Error("Empty native file: "+file);
+      files.push(file);
+    }
+  }
+  return files.map(hash).join(":");
+}
+
+// Observe the existing log wrapper; never construct or modify the native prompt.
+export function observeGeneration(base,command,args) {
+  if(command!=="bun" || args[0]!=="run" || !args[1] || resolve(args[1])!==cli())return null;
+  const arg = flag => args.includes(flag) ? args[args.indexOf(flag)+1] : null;
+  if(!arg("--promptfiles")||!arg("--image")||!args.includes("--json")||
+      args.some(a=>/^--(?:prompt|provider|model|batch)(?:=|$)/u.test(a)))throw Error("Use native_visual.argv with one saved prompt and project defaults");
+  const prompt=resolve(arg("--promptfiles")), target=resolve(arg("--image"));
+  const after=args[args.indexOf("--promptfiles")+2];
+  if(args.filter(a=>a==="--promptfiles").length!==1 || args.filter(a=>a==="--image").length!==1 ||
+      (after && !after.startsWith("-")) || args.includes("-m") || args.includes("-p"))
+    throw Error("Use exactly one prompt file and one output, without provider or model overrides");
+  const skill=Object.keys(owners).find(k=>prompt.startsWith(resolve(base,owners[k],"prompts")+sep));
+  if(!skill || !target.startsWith(base+sep))throw Error("Use absolute post-local native prompt and image paths");
+  const before=fingerprint(base,skill,prompt);
+  if(!/\.(?:png|jpe?g|webp|gif)$/iu.test(target))throw Error("Select a raster output filename");
+  const configured=readFileSync(inputs(backend)[1],"utf8").match(/^default_provider:\s*["']?([\w-]+)/mu)?.[1];
+  return stdout=>{
+    const result=JSON.parse(readFileSync(stdout,"utf8"));
+    if(!result.provider || (configured && configured!=="null" && result.provider!==configured) || !result.savedImage || resolve(result.savedImage)!==target ||
+       result.prompt!==readFileSync(prompt,"utf8").slice(0,200) || before!==fingerprint(base,skill,prompt))
+      throw Error("Native result or inputs changed. Inspect "+stdout+" before retrying.");
+    const file=resolve(base,".native-logs",skill+"-"+hash(target)+".image.json");
+    writeFileSync(file,JSON.stringify({skill,prompt:relative(base,prompt),inputs:before,provider:result.provider,model:result.model}),{mode:0o600});
+  };
+}
+
+export function verifyGeneration(base,skill,image,originals=[]) {
+  const actual=realpathSync(resolve(base,image));
+  if(!actual.startsWith(realpathSync(base)+sep))throw Error("Raster must be inside the post directory");
+  const digest=hash(actual);
+  if (skill==="baoyu-article-illustrator" && originals.some(o=>hash(o.absolute_path)===digest))return;
+  const file=resolve(base,".native-logs",skill+"-"+digest+".image.json");
+  if(!existsSync(file))throw Error("Missing native generation evidence for "+image+". Check native_visual.argv or preserve original evidence under material/. Never synthesize a log.");
+  const record=JSON.parse(readFileSync(file,"utf8"));
+  if(record.skill!==skill || record.inputs!==fingerprint(base,skill,resolve(base,record.prompt)))
+    throw Error("Owner, prompt or configuration mismatch for "+image);
+}

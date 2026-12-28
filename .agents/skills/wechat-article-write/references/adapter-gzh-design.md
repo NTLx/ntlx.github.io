@@ -73,7 +73,7 @@ bun run .agents/skills/wechat-article-write/scripts/wechat-content-blocks.mjs <d
 Each block carries a stable `index`, owning `section` (and `substantive_section_index` + `section_role`
 aligned with the parity Gate: lead = 0, substantive H2 = 1..N, non-substantive tail such as
 参考资料 mapped explicitly), `type` (`heading`/`paragraph`/`list`/`code`/`table`/`quote`/`image`),
-literal `text` (syntax-only `> ` blockquote prefixes removed, literal `>` inside prose/code kept),
+legacy `text` (= `markdown_text`), visible `display_text` (syntax-only `> ` blockquote prefixes removed, literal `>` inside prose/code kept),
 `rows` for tables (2D array), `urls` (visible URLs), `hard_breaks`, and `lines` (absolute source line
 range); code and image blocks also carry `code`/`image`. A standalone list link keeps its title and
 visible URL in the same list item with a hard break — do not read that as two lines of prose.
@@ -98,6 +98,13 @@ each row's label-to-value correspondence (native table or cards). Main compares 
 including period words and punctuation, against rendered labels, values, ordering and section placement.
 REVIEW_REQUIRED lists table locations even if all values appear. Matching values cannot prove correct
 binding. Fix swaps or omissions before acknowledging. Verify mobile readability separately.
+
+Before --complete run the native validator, generate its preview and run
+`bun run .agents/skills/wechat-article-write/scripts/preflight-layout.mjs <date-slug>`.
+Fix reported layout problems together. This parent preflight cannot spend a repair or authorize
+delivery. Use the emitted canonical_signature verbatim, including terminal punctuation.
+Render visible paragraph and list text from display_text. markdown_text retains inline delimiters.
+Preserve actual backticks inside literal code. Never print Markdown delimiters as HTML text.
 
 Optional read-only mobile viewport check on the generated native preview (uses Chrome DevTools
 `Emulation.setDeviceMetricsOverride` for a true 375/390 CSS px viewport, not the outer window size):

@@ -70,14 +70,14 @@ async function main(argv){
     if(crop)throw Error("batch review does not support crop");
     const previews=[];for(const name of new Set(explicit))previews.push(await preview(base,name,width,null));
     if(contactSheet)return outputContactSheet(base,previews);
-    console.log(JSON.stringify({previews,review:"Open every exact-byte preview; inspect original detail when necessary. No semantic review performed."}));return;
+    console.log(JSON.stringify({previews,preview_paths:previews.map(p=>p.preview),review:"Open every exact-byte preview; inspect original detail when necessary. No semantic review performed."}));return;
   }
   if(image==="--all-final"){
     if(crop)throw Error("batch review does not support crop");
     const names=await allFinalNames(base);
     const previews=[];for(const name of new Set(names))previews.push(await preview(base,name,width,null));
     if(contactSheet)return outputContactSheet(base,previews);
-    console.log(JSON.stringify({previews,review:"Open every exact-byte preview; inspect original detail when necessary. No semantic review performed."}));return;
+    console.log(JSON.stringify({previews,preview_paths:previews.map(p=>p.preview),review:"Open every exact-byte preview; inspect original detail when necessary. No semantic review performed."}));return;
   }
   console.log(JSON.stringify(await preview(base,image,width,crop)));
 }
