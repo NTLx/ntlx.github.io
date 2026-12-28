@@ -1,6 +1,6 @@
 /** Native files are evidence of the mechanical path only. Main reviews the design itself. */
 import { existsSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
-import { resolve, relative, sep } from "node:path";
+import { resolve, relative, sep, dirname, basename } from "node:path";
 import { createHash } from "node:crypto";
 import { PROJECT_ROOT } from "./path-resolver.mjs";
 
@@ -51,13 +51,20 @@ export function observeGeneration(base,command,args) {
   const arg = flag => args.includes(flag) ? args[args.indexOf(flag)+1] : null;
   if(!arg("--promptfiles")||!arg("--image")||!args.includes("--json")||
       args.some(a=>/^--(?:prompt|provider|model|batch)(?:=|$)/u.test(a)))throw Error("Use native_visual.argv with one saved prompt and project defaults");
+  // Canonicalize parent directories via realpathSync so macOS /var vs /private/var symlinks
+  // do not break containment checks on output paths that do not exist yet.
   const prompt=resolve(arg("--promptfiles")), target=resolve(arg("--image"));
   const after=args[args.indexOf("--promptfiles")+2];
   if(args.filter(a=>a==="--promptfiles").length!==1 || args.filter(a=>a==="--image").length!==1 ||
       (after && !after.startsWith("-")) || args.includes("-m") || args.includes("-p"))
     throw Error("Use exactly one prompt file and one output, without provider or model overrides");
-  const skill=Object.keys(owners).find(k=>prompt.startsWith(resolve(base,owners[k],"prompts")+sep));
-  if(!skill || !target.startsWith(base+sep))throw Error("Use absolute post-local native prompt and image paths");
+  // Canonicalize parent directories via realpathSync so macOS /var vs /private/var symlinks
+  // do not break containment checks on output paths that do not exist yet.
+  const canonicalBase=realpathSync(base);
+  const canonicalPromptDir=realpathSync(dirname(prompt)), canonicalPrompt=resolve(canonicalPromptDir,basename(prompt));
+  const canonicalTargetDir=realpathSync(dirname(target)), canonicalTarget=resolve(canonicalTargetDir,basename(target));
+  const skill=Object.keys(owners).find(k=>canonicalPrompt.startsWith(resolve(canonicalBase,owners[k],"prompts")+sep));
+  if(!skill || !canonicalTarget.startsWith(canonicalBase+sep))throw Error("Use absolute post-local native prompt and image paths");
   const before=fingerprint(base,skill,prompt);
   if(!/\.(?:png|jpe?g|webp|gif)$/iu.test(target))throw Error("Select a raster output filename");
   const configured=readFileSync(inputs(backend)[1],"utf8").match(/^default_provider:\s*["']?([\w-]+)/mu)?.[1];
