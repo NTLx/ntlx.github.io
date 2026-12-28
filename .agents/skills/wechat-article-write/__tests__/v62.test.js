@@ -53,6 +53,7 @@ test("usage excludes tool payloads and deduplicates only matching snapshots per 
     const result=run(rows,option);
     expect(result.status,result.stderr).toBe(0);
     expect(result.stdout.trim().split("\n").map(x=>JSON.parse(x).event??"usage")).toEqual(["usage","terminal","usage","usage"]);
+    expect(run([{...a,phase:"draft"},{...a,phase:"visuals"}],option).stderr).toContain("Conflicting usage");
     expect(run([a,{...a,message:{...message,usage:{...message.usage,output_tokens:8}}}],option).stderr).toContain("Conflicting usage");
   } finally {rmSync(dir,{recursive:true,force:true});}
 });

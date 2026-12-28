@@ -4,6 +4,7 @@
 // markers. Message text, tool outputs, credentials and media IDs are NEVER copied or printed.
 //
 // CLI flags accept BOTH `--flag value` and `--flag=value` forms:
+//   --dedupe-by message-id (identical nested usage and attribution only)
 //   --input-mode includes-cached|excludes-cached
 //   --cache-write-in-input true|false      (include cache_write in total input when excludes-cached)
 //   --emit-cache-write true|false          (emit separate cache_write field)
@@ -204,14 +205,14 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
   // Collapse identical streaming snapshots only. Always preserve terminal markers.
   if (dedupe && r.message?.id) {
     const key = JSON.stringify([baseFields.session_id, baseFields.id]);
-    const counts = JSON.stringify([rec.input, rec.cached, rec.output, rec.cache_write]);
+    const snapshot = JSON.stringify([inTokens, effectiveCached, outTokens, cacheWrite, mode, copyAttribution(r, {})]);
     if (snapshots.has(key)) {
-      if (snapshots.get(key) !== counts) throw Error("Conflicting usage snapshots for " + key);
+      if (snapshots.get(key) !== snapshot) throw Error("Conflicting usage snapshots for " + key);
       duplicates += 1;
-      if (emitTerminalAfter || emitPureTerminalAfterUsage) out.push({ ...baseFields, event:"terminal" });
+      if (emitTerminalAfter || emitPureTerminalAfterUsage) out.push({ ...copyAttribution(r,baseFields), event:"terminal" });
       continue;
     }
-    snapshots.set(key, counts);
+    snapshots.set(key, snapshot);
   }
   if (rec.input === undefined || rec.cached === undefined || rec.output === undefined) incompleteCount += 1;
   out.push(rec);
