@@ -15,7 +15,7 @@ const owners = {
 const styleFile = () => resolve(repoRoot(),".agents/skills/baoyu-infographic/references/styles/hand-drawn-edu.md");
 const roles = {
   cover:"无字文章封面",
-  infographic:"中文高密度信息图：综合下方整篇文章的核心观点、依据和边界",
+  infographic:"中文高密度信息图：提炼下方全文的核心观点、依据和边界，手机上能读清要点，忠实保留限定条件",
   imgs:"文章配图"
 };
 const backend = "baoyu-image-gen";

@@ -83,7 +83,8 @@ placeholder thumbnail, MIME or filename. Use `bun run .agents/skills/wechat-arti
 use `--crop left,top,width,height` for original pixel detail, or the native original viewer. Preview generation
 is not semantic review; if necessary detail cannot be inspected, BLOCKED. Identical source SHA-256 may reuse
 a prior inspection for the same purpose; changed bytes need fresh review. Private `.review-previews/` never enters hosting or output.
-检查 semantic match、中文文字、可读性（尤其典型微信正文宽度）、构图、裁切、虚构元素、明显生成瑕疵、
+按原文核对图中参数、数字方向和限定条件（如“可能下降”不能改成“可提升”）。手机正文宽度下应能读懂主结论；过密或失真时只反馈具体问题给原技能重试，首图仍传全文。
+检查 semantic match、中文文字、可读性、构图、裁切、虚构元素、明显生成瑕疵、
 hand-drawn-edu style coherence 和实际解释价值。证据原图以真实性为先；核心证据不清楚则更换或放弃。
 文字错误和 tone deviations 交回同一 owner 定点重生，附具体问题与原生配置；禁止程序化
 paint-over 或绕过 owner 调用 backend。
