@@ -16,7 +16,7 @@ import { getWechatAuthorProfile } from "./config-lib.mjs";
 import { reviewTask } from "./agent-review.mjs";
 import { resolveUpdateTarget, buildUpdateIdentity, updateIdentityProblem, existingArtifactMismatch } from "./same-source-lib.mjs";
 import { extractPrimarySourceUrlsFromMaterials, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet } from "./source-provenance-lib.mjs";
-import { validateLeadPlacement, validateIllustratorCompletion, collectVisualImages, assertUsableRaster } from "./visual-draft-lib.mjs";
+import { initializeVisualDraft, validateLeadPlacement, validateIllustratorCompletion, collectVisualImages, assertUsableRaster } from "./visual-draft-lib.mjs";
 import { extractBody, parseFrontmatter } from "./frontmatter-lib.mjs";
 import { registeredGzhThemes, describeGzhThemeRequirements, buildDeriveInvocation } from "./gzh-fidelity-lib.mjs";
 import { assertCoverPixelAspect } from "./image-asset-lib.mjs";
@@ -395,7 +395,14 @@ function buildLayoutConstraints(base,cursor){
     completion:"Run the native gzh-design validator and matching preview. Complete only with --validator-passed when native ERROR count is zero; report a failure with --fail TOKEN --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <bounded-summary>.",
   };
 }
-async function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
+async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,channels){
+  if(action.id==="visuals.infographic" || action.id==="visuals.illustrate"){
+    const problem=frozenDraftProblem(base,state);
+    if(problem)return {status:"BLOCKED",stage:stage.id,error:problem};
+    if(action.id==="visuals.illustrate" && !existsSync(resolve(base,"visual-draft.md")))return {status:"BLOCKED",stage:stage.id,error:"Restore visual-draft.md with the accepted lead."};
+    try {initializeVisualDraft(base,{refreshText:action.id==="visuals.infographic" && state.last_complete_step===3});}
+    catch(error){return {status:"BLOCKED",stage:stage.id,error:error.message,action:action.id};}
+  }
   const missing=missingSkills(repoRoot(),[
     ...(action.skill?[action.skill]:[]),
     ...(["visuals.cover","visuals.infographic","visuals.illustrate"].includes(action.id)?["baoyu-image-gen"]:[])
@@ -424,6 +431,11 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
   return {status:"ACTION_REQUIRED",stage:stage.id,action:{
     id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),workdir:repoRoot(),controller:resolve(skillDir,"scripts","advance.mjs"),skill_dir:skillDir,kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
     task:action.task,
+    ...(action.id==="visuals.infographic"?{prompt_review:"Separate capability, limitation and proposed mitigation. Label check/cross meanings explicitly. No success tick for a missing capability. Use short precise labels and check dense glyphs at actual size before acceptance."}:{}),
+    ...(action.id==="build.layout"?{
+      completion_wait:"Completion may run verification, push and deployment. If backgrounded, use the original job notification or status, never a blocking artifact wait or duplicate controller. The WeChat capsule is in controller state, not a standalone file.",
+      ...(channels?.includes("wechat")?{wechat_body_preview_argv:["bun","run",resolve(skillDir,"scripts/review-image.mjs"),basename(base),"--wechat-body"]}:{})
+    }:{}),
     ...nativeVisual(base,action.skill),
     ...(["draft.write","humanization.humanize","build.layout"].includes(action.id)?{
       review:"Main verifies semantic fidelity before --complete. REVIEW_REQUIRED retains this token. Check differences against evidence; --reviewed is only for verified outputs.",
@@ -444,7 +456,7 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
     }:{}),
     ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft --native-mode browser only for browser mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
     ...(resumed?{resume:"Existing task was already dispatched. Inspect existing output; reuse it if valid. Do not repeat an uncertain external effect. For WeChat, reconcile the existing draft before acknowledgement; if creation cannot be ruled out, stop."}:{}),
-    ...(action.id==="visuals.compress"?{compression_assessment:await assessCompressionCandidates(base)}:{}),
+    ...(action.id==="visuals.compress"?{compression_assessment:await assessCompressionCandidates(base,channels?.length?channels:undefined)}:{}),
     ...(action.id==="visuals.illustrate"?{
       original_source_assets:collectOriginalSourceAssets(base),
       reuse_guidance:"Project default is to prefer readable original evidence figures when they explain the claim (pass their paths and what each explains to native baoyu-article-illustrator). When action.explicit_user_preferences.reuse_source_images is present, that explicit user choice overrides the project default (e.g. false = do not force source-image reuse). Never select density yourself or override image_count. Generate new body images only for explanation gaps.",
@@ -717,7 +729,7 @@ async function main(o){
         if(a.id==="publish.wechat"&&!request)return blocked(stage.id,"WeChat draft creation outcome is unknown. Inspect existing native receipts first; acknowledge actual existing success with --complete TOKEN and media id/confirmed draft, or --retry TOKEN only after independently establishing no draft was created.",{action:a.id,token:c.pending.token});
         if(!request && o.brief && c.pending.kind==="semantic")
           return emit({status:"PENDING",stage:stage.id,action:{id:a.id,token:c.pending.token}});
-        if(!request){const result=await taskPayload(stage,a,base,c,true,state,firstSemanticAction(route));return emit(result,result.status==="BLOCKED"?2:0);}
+        if(!request){const result=await taskPayload(stage,a,base,c,true,state,firstSemanticAction(route),o.channels);return emit(result,result.status==="BLOCKED"?2:0);}
         if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion, permitted skip, or a supported failure report");
         if((o.complete??o.skip)!==c.pending.token)throw Error("stale or mismatched task token");
         if(request==="skip"&&!a.skippable)throw Error("mandatory task cannot be skipped");
@@ -790,7 +802,7 @@ async function main(o){
           if(!c.wechatCapsule||!c.wechatManifest||c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("fresh WeChat preparation required before dispatch");
         }
         c.pending={id:action.id,token:randomUUID(),kind:"semantic"};
-        const result=await taskPayload(stage,action,base,c,false,state,firstSemanticAction(route));
+        const result=await taskPayload(stage,action,base,c,false,state,firstSemanticAction(route),o.channels);
         if(result.status==="BLOCKED")return emit(result,2);
         if(action.id==="humanization.humanize")c.pending.original_sha256=prepareHumanizerBody(base,c.pending.token);
         saveCursor(o.slug,c);return emit(result);

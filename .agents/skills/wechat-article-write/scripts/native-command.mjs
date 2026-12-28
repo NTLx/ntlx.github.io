@@ -113,6 +113,7 @@ async function runBounded(base, dir, command, args, timeoutMs) {
 
 async function main(argv){
   assertProjectCwd();
+  if(argv[1]==="--timeout-ms" && argv[3]==="--")argv=[argv[1],argv[2],argv[0],...argv.slice(3)];
   let timeoutMs = null;
   if (argv[0] === "--timeout-ms") {
     timeoutMs = Number(argv[1]);

@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, realpathSync, copyFileSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { lstatSync, renameSync, writeFileSync, existsSync, readdirSync, realpathSync, readFileSync } from "node:fs";
 import { resolve, relative, basename } from "node:path";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
@@ -68,13 +69,31 @@ function substantiveSections(body) {
   return substantive;
 }
 
-/** Explicit initialization; resumes never overwrite an existing visual draft. */
-export function initializeVisualDraft(base) {
+/** Preserve existing images. Only an unfinished text-only copy may be refreshed. */
+export function initializeVisualDraft(base,{refreshText=false}={}) {
   const target = resolve(base, "visual-draft.md");
   const source = resolve(base, "draft.md");
-  assertTextOnlyDraft(readFileSync(source, "utf8"));
-  if (existsSync(target)) return readFileSync(target).equals(readFileSync(source)) ? "ALREADY_INITIALIZED" : "RESUME_EXISTING";
-  copyFileSync(source, target);
+  const draft=readFileSync(source,"utf8");
+  assertTextOnlyDraft(draft);
+  const stat=lstatSync(target,{throwIfNoEntry:false});
+  if (stat) {
+    if (!stat.isFile()) throw Error("visual-draft.md must be a regular file");
+    const visual=readFileSync(target,"utf8");
+    if (visual===draft) return "ALREADY_INITIALIZED";
+    try { assertVisualTextParity(draft,visual); }
+    catch (error) {
+      if (!refreshText || collectVisualImages(visual).length || /<img\b/iu.test(visual))
+        throw Error(error.message+"; existing file preserved. Reinsert verified images into a fresh copy of the frozen draft.");
+      const backup=target+"."+randomUUID()+".bak";
+      writeFileSync(backup,visual,{flag:"wx",mode:0o600});
+      const temp=backup+".tmp";
+      writeFileSync(temp,draft,{flag:"wx",mode:0o600});
+      renameSync(temp,target);
+      return "REFRESHED_TEXT_ONLY backup="+basename(backup);
+    }
+    return "RESUME_EXISTING";
+  }
+  writeFileSync(target,draft,{flag:"wx",mode:0o600});
   return "INITIALIZED";
 }
 
