@@ -20,6 +20,7 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
+import { themeRegistration } from "./gzh-fidelity-lib.mjs";
 import { postDir } from "./path-resolver.mjs";
 import { collectSubstantiveSections, NON_SUBSTANTIVE_HEADINGS } from "./markdown-structure-lib.mjs";
 
@@ -210,9 +211,32 @@ export function buildWechatContentBlocks(markdown, { includeLines = true } = {})
   return { blocks, section_count: Math.max(0, currentSection + 1) };
 }
 
+// Expand the installed basic paragraph only. Never synthesize theme CSS or emphasis.
+export function nativeParagraphs(blocks, themeId) {
+  if (!/^[a-z0-9-]+$/u.test(themeId)) throw Error("invalid theme id");
+  const {themeText}=themeRegistration(themeId);
+  const section=themeText.split(/^## 组件 \d+ 正文段落/mu)[1]?.split(/^## /mu)[0];
+  const template=section?.match(/```html\r?\n([\s\S]*?)```/u)?.[1].trim();
+  if (!template || !/^<(?:section|p) /u.test(template) ||
+      (template.match(/<span leaf="">[^<]*<\/span>/gu)??[]).length!==1 ||
+      (template.match(/<p /gu)??[]).length!==1 ||
+      template.replace("{{正文内容}}","").includes("{{")) return false;
+  const slot=/<span leaf="">(?:\{\{正文内容\}\}|正文内容，[^<]+)<\/span>/u;
+  if (!slot.test(template)) return false;
+  for (const block of blocks) {
+    if (block.type!=="paragraph" || block.image || /!\[.*?\]\(/u.test(block.display_text)) continue;
+    const frame=/https?:\/\//iu.test(block.display_text)
+      ? template.replace('<p style="','<p style="overflow-wrap:anywhere;word-break:break-word;') : template;
+    block.native_html=frame.replace(slot,()=>'<span leaf="">'+block.display_html+'</span>');
+  }
+  return true;
+}
+
 function parseArgs(argv) {
   const o = { input: null, json: false, includeLines: true };
-  for (const arg of argv) {
+  for (const [i,arg] of argv.entries()) {
+    if (arg==="--theme") { if(!argv[i+1] || argv[i+1].startsWith("--")) throw Error("missing theme"); o.theme=argv[i+1]; continue; }
+    if (argv[i-1]==="--theme") continue;
     if (arg === "--json") o.json = true;
     else if (arg === "--no-lines") o.includeLines = false;
     else if (!o.input) o.input = arg;
@@ -245,6 +269,7 @@ if (import.meta.main) {
     process.exit(2);
   }
   const result = buildWechatContentBlocks(readFileSync(path, "utf8"), { includeLines: opts.includeLines });
+  if (opts.theme && !nativeParagraphs(result.blocks,opts.theme)) process.stderr.write("No compatible native basic paragraph. Use the installed component manually.\n");
   if (opts.json) process.stdout.write(JSON.stringify({ source: path, ...result }) + "\n");
   else {
     for (const block of result.blocks) {

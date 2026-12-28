@@ -81,6 +81,10 @@ These blocks are content only: the native gzh-design Skill still chooses theme, 
 and visual hierarchy, runs its own validator and preview, and returns the native HTML. The parent
 adapter never rewrites the finished output.
 
+## Native paragraph expansion
+
+After choosing the theme, use native_paragraphs_argv with the actual theme id and redirect JSON to the private working directory. Each supported paragraph has native_html from the installed basic component. Join adjacent ordinary paragraphs in source order, keeping all intervening blocks. Use the theme's marked variant only for specific local emphasis. No global keyword list or per-article renderer. Missing native_html means use the native component manually. Apply overflow-wrap:anywhere and word-break:break-word to URL containers including list items. Inspect 375px preview. If native quote warnings conflict with literal fidelity, retain source punctuation and report the warning.
+
 ## Up-front theme requirements and mobile preview
 
 The controller emits `parent_theme_requirements` on `build.layout` at initial dispatch AND on repair.

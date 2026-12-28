@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "6.2.0"
+  version: "6.3.0"
 ---
 
 # 微信公众号文章写作
@@ -53,8 +53,7 @@ Two context boundaries are default checkpoints: the first semantic task after St
 and after Step 4 (verified visuals) carries a `handoff` affordance naming the matching opt-in
 flag. Choose the mode matching this Harness's real capability and the context already accumulated:
 - Host supports a real fresh context (long interviews / heavy source logs): prefer `--handoff-after-freeze`
-  at Step 3 completion; after Step 4 visuals, call `--handoff-after-visuals` only when visual work has
-  again accumulated heavy context. Pick ONE boundary per call, never both.
+  at Step 3 completion; after Step 4 visuals, prefer `--handoff-after-visuals` before layout. Pick ONE boundary per call, never both.
 - Host supports native history compaction but not a fresh context: compact at a verified checkpoint
   using controller state, artifact hashes and the original user authorization; record this as compaction,
   separate from fresh-session metrics.

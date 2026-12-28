@@ -378,6 +378,8 @@ function buildLayoutConstraints(base,cursor){
   }
   return {
     registered_themes:themes,
+    native_paragraphs_argv:["bun","run",resolve(skillDir,"scripts/wechat-content-blocks.mjs"),sourceFile,"--theme","<theme-id>","--json"],
+    layout_guidance:"Use native_html where available. Apply native emphasis by block meaning, never via global phrase replacement. Minimum marks only detect gross regression. Review long URLs at 375px.",
     parent_theme_requirements:{
       note:"Derived from the same rules the parent finalize Gate checks (read-only, theme-scoped; does not replace native gzh-design recipe or native validator). Never mutate frozen source to silence WARNINGs.",
       ...(derived?{selected_theme:derived}:{}),
@@ -438,7 +440,7 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction){
     ...(action.id==="build.layout"&&cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts,total_repairs:cursor.recovery.total_repairs,progress:cursor.recovery.progress,repair_allowed:cursor.recovery.repair_allowed,issues:cursor.recovery.active?.issues??[],diagnostic:cursor.recovery.history.find(x=>x.failure_class===cursor.recovery.failure_class)?.diagnostic}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
     ...(action.id==="draft.write"||action.id==="humanization.editorial-review"?{
-      evidence_review:"Verify subject, timing, qualifiers and units against cited evidence. Resolve REVIEW_REQUIRED by judgement. Do not generate aliases or run legacy coverage loops.",
+      evidence_review:"Register quantitative claims, dates and comparisons with evidence before use. Verify the comparison set for superlatives. Omit incidental metrics. Verify subject, timing, qualifiers and units against cited evidence. Resolve REVIEW_REQUIRED by judgement. Do not generate aliases or run legacy coverage loops.",
     }:{}),
     ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft --native-mode browser only for browser mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
     ...(resumed?{resume:"Existing task was already dispatched. Inspect existing output; reuse it if valid. Do not repeat an uncertain external effect. For WeChat, reconcile the existing draft before acknowledgement; if creation cannot be ruled out, stop."}:{}),
@@ -651,7 +653,12 @@ async function main(o){
           recovery=JSON.parse(JSON.stringify(c.recovery));
         }
         const returnTo=!sameActionRetry&&(stage.id==="visuals"||stage.id==="build"&&target.id==="build.layout")?c.index:undefined;
-        c={...freshCursor(stage,o.channels),index,...(returnTo!==undefined?{returnTo}:{}),...(recovery?{recovery}:{})};
+        // Recheck the material contract and rebuild derived memory before reissuing
+        // understanding. Never replay a semantic acknowledgement or external write.
+        const restart=target.id==="research.understand"
+          ?stage.actions.findIndex(a=>a.id==="research.validate-materials"):index;
+        if(restart<0)throw Error("missing material validation action");
+        c={...freshCursor(stage,o.channels),index:restart,...(returnTo!==undefined?{returnTo}:{}),...(recovery?{recovery}:{})};
         saveCursor(o.slug,c);request=null;continue;
       }
       if(!c.pending&&["build.layout","build.finalize"].includes(c.failed)&&c.recovery){
@@ -820,7 +827,9 @@ async function main(o){
         if(action.id==="research.validate-understanding"){
           try{
             const data=JSON.parse(result.stdout.trim().split("\n").at(-1));
-            if(Array.isArray(data.ledger_errors)&&data.ledger_errors.length||data.diagnostic_code){
+            if(data.errors?.[0]?.startsWith("blog memory stale"))
+              detail={code:"STALE_BLOG_MEMORY",owner:"research.understand",error:"Materials changed. Run --repair research.understand to revalidate materials and rebuild blog memory. Review the new selection before acknowledging."};
+            else if(Array.isArray(data.ledger_errors)&&data.ledger_errors.length||data.diagnostic_code){
               detail={code:"LEDGER_STRUCTURE_INVALID",owner:data.diagnostic_code?data.diagnostic_code.includes("MISSING")?"research.understand":"research.understand":"research.understand",error:data.errors?.[0]??diagnostic(result),...(data.ledger_errors?{ledger_errors:data.ledger_errors}:{}),...(data.line?{line:data.line}:{})};
             }
           }catch{}

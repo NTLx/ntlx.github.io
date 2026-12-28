@@ -51,6 +51,8 @@ asking the research child for a targeted supplement.
 
 **路径基准（每次 research.collect 载荷 `material_paths` 也会给出）**：仓库根目录（`project_root`）、文章目录（`post_dir`）、素材目录（`<post_dir>/material`）。
 `source-cache.mjs` 收的路径相对 `material/`；`review-image.mjs` 收的路径相对文章目录（如 `material/fig1.png`）；跨工具或传给子进程的一律用绝对路径，不凭直觉猜 CWD。
+重复记录相同 URL、文件、摘要、方法和覆盖说明时复用同一条索引。误登记时先 find 核对，再用 `source-cache.mjs <date-slug> forget <url> <id>` 仅移除错误索引。保留源文件和同一 URL 的其他版本。材料改变导致记忆过期时，用 `--repair research.understand` 重新校验和匹配，再核对来源。
+
 **工具与环境**：先查已有素材和已安装工具（`uv run` 管仓库 Python 依赖，一次性工具可用隔离临时环境），不为一次性下载做长期全局安装或全盘文件搜索。批量下载限制并发、设置超时、检查非空文件，只补缺失项；遇到 403 或同类超时，换有依据的替代路线，不把部分成功说成全部完成。可用 `bun run .agents/skills/wechat-article-write/scripts/source-cache.mjs <slug> manifest <results.json>` 汇总 `{expected, succeeded, failed, missing, complete, failures, missing_ids, failed_ids}`：文件路径相对于当前 post 目录，必须实测为磁盘上的非空普通文件才算成功（不能仅凭自报 `bytes`）；`missing`（未下载或声称成功但磁盘不存在）与 `failed`（下载失败或空文件）分开计数。
 
 ### 后台任务与同步命令收尾

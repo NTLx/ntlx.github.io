@@ -15,6 +15,8 @@ source of style, palette, language, backend, batch and other native defaults. Do
 
 When authorized and all local explanations are covered, still use the native illustrator outline. Count every reused body image in image_count with its own Illustration entry, excluding cover and lead. Select density using the installed native ranges for the actual count. No generation call for copied sources. Record downsizing, cropping or proxy provenance and inspect readable detail. Never call a proxy derivative original bytes.
 
+For dual delivery, avoid extra lossy conversions when the native settings allow keeping a readable, upload-compatible PNG or JPEG. Never override user configuration to force byte equality. Inspect dense text before and after local compression. A successful upload does not verify pixels after platform conversion.
+
 ## Global raster generation serialization
 
 Raster generation is globally serial. Main invokes only one raster-producing Specialist at a time;

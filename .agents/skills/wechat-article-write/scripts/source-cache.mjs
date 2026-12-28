@@ -2,7 +2,7 @@
 /** Article-local retrieval index. Exact request URL + immutable content hash; no network.
  * Source truth and freshness still require Main's judgement, not a cache hit.
  */
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve, relative, sep, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
 import { postDir, assertProjectCwd } from "./path-resolver.mjs";
@@ -20,8 +20,8 @@ function localMaterial(root,path){
 }
 function main([slug,op,rawUrl,...args]){
   assertProjectCwd();
-  if(!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug??"")||!["find","record","manifest"].includes(op)||!rawUrl)
-    throw Error("usage: source-cache.mjs <date-slug> find <url> | record <url> <material-relative-file> <method> <coverage> | manifest <results.json>");
+  if(!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug??"")||!["find","record","forget","manifest"].includes(op)||!rawUrl)
+    throw Error("usage: source-cache.mjs <date-slug> find <url> | record <url> <material-relative-file> <method> <coverage> | forget <url> <id> | manifest <results.json>");
   if(op==="manifest"){
     if(args.length)throw Error("manifest accepts only <results.json> relative to post directory");
     const base=realpathSync(postDir(slug));
@@ -36,15 +36,25 @@ function main([slug,op,rawUrl,...args]){
   const dir=resolve(root,".source-index");
   mkdirSync(dir,{recursive:true,mode:0o700});
   if(realpathSync(dir)!==dir)throw Error("unsafe source index");
+  if(op==="forget"){
+    const [id]=args;
+    if(args.length!==1||!/^[a-f0-9]{64}$/u.test(id??"")) throw Error("forget requires the exact record id from find");
+    const file=resolve(dir,key+"-"+id+".json");
+    if(!lstatSync(file).isFile() || JSON.parse(readFileSync(file,"utf8")).url!==url) throw Error("invalid source index record");
+    unlinkSync(file);
+    console.log(JSON.stringify({status:"forgotten",id}));return;
+  }
   if(op==="record"){
     const [path,method,coverage]=args;
     if(args.length!==3||!path||!method?.trim()||!coverage?.trim()||method.length>120||coverage.length>500)throw Error("record requires file, method and bounded coverage description");
     const material=localMaterial(root,path);
     if(material.relative.startsWith(".source-index"+sep))throw Error("cannot index index records as source material");
     const record={url,path:material.relative,sha256:material.sha256,method,coverage,recorded_at:new Date().toISOString()};
-    const name=key+"-"+digest(JSON.stringify(record))+".json";
-    writeFileSync(resolve(dir,name),JSON.stringify(record)+"\n",{flag:"wx",mode:0o600});
-    console.log(JSON.stringify({status:"recorded",...record}));return;
+    const id=digest(JSON.stringify([url,record.path,record.sha256,method,coverage]));
+    const file=resolve(dir,key+"-"+id+".json");
+    if(!existsSync(file))writeFileSync(file,JSON.stringify(record)+"\n",{flag:"wx",mode:0o600});
+    if(!lstatSync(file).isFile())throw Error("invalid source index record");
+    console.log(JSON.stringify({status:"recorded",id,...JSON.parse(readFileSync(file,"utf8"))}));return;
   }
   if(args.length)throw Error("find accepts only the URL");
   const records=[];
@@ -55,7 +65,7 @@ function main([slug,op,rawUrl,...args]){
     if(row.url!==url||typeof row.path!=="string")throw Error("invalid source index record");
     let status="unavailable";
     try{status=localMaterial(root,row.path).sha256===row.sha256?"available":"changed";}catch{}
-    records.push({...row,status});
+    records.push({...row,status,id:name.slice(key.length+1,-5)});
   }
   records.sort((a,b)=>String(b.recorded_at).localeCompare(String(a.recorded_at)));
   console.log(JSON.stringify({status:records.some(r=>r.status==="available")?"hit":"miss",records:records.slice(0,8),record_count:records.length,

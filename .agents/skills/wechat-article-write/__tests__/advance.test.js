@@ -61,6 +61,8 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     const editor=action(f.ack(write),"humanization.editorial-review");
     expect(f.readState().last_complete_step).toBe(2);
     expect(f.readState().allow_no_references).toBe(true);
+    const finalDraft=draft.replace("title: 控制器测试","title: 定稿标题");
+    f.write("draft.md",finalDraft);
     const humanizer=action(f.ack(editor),"humanization.humanize");
     expect(humanizer.action.skill).toBe("humanizer-zh");
     expect(humanizer.action.references).toHaveLength(1);
@@ -76,7 +78,8 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(stopped.status,JSON.stringify(stopped)).toBe("HANDOFF_READY");
     expect(stopped.channels).toEqual([]);
     expect(f.readState().last_complete_step).toBe(3);
-    expect(f.readState().step3_draft_sha256).toBe(hash(draft));
+    expect(f.readState().title).toBe("定稿标题");
+    expect(f.readState().step3_draft_sha256).toBe(hash(finalDraft));
     expect(f.readState().workflow_cursor).toBeUndefined();
   },15000);
   test("humanizer completion applies actual body edits while preserving original metadata",()=>{
@@ -139,6 +142,20 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     const h=f.run("--handoff-after-visuals","--channels","blog,wechat");expect(h.status,JSON.stringify(h)).toBe("HANDOFF_READY");expect(h.stage).toBe("build");expect(h.visual_identity).toEqual(state.step4_visual_identity);expect(h.resume_argv.slice(-2)).toEqual(["--channels","blog,wechat"]);expect(f.readState()).toEqual(state);
     f.write("imgs/outline.md","changed");blocked(f.run("--handoff-after-visuals"));f.write("imgs/outline.md","outline");
     expect(action(f.run(),"build.host").action.id).toBe("build.host");
+  },15000);
+  test("understanding repair refreshes material validation and blog memory before a new acknowledgement",()=>{
+    const f=fixture();
+    const collect=action(f.run("--strategy","tutorial"),"research.collect");
+    f.write("materials.md",materials);
+    const understand=action(f.ack(collect),"research.understand");
+    f.write("understanding-brief.md",brief);
+    const changed=materials+"补充来源。\n";
+    f.write("materials.md",changed);
+    expect(blocked(f.ack(understand)).diagnostic.code).toBe("STALE_BLOG_MEMORY");
+    const retry=action(f.run("--repair","research.understand"),"research.understand");
+    expect(retry.action.token).not.toBe(understand.action.token);
+    expect(JSON.parse(readFileSync(join(f.dir,"blog-memory.json"),"utf8")).materials_sha256).toBe(hash(changed));
+    action(f.ack(retry),"draft.write");
   },15000);
   test("research drift fails closed and returns to earlier owner on explicit repair",()=>{
     const f=fixture();const first=action(f.run("--strategy","tutorial"),"research.collect");
