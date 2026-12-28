@@ -25,7 +25,7 @@ import { readFileSync } from "node:fs";
 const argv = process.argv.slice(2);
 const values = {};
 const positional = [];
-const VALUE_FLAGS = new Set(["input-mode", "cache-write-in-input", "emit-cache-write", "terminal-pattern"]);
+const VALUE_FLAGS = new Set(["dedupe-by", "input-mode", "cache-write-in-input", "emit-cache-write", "terminal-pattern"]);
 for (let i = 0; i < argv.length; i += 1) {
   const a = argv[i];
   if (!a.startsWith("--")) { positional.push(a); continue; }
@@ -87,6 +87,10 @@ function matchesTerminal(row) {
 const out = [];
 let skippedNonUsage = 0, incompleteCount = 0, flatCount = 0;
 const notes = new Set();
+const dedupe = values["dedupe-by"];
+if (dedupe !== undefined && dedupe !== "message-id") throw Error("--dedupe-by expects message-id");
+const snapshots = new Map();
+let duplicates = 0;
 
 for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
   if (!line.trim()) continue;
@@ -104,7 +108,9 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
   // Pure marker with no usage FIELDS -> emit one terminal marker.
   // Presence of any usage field (including cache_write-only or explicit 0) makes it a usage-bearing request.
   const FLAT_USAGE_KEYS = ["input", "cached", "output", "cache_write"];
-  const hasFlatUsage = FLAT_USAGE_KEYS.some((k) => r[k] !== undefined && r[k] !== null);
+  const hasFlatUsage = r.type !== "call-started" &&
+    FLAT_USAGE_KEYS.some(k => Number.isSafeInteger(r[k]) && r[k] >= 0) &&
+    FLAT_USAGE_KEYS.every(k => r[k] == null || (Number.isSafeInteger(r[k]) && r[k] >= 0));
   const usage = r.usage ?? r.message?.usage ?? null;
   if (isExplicitTerminal && !usage && !hasFlatUsage) {
     out.push({ ...copyAttribution(r, baseFields), event: "terminal" });
@@ -195,6 +201,18 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
   if (outTokens !== null) rec.output = outTokens;
   if (emitCacheWrite && cacheWrite !== null) rec.cache_write = cacheWrite;
   copyAttribution(r, rec);
+  // Collapse identical streaming snapshots only. Always preserve terminal markers.
+  if (dedupe && r.message?.id) {
+    const key = JSON.stringify([baseFields.session_id, baseFields.id]);
+    const counts = JSON.stringify([rec.input, rec.cached, rec.output, rec.cache_write]);
+    if (snapshots.has(key)) {
+      if (snapshots.get(key) !== counts) throw Error("Conflicting usage snapshots for " + key);
+      duplicates += 1;
+      if (emitTerminalAfter || emitPureTerminalAfterUsage) out.push({ ...baseFields, event:"terminal" });
+      continue;
+    }
+    snapshots.set(key, counts);
+  }
   if (rec.input === undefined || rec.cached === undefined || rec.output === undefined) incompleteCount += 1;
   out.push(rec);
   if (emitTerminalAfter || emitPureTerminalAfterUsage) out.push({ ...(sessionId !== undefined ? { session_id: String(sessionId) } : {}), ...(baseFields.id !== undefined ? { id: baseFields.id } : {}), ...(ts ? { ts } : {}), event: "terminal" });
@@ -202,7 +220,7 @@ for (const line of readFileSync(file, "utf8").split(/\r?\n/u)) {
 
 process.stdout.write(out.map((r) => JSON.stringify(r)).join("\n") + (out.length ? "\n" : ""));
 process.stderr.write(JSON.stringify({
-  normalized_records: out.length, flat_records: flatCount, skipped_non_usage_lines: skippedNonUsage,
+  duplicate_snapshots: duplicates, normalized_records: out.length, flat_records: flatCount, skipped_non_usage_lines: skippedNonUsage,
   records_with_missing_token_fields: incompleteCount, notes: [...notes],
   normalization_contract: "Output `input` is total input including cached (analyze-run default). When excludes-cached lacks cached, `input` is omitted (never assumed 0 cache) so analyze-run treats it as incomplete.",
 }) + "\n");

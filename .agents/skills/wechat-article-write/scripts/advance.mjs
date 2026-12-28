@@ -39,6 +39,7 @@ function parse(argv) {
     const k=rest.shift();
     if(seen.has(k)) throw Error("duplicate option: "+k);
     seen.add(k);
+    if(k==="--brief"){o.brief=true;continue;}
     if(k==="--confirmed-draft"){o.confirmed=true;continue;}
     if(k==="--reuse-source-images"){o.reuseSourceImages=true;continue;}
     if(k==="--no-reuse-source-images"){o.reuseSourceImages=false;continue;}
@@ -707,6 +708,8 @@ async function main(o){
         }
         if(a.id==="publish.wechat"&&!request&&c.pending.notAttempted===true)return blocked(stage.id,"Native prerequisite failed before draft creation; resolve it before retry.",{action:a.id,token:c.pending.token,external_effect:"not_attempted",retryable:true,retry_args:["--retry",c.pending.token]});
         if(a.id==="publish.wechat"&&!request)return blocked(stage.id,"WeChat draft creation outcome is unknown. Inspect existing native receipts first; acknowledge actual existing success with --complete TOKEN and media id/confirmed draft, or --retry TOKEN only after independently establishing no draft was created.",{action:a.id,token:c.pending.token});
+        if(!request && o.brief && c.pending.kind==="semantic")
+          return emit({status:"PENDING",stage:stage.id,action:{id:a.id,token:c.pending.token}});
         if(!request){const result=await taskPayload(stage,a,base,c,true,state,firstSemanticAction(route));return emit(result,result.status==="BLOCKED"?2:0);}
         if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion, permitted skip, or a supported failure report");
         if((o.complete??o.skip)!==c.pending.token)throw Error("stale or mismatched task token");

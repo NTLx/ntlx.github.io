@@ -51,8 +51,6 @@ export function observeGeneration(base,command,args) {
   const arg = flag => args.includes(flag) ? args[args.indexOf(flag)+1] : null;
   if(!arg("--promptfiles")||!arg("--image")||!args.includes("--json")||
       args.some(a=>/^--(?:prompt|provider|model|batch)(?:=|$)/u.test(a)))throw Error("Use native_visual.argv with one saved prompt and project defaults");
-  // Canonicalize parent directories via realpathSync so macOS /var vs /private/var symlinks
-  // do not break containment checks on output paths that do not exist yet.
   const prompt=resolve(arg("--promptfiles")), target=resolve(arg("--image"));
   const after=args[args.indexOf("--promptfiles")+2];
   if(args.filter(a=>a==="--promptfiles").length!==1 || args.filter(a=>a==="--image").length!==1 ||
@@ -65,16 +63,17 @@ export function observeGeneration(base,command,args) {
   const canonicalTargetDir=realpathSync(dirname(target)), canonicalTarget=resolve(canonicalTargetDir,basename(target));
   const skill=Object.keys(owners).find(k=>canonicalPrompt.startsWith(resolve(canonicalBase,owners[k],"prompts")+sep));
   if(!skill || !canonicalTarget.startsWith(canonicalBase+sep))throw Error("Use absolute post-local native prompt and image paths");
-  const before=fingerprint(base,skill,prompt);
+  if(existsSync(target) && realpathSync(target)!==canonicalTarget)throw Error("Output must not be a symlink");
+  const before=fingerprint(canonicalBase,skill,canonicalPrompt);
   if(!/\.(?:png|jpe?g|webp|gif)$/iu.test(target))throw Error("Select a raster output filename");
   const configured=readFileSync(inputs(backend)[1],"utf8").match(/^default_provider:\s*["']?([\w-]+)/mu)?.[1];
   return stdout=>{
     const result=JSON.parse(readFileSync(stdout,"utf8"));
-    if(!result.provider || (configured && configured!=="null" && result.provider!==configured) || !result.savedImage || resolve(result.savedImage)!==target ||
-       result.prompt!==readFileSync(prompt,"utf8").slice(0,200) || before!==fingerprint(base,skill,prompt))
+    if(!result.provider || (configured && configured!=="null" && result.provider!==configured) || !result.savedImage || realpathSync(result.savedImage)!==canonicalTarget || realpathSync(target)!==canonicalTarget ||
+       result.prompt!==readFileSync(prompt,"utf8").slice(0,200) || before!==fingerprint(canonicalBase,skill,canonicalPrompt))
       throw Error("Native result or inputs changed. Inspect "+stdout+" before retrying.");
     const file=resolve(base,".native-logs",skill+"-"+hash(target)+".image.json");
-    writeFileSync(file,JSON.stringify({skill,prompt:relative(base,prompt),inputs:before,provider:result.provider,model:result.model}),{mode:0o600});
+    writeFileSync(file,JSON.stringify({skill,prompt:relative(canonicalBase,canonicalPrompt),inputs:before,provider:result.provider,model:result.model}),{mode:0o600});
   };
 }
 

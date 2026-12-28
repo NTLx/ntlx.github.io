@@ -165,6 +165,7 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     f.write("visual-draft.md",draft.replace("## 机制","![导读](imgs/00-infographic-core-summary.png)\n\n## 机制"));
     nativeFixture(f.dir,"infographic","imgs/00-infographic-core-summary.png");
     const illustrate=action(f.ack(lead),"visuals.illustrate");
+    expect(f.run("--brief")).toEqual({status:"PENDING",stage:"visuals",action:{id:"visuals.illustrate",token:illustrate.action.token}});
     const legacy=f.readState();
     legacy.workflow_cursor.revision="2ce07ead7531f4c536adb042a6f40ed8fbebe51b81de827a5eec3102735e420b";
     f.write(".pipeline-state.json",JSON.stringify(legacy));

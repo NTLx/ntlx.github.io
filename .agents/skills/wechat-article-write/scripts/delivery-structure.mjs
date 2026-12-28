@@ -149,6 +149,7 @@ function flattenHtml(html) {
   const masked = maskHtmlCodeBlocks(html);
   let normalized = "";
   let normalizedCodeSpaces = "";
+  let reviewText = "";
   const images = [];
   const headingPositions = [];
   const htmlCodeSpans = [];
@@ -156,6 +157,7 @@ function flattenHtml(html) {
   let cursor = 0;
   const appendText = (rawText) => {
     const decoded = decodeHtmlEntities(rawText);
+    reviewText += decoded;
     const keptUrls = [];
     const urlProtected = decoded
       .replace(/（链接：[^）]*）/gu, (m) => { keptUrls.push(m); return `\u0006U${keptUrls.length - 1}U\u0006`; })
@@ -168,6 +170,7 @@ function flattenHtml(html) {
   let match;
   while ((match = tagRe.exec(masked.html)) !== null) {
     appendText(masked.html.slice(cursor, match.index));
+    if (/^<\/?(?:p|section|div|li|br|h[1-6]|td|th|tr|blockquote|img)\b/iu.test(match[0])) reviewText += "\n";
     if (/^<h[2-6]\b/iu.test(match[0])) headingPositions.push(normalized.length);
     if (/^<img\b/iu.test(match[0])) {
       const src = match[0].match(/\bsrc\s*=\s*["']([^"']+)["']/iu)?.[1] ?? "";
@@ -177,6 +180,7 @@ function flattenHtml(html) {
     } else if (/^<code\b/iu.test(match[0])) {
       // Inline code in prose: keep literal chars ('*' not emphasis), whitespace-free like surrounding prose track.
       const rawInner = visibleCodeInner(match[0].replace(/^<code\b[^>]*>/iu, "").replace(/<\/code>$/iu, ""));
+      reviewText += rawInner;
       htmlCodeSpans.push(rawInner);
       normalized += rawInner.replace(/\s+/gu, "");
       normalizedCodeSpaces += rawInner;
@@ -186,6 +190,7 @@ function flattenHtml(html) {
   appendText(masked.html.slice(cursor));
   return {
     normalized,
+    reviewText,
     normalizedCodeSpaces,
     htmlCodeSpans,
     images,

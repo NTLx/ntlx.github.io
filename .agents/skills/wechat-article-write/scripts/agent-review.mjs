@@ -8,7 +8,7 @@ import { flattenHtml } from "./delivery-structure.mjs";
 import { humanizerBodyPath } from "./humanizer-body-lib.mjs";
 import { validateLedgerStructure } from "./ledger-structure.mjs";
 
-const tokens = /https?:\/\/[^\s）)>\]，。]+|[+−-]?\d+(?:[.,]\d+)*[%％]?/gu;
+const tokens = /https?:\/\/[^\s）)>\]，。]+|\d{4}-\d{2}-\d{2}|(?:SHA-\d+|OAuth\s+\d+(?:\.\d+)+|v\d+(?:\.\d+)+)|[+−-]?\d+(?:[.,]\d+)*[%％]?/gu;
 function differences(source, target, direction, issues) {
   const known = new Set(target.match(tokens));
   for (const m of source.matchAll(tokens)) {
@@ -20,7 +20,8 @@ function differences(source, target, direction, issues) {
 
 export function layoutIssues(markdown, html) {
   const entries = extractSubstantiveMarkdownBlockEntries(markdown);
-  const visible = flattenHtml(html).normalized.replace(/\x00(?:IMG|CODE)_\d+\x00/gu," ");
+  const {normalized,reviewText} = flattenHtml(html);
+  const visible = normalized.replace(/\x00(?:IMG|CODE)_\d+\x00/gu," ");
   const issues = [];
   for (const entry of entries) {
     if (entry.kind === "table") {
@@ -35,8 +36,9 @@ export function layoutIssues(markdown, html) {
     }
   }
   const text = entries.filter(e=>e.kind!=="code").map(e=>e.text).join("\n");
-  differences(text,visible,"source_only",issues);
-  differences(visible,text,"html_only",issues);
+  const readable = reviewText.replace(/\x00CODE_\d+\x00/gu," ");
+  differences(text,readable,"source_only",issues);
+  differences(readable,text,"html_only",issues);
   return issues;
 }
 
@@ -57,7 +59,7 @@ export function reviewTask(base, id, token, reviewed, {persist=true}={}) {
     const draft = read("draft.md");
     if (id === "draft.write") {
       const title = draft.match(/^(?:title|summary):.*$/gm) ?? [];
-      differences([...title,extractBody(draft)].join("\n"),ledger.speaker_check_rows.map(r=>r.claim).join("\n"),"draft_only",issues);
+      differences([...title,extractBody(draft).replace(/^[ \t]{0,3}\d{1,2}[.)][ \t]+/gmu,"")].join("\n"),ledger.speaker_check_rows.map(r=>r.claim).join("\n"),"draft_only",issues);
     } else {
       const body = read(humanizerBodyPath(base,token));
       differences(body,extractBody(draft),"added",issues);
