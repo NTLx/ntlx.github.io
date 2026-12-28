@@ -74,6 +74,7 @@ export function observeGeneration(base,command,args) {
       throw Error("Native result or inputs changed. Inspect "+stdout+" before retrying.");
     const file=resolve(base,".native-logs",skill+"-"+hash(target)+".image.json");
     writeFileSync(file,JSON.stringify({skill,prompt:relative(canonicalBase,canonicalPrompt),inputs:before,provider:result.provider,model:result.model}),{mode:0o600});
+    return {savedImage:canonicalTarget,provider:result.provider,...(Number.isSafeInteger(result.attempts)?{attempts:result.attempts}:{})};
   };
 }
 

@@ -59,7 +59,20 @@ export function reviewTask(base, id, token, reviewed, {persist=true}={}) {
     const draft = read("draft.md");
     if (id === "draft.write") {
       const title = draft.match(/^(?:title|summary):.*$/gm) ?? [];
-      differences([...title,extractBody(draft).replace(/^[ \t]{0,3}\d{1,2}[.)][ \t]+/gmu,"")].join("\n"),ledger.speaker_check_rows.map(r=>r.claim).join("\n"),"draft_only",issues);
+      const comparison=[...title,extractBody(draft).replace(/^[ \t]{0,3}\d{1,2}[.)][ \t]+/gmu,"")].join("\n");
+      differences(comparison,ledger.speaker_check_rows.map(r=>r.claim).join("\n"),"draft_only",issues);
+      // Group only trailing bibliography links; preserve the complete list for review.
+      const heading=[...comparison.matchAll(/^##[ \t]+(.+?)\s*$/gmu)].at(-1);
+      if (heading?.[1]==="参考资料") {
+        const links=issues.filter(x=>x.kind==="url" && x.offset>heading.index);
+        if(links.length>1){
+          const linkSet=new Set(links);
+          const other=issues.filter(x=>!linkSet.has(x));
+          issues.length=0;
+          issues.push(...other,{kind:"reference_urls",direction:"draft_only",count:links.length,
+            text:"Verify every bibliography link in draft.md against the collected sources.",offset:heading.index});
+        }
+      }
     } else {
       const body = read(humanizerBodyPath(base,token));
       differences(body,extractBody(draft),"added",issues);

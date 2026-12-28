@@ -65,11 +65,16 @@ const ledger = validateLedgerStructure(readFileSync(briefPath,"utf8"));
 if (!ledger.ok) fail(4,ledger.message);
 const hash = createHash("sha256").update(draftBytes).digest("hex");
 if (hash !== sha256File(draftPath)) fail(4, "draft.md changed during validation; retry Step 3");
+const validated = JSON.parse(draftCheck.stdout.trim().split("\n").at(-1));
 const wordCount = countWords(body);
 markStepDone(slug, 3, {
   draft_path: draftPath,
   size_bytes: statSync(draftPath).size,
   word_count: wordCount,
+  title: validated.title,
+  category: validated.category,
+  date: validated.date,
+  primary_source_urls: validated.primarySourceUrls,
   blog_slug: fm.blogSlug,
   source_url: fm.sourceUrl,
   step3_draft_sha256: hash,

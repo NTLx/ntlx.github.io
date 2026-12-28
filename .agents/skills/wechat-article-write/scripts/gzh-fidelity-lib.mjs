@@ -38,7 +38,7 @@ export function registeredGzhThemes() {
   });
 }
 
-function themeRegistration(themeId) {
+export function themeRegistration(themeId) {
   const root = process.env.PIPELINE_REPO_ROOT ? repoRoot() : PROJECT_ROOT;
   const indexPath = resolve(root, ".agents/skills/gzh-design/references/theme-index.md");
   if (!existsSync(indexPath)) throw new Error("gzh-design theme-index.md missing");
@@ -176,6 +176,7 @@ export function describeGzhThemeRequirements(themeId, sourceMarkdown = "") {
     underline_required: Boolean(hasKeywordUnderline),
     underline_css_tokens: hasKeywordUnderline ? underlineCss : null,
     min_underline_marks: minimumUnderline,
+    underline_policy: "Gross regression floor only. Mark meaningful claims within individual paragraphs. Skip transitions and never auto-match a global phrase list.",
   };
 }
 

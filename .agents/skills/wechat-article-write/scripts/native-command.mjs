@@ -128,11 +128,12 @@ async function main(argv){
   const capture=observeGeneration(base,command,args);
   const r = await runBounded(base, dir, command, args, timeoutMs);
   const ok = r.childCode === 0 && !r.childSignal && !r.errorCode && !r.timedOut && !r.abortedByWrapper;
-  if(ok && capture) capture(r.stdout);
+  const image = ok && capture ? capture(r.stdout) : null;
   const exitCodeOut = r.childCode ?? null;
   const processExitCode = ok ? 0 : (r.timedOut ? 2 : (exitCodeOut !== null && exitCodeOut > 0 && exitCodeOut <= 125 ? exitCodeOut : 2));
   console.log(JSON.stringify({
     status: ok ? "success" : (r.timedOut ? "timeout" : "failure"),
+    ...(image ? {image} : {}),
     log_id: r.id, command: String(command),
     // exit_code and signal report the DIRECT CHILD's real exit status even if a timeout occurred:
     exit_code: exitCodeOut, signal: r.childSignal ?? null,
