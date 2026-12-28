@@ -12,7 +12,7 @@ export function nativeFixture(base,owner,image) {
   if(owner==="infographic")for(const f of ["analysis.md","structured-content.md"])writeFileSync(join(dir,f),"fixture");
   const target=join(base,image);
   const log=join(base,".native-logs","fixture.stdout");
-  writeFileSync(log,JSON.stringify({savedImage:target,provider:"fixture",model:"fixture",prompt:"fixture "+owner}));
+  writeFileSync(log,JSON.stringify({savedImage:target,provider:"codex-cli",model:"fixture",prompt:"fixture "+owner}));
   observeGeneration(base,"bun",["run",resolve(import.meta.dir,"../../baoyu-image-gen/scripts/main.ts"),"--promptfiles",prompt,"--image",target,"--json"])(log);
   return prompt;
 }

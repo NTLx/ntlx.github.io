@@ -43,8 +43,7 @@ Compression is downstream processing and does not weaken this generation seriali
    Improve hierarchy or remove low-value decoration before sacrificing meaningful content.
    Body images explain a specific local point. Never count the cover or lead as such. Finish any infographic regeneration before invoking the body illustrator.
 3. Body — `baoyu-article-illustrator`: pass `visual-draft.md`, `直接生成` and
-   relevant semantics/evidence; **also pass the user's explicit preference for reusing readable original
-   source figures (`优先复用可读原图`)**, `original_source_assets` from the task payload, which claims
+   relevant semantics/evidence; pass the actual source reuse instruction when present (otherwise identify reuse as a project preference), `original_source_assets` from the task payload, which claims
    each source figure supports, and which claims are not yet visually explained. Preserve existing lead,
    do not duplicate it or alter prose. Do not select density or invent counts — the native Skill chooses
    its own density/outline using its `Purpose` field per figure to explain why an additional generated
@@ -60,6 +59,8 @@ direct backend calls that imitate them. Reuse fresh completed visual work on res
 actual output and native completion rather than regenerate a valid asset merely because of resume.
 
 ## Evidence reuse
+
+Source evidence is never regenerated or restyled to fit the design.
 
 正文已有高价值原图直接承载讨论结果时优先复用。来源依据保留在 `materials.md`、
 `understanding-brief.md` 和文章上下文中，交给 illustrator 分析。若正文引用 Figure/Fig./图/Table/表 N，
@@ -108,7 +109,7 @@ Specialist auxiliary，排除在 hosting 和业务状态外。
 
 `step4-images.mjs` 验证冻结 draft hash、image-only parity、root cover 唯一性与 MIME/比例、
 头图唯一性和位置、所有图片路径/可用 raster，以及 installed illustrator native outline/density
-与实际非 lead 图片的完成性。不另设父级插图数量，不读取 prompt 或执行记录来假装证明调用。
+与实际非 lead 图片的完成性。不另设父级插图数量，控制器在压缩前核对原生调用的实际输入输出，文件记录本身不能证明设计判断。
 视觉语义由 Main 审核；封面改变时重审并通过 Step 4，再 prepare/finalize，正文未变则 hosting FROZEN.
 
 ## Execution economy

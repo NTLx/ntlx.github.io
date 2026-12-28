@@ -173,7 +173,9 @@ export async function assessCompressionCandidates(base) {
     const p = resolve(base, cover);
     if (!existsSync(p)) continue;
     const meta = await sharp(p).metadata();
-    items.push({ ...decideCompressionForFile({ path: cover, size_bytes: statSync(p).size, width: meta.width, height: meta.height, has_alpha: meta.hasAlpha, format: meta.format }), role: "cover" });
+    items.push({ path:cover, size_bytes:statSync(p).size, size_kb:Math.round(statSync(p).size/1024), has_alpha:Boolean(meta.hasAlpha), width:meta.width, height:meta.height, format:meta.format,
+      role:"cover", compress_recommended:false, recommended_action:"skip-compression",
+      reasons:["Preserve root cover. Resolve explicit channel limits on a separate working copy."] });
   }
   const recommended = items.filter(i => i.compress_recommended);
   return {

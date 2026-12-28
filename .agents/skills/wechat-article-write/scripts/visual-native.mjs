@@ -20,6 +20,7 @@ function inputs(skill) {
 export function nativeVisual(base,skill) {
   if (!owners[skill]) return {};
   const files = [...inputs(skill),...inputs(backend)];
+  base=realpathSync(base);
   for (const file of [...files,cli()]) if (!existsSync(file)) throw Error("Restore missing native input: "+file);
   return {native_visual:{
     read_first:files,
@@ -51,12 +52,17 @@ export function observeGeneration(base,command,args) {
   if(!arg("--promptfiles")||!arg("--image")||!args.includes("--json")||
       args.some(a=>/^--(?:prompt|provider|model|batch)(?:=|$)/u.test(a)))throw Error("Use native_visual.argv with one saved prompt and project defaults");
   const prompt=resolve(arg("--promptfiles")), target=resolve(arg("--image"));
+  const after=args[args.indexOf("--promptfiles")+2];
+  if(args.filter(a=>a==="--promptfiles").length!==1 || args.filter(a=>a==="--image").length!==1 ||
+      (after && !after.startsWith("-")) || args.includes("-m") || args.includes("-p"))
+    throw Error("Use exactly one prompt file and one output, without provider or model overrides");
   const skill=Object.keys(owners).find(k=>prompt.startsWith(resolve(base,owners[k],"prompts")+sep));
   if(!skill || !target.startsWith(base+sep))throw Error("Use absolute post-local native prompt and image paths");
   const before=fingerprint(base,skill,prompt);
+  const configured=readFileSync(inputs(backend)[1],"utf8").match(/^default_provider:\s*["']?([\w-]+)/mu)?.[1];
   return stdout=>{
     const result=JSON.parse(readFileSync(stdout,"utf8"));
-    if(!result.provider || !result.savedImage || resolve(result.savedImage)!==target ||
+    if(!result.provider || (configured && configured!=="null" && result.provider!==configured) || !result.savedImage || resolve(result.savedImage)!==target ||
        result.prompt!==readFileSync(prompt,"utf8").slice(0,200) || before!==fingerprint(base,skill,prompt))
       throw Error("Native result or inputs changed. Inspect "+stdout+" before retrying.");
     const file=resolve(base,".native-logs",skill+"-"+hash(target)+".image.json");

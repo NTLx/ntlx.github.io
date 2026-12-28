@@ -544,7 +544,8 @@ async function main(o){
     for(let loop=0;loop<80;loop++){
       state=readState(o.slug);
       // v6.1 changes task prose only. Preserve tokens, authorization and unresolved writes.
-      if(state.workflow_cursor?.revision==="2ce07ead7531f4c536adb042a6f40ed8fbebe51b81de827a5eec3102735e420b")
+      if(revision==="97e457606d0c870535175d02c23f056a54fecc8049c82bb7b92c4203647ecf5e" &&
+         state.workflow_cursor?.revision==="2ce07ead7531f4c536adb042a6f40ed8fbebe51b81de827a5eec3102735e420b")
         state.workflow_cursor.revision=revision;
       let step=nextStep(o.slug);
       if(o.handoff&&step===4&&state.last_complete_step===3&&!state.failed_step){

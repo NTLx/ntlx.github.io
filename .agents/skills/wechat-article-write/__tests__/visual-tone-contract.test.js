@@ -16,26 +16,23 @@ const imagePolicy = readFileSync(resolve(skillDir, "references", "image-policy.m
 const TONE_ZH = "明亮、鲜艳、高饱和、高对比；背景干净，边缘清晰，情绪温暖积极。";
 const TONE_EN = "Bright, vivid, high-saturation and high-contrast visual language";
 
-describe("project-wide generated-image tone", () => {
-  test("declares the canonical tone once in the image policy", () => {
-    expect(imagePolicy).toContain(TONE_ZH);
-    expect(imagePolicy).toContain(TONE_EN);
-    expect(imagePolicy).toContain("art-direction overlay");
+describe("native visual preferences", () => {
+  test("keeps the cover tone in its own config", () => {
+    expect(coverConfig).toContain(TONE_ZH);
+    expect(imagePolicy).not.toContain(TONE_ZH);
+    expect(imagePolicy).not.toContain(TONE_EN);
   });
-
-  test("keeps the tone an overlay instead of restyling source evidence", () => {
+  test("preserves source evidence", () => {
     expect(imagePolicy).toContain("never regenerated or restyled");
-    expect(imagePolicy).toContain("structural visual judgement");
   });
-
-  test("hands the tone to every visual owner from the Step 4 contract", () => {
+  test("requires owner and backend inputs without overriding palettes", () => {
     expect(skill).not.toContain(TONE_ZH);
     expect(skill).not.toContain(TONE_EN);
-    expect(imagePolicy).toContain("Main passes it as an explicit requirement whenever it");
+    expect(imagePolicy).toContain("native_visual.read_first");
+    expect(imagePolicy).toContain("Do not inject a parent palette");
   });
-
-  test("reviews tone coherence and returns deviations to the owning Skill", () => {
-    expect(imagePolicy).toContain("project-wide tone coherence");
+  test("reviews each design against its own contract", () => {
+    expect(imagePolicy).toContain("high-density visual explanation of the entire article");
     expect(imagePolicy).toContain("交回同一 owner");
     expect(imagePolicy).toContain("tone deviations");
   });
