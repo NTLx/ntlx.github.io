@@ -103,7 +103,7 @@ Before --complete run the native validator, generate its preview and run
 `bun run .agents/skills/wechat-article-write/scripts/preflight-layout.mjs <date-slug>`.
 Fix reported layout problems together. This parent preflight cannot spend a repair or authorize
 delivery. Use the emitted canonical_signature verbatim, including terminal punctuation.
-Render visible paragraph and list text from display_text. markdown_text retains inline delimiters.
+For paragraphs and list items use display_html directly inside native text components. It is escaped once for text nodes and uses <br> for line breaks. Never insert it into attributes. For emphasis select meaningful claims or terms manually in display_text before escaping, never mechanically underline transitions to hit a quota. Check the entire opening quote including its first clause against one contiguous source passage. Preserve literal punctuation and reference URLs. markdown_text retains inline delimiters.
 Preserve actual backticks inside literal code. Never print Markdown delimiters as HTML text.
 
 Optional read-only mobile viewport check on the generated native preview (uses Chrome DevTools

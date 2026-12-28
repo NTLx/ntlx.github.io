@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "6.1.0"
+  version: "6.2.0"
 ---
 
 # 微信公众号文章写作
@@ -80,6 +80,7 @@ when the controller already owns it. For noninteractive noisy native commands us
 read native result fields required by the owning Skill. Never use it to bypass native confirmation.
 Group consecutive non-semantic operations; see action references.
 
+- To retrieve only a pending semantic task id and token, repeat advance with `--brief` (PENDING). Without prior instructions, resume normally. Never infer publication success from a token.
 - ACTION_REQUIRED: read only the emitted action-level references and relevant inputs; reuse already-loaded rules and inspect only needed sections on recovery. Never re-read unchanged source, tool logs or implementation to answer a narrow diagnostic. After text freeze, a Harness may use native context handoff if available and beneficial; preserve authorization and pending tokens, do not fork full history by default. Invoke the installed native Skills
   with the emitted contract (or load their current SKILL.md and execute the native workflow in Main
   if the Harness has no Skill tool). Inspect actual output; do not just load the Skill. Reuse valid

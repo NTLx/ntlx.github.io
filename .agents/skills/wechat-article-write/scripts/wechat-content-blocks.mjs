@@ -29,6 +29,11 @@ const parser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]).use(r
 // does not swallow the trailing `）`.
 const URL_RE = /https?:\/\/[^\s)\]>"'\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/giu;
 
+// Text nodes only. Keep theme selection and semantic emphasis with the designer.
+export function displayHtml(text) {
+  return text.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replace(/\r?\n/gu,"<br>");
+}
+
 function inlineText(node, urls = [], display = false) {
   if (!node) return "";
   if (node.type === "text") {
@@ -198,6 +203,8 @@ export function buildWechatContentBlocks(markdown, { includeLines = true } = {})
     block.markdown_text=block.text;
     block.display_text=block.items ? block.items.map(item=>item.display_text).join("\n")
       : node.type==="code" ? block.code : inlineText(node,[],true);
+    if (block.items) for (const item of block.items) item.display_html=displayHtml(item.display_text);
+    if (["paragraph","quote"].includes(block.type)) block.display_html=displayHtml(block.display_text);
     blocks.push(block);
   }
   return { blocks, section_count: Math.max(0, currentSection + 1) };

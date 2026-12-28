@@ -11,6 +11,10 @@ source of style, palette, language, backend, batch and other native defaults. Do
 3. For each new raster use native_visual.argv from the project root, replacing the prompt and image placeholders with absolute paths. Add native aspect and reference arguments when required. Use one saved prompt per call. The existing log wrapper calls the installed baoyu-image-gen CLI and records hashes of its inputs and output alongside private logs. Inspect the actual output. Never recreate a missing log by hand. Keep files until the owner is acknowledged. Evidence images are exempt from generation: retain the exact source or documented crop under material/ and copy those bytes into imgs/ before compression.
 4. On timeout inspect target, native logs and known lock owner before retry. An exited process group does not prove the provider stopped. Do not delete shared locks automatically. Never resubmit uncertain generation blindly.
 
+### Reuse only
+
+When authorized and all local explanations are covered, still use the native illustrator outline. Count every reused body image in image_count with its own Illustration entry, excluding cover and lead. Select density using the installed native ranges for the actual count. No generation call for copied sources. Record downsizing, cropping or proxy provenance and inspect readable detail. Never call a proxy derivative original bytes.
+
 ## Global raster generation serialization
 
 Raster generation is globally serial. Main invokes only one raster-producing Specialist at a time;
