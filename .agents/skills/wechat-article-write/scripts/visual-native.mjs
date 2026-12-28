@@ -59,6 +59,7 @@ export function observeGeneration(base,command,args) {
   const skill=Object.keys(owners).find(k=>prompt.startsWith(resolve(base,owners[k],"prompts")+sep));
   if(!skill || !target.startsWith(base+sep))throw Error("Use absolute post-local native prompt and image paths");
   const before=fingerprint(base,skill,prompt);
+  if(!/\.(?:png|jpe?g|webp|gif)$/iu.test(target))throw Error("Select a raster output filename");
   const configured=readFileSync(inputs(backend)[1],"utf8").match(/^default_provider:\s*["']?([\w-]+)/mu)?.[1];
   return stdout=>{
     const result=JSON.parse(readFileSync(stdout,"utf8"));
@@ -71,7 +72,9 @@ export function observeGeneration(base,command,args) {
 }
 
 export function verifyGeneration(base,skill,image,originals=[]) {
-  const digest=hash(resolve(base,image));
+  const actual=realpathSync(resolve(base,image));
+  if(!actual.startsWith(realpathSync(base)+sep))throw Error("Raster must be inside the post directory");
+  const digest=hash(actual);
   if (skill==="baoyu-article-illustrator" && originals.some(o=>hash(o.absolute_path)===digest))return;
   const file=resolve(base,".native-logs",skill+"-"+digest+".image.json");
   if(!existsSync(file))throw Error("Missing native generation evidence for "+image+". Check native_visual.argv or preserve original evidence under material/. Never synthesize a log.");

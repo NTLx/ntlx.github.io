@@ -73,7 +73,7 @@ bun run .agents/skills/wechat-article-write/scripts/wechat-content-blocks.mjs <d
 Each block carries a stable `index`, owning `section` (and `substantive_section_index` + `section_role`
 aligned with the parity Gate: lead = 0, substantive H2 = 1..N, non-substantive tail such as
 参考资料 mapped explicitly), `type` (`heading`/`paragraph`/`list`/`code`/`table`/`quote`/`image`),
-literal `text` (syntax-only `> ` blockquote prefixes removed, literal `>` inside prose/code kept),
+legacy `text` (= `markdown_text`), visible `display_text` (syntax-only `> ` blockquote prefixes removed, literal `>` inside prose/code kept),
 `rows` for tables (2D array), `urls` (visible URLs), `hard_breaks`, and `lines` (absolute source line
 range); code and image blocks also carry `code`/`image`. A standalone list link keeps its title and
 visible URL in the same list item with a hard break — do not read that as two lines of prose.

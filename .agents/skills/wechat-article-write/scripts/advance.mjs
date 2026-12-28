@@ -546,7 +546,16 @@ async function main(o){
       // v6.1 changes task prose only. Preserve tokens, authorization and unresolved writes.
       if(revision==="97e457606d0c870535175d02c23f056a54fecc8049c82bb7b92c4203647ecf5e" &&
          state.workflow_cursor?.revision==="2ce07ead7531f4c536adb042a6f40ed8fbebe51b81de827a5eec3102735e420b")
-        state.workflow_cursor.revision=revision;
+      {
+        const cursor=state.workflow_cursor;
+        cursor.revision=revision;
+        if(cursor.stage==="visuals" && stageFor(4).actions[cursor.index]?.id==="visuals.illustrate"){
+          // v6.0 accepted this lead before dispatching the body illustrator.
+          const [lead]=validateLeadPlacement(readFileSync(resolve(base,"draft.md"),"utf8"),readFileSync(resolve(base,"visual-draft.md"),"utf8"));
+          cursor.legacyLeadSha=sha256File(resolve(base,lead.src));
+          saveCursor(o.slug,cursor);
+        }
+      }
       let step=nextStep(o.slug);
       if(o.handoff&&step===4&&state.last_complete_step===3&&!state.failed_step){
         if(state.workflow_cursor?.pending&&state.workflow_cursor.revision!==revision)throw Error("unfinished task was issued by another workflow revision; finish or explicitly reconcile it before handoff");
@@ -727,7 +736,8 @@ async function main(o){
               }else{
                 const visual=readFileSync(resolve(base,"visual-draft.md"),"utf8");
                 const [lead,...body]=validateLeadPlacement(readFileSync(resolve(base,"draft.md"),"utf8"),visual);
-                verifyGeneration(base,"baoyu-infographic",lead.src);
+                if(a.id!=="visuals.illustrate" || c.legacyLeadSha!==sha256File(resolve(base,lead.src)))
+                  verifyGeneration(base,"baoyu-infographic",lead.src);
                 if(a.id==="visuals.illustrate"){
                   validateIllustratorCompletion(visual,base);
                   const sources=state.image_preferences?.reuse_source_images===false?[]:collectOriginalSourceAssets(base);
