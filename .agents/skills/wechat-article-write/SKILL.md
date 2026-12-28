@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "6.6.0"
+  version: "6.7.0"
 ---
 
 # 微信公众号文章写作
@@ -28,7 +28,9 @@ Use installed native Skills and their project configuration, not substitute work
 
 Facts are reviewed against evidence, never by chasing legacy phrase coverage or generating aliases.
 After long research or visual work prefer a genuine fresh context at each supported checkpoint.
-For every generated image use the dispatched native_visual inputs and installed Baoyu workflow.
+Every new image uses the installed baoyu-infographic hand-drawn-edu.md template via native_visual.
+Provide only a short content description for covers and local illustrations. The lead uses draft.md
+verbatim. Do not expand into art direction or write a second prompt. Baoyu and Codex own the design.
 The first body image is a high-density whole-article infographic. Cover and local illustrations
 have different jobs. Main must inspect the actual image against the frozen article before acceptance.
 Run the emitted read_only_checks.preflight_argv before acknowledging layout.
