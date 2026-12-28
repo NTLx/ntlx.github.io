@@ -1,5 +1,5 @@
 import {test,expect,afterEach} from "bun:test";
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync,readdirSync} from "node:fs";
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync,readdirSync,realpathSync} from "node:fs";
 import {join,resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {spawnSync} from "node:child_process";
@@ -10,7 +10,8 @@ import {layoutIssues} from "../scripts/agent-review.mjs";
 import {prepareBodyPreview} from "../scripts/review-image.mjs";
 const roots=[],slug="2026-12-28-visual";
 function fixture(){
-  const root=mkdtempSync(join(tmpdir(),"visual64-"));roots.push(root);
+  // Canonicalize macOS /var -> /private/var so realpathSync path assertions match.
+  const root=realpathSync(mkdtempSync(join(tmpdir(),"visual64-")));roots.push(root);
   const base=join(root,slug);mkdirSync(base);
   const write=(f,s)=>writeFileSync(join(base,f),s);
   const run=(exe,file,...args)=>spawnSync(exe,[resolve(import.meta.dir,"..",file),...args],
