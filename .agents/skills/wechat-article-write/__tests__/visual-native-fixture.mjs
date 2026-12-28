@@ -13,6 +13,6 @@ export function nativeFixture(base,owner,image) {
   const target=join(base,image);
   const log=join(base,".native-logs","fixture.stdout");
   writeFileSync(log,JSON.stringify({savedImage:target,provider:"codex-cli",model:"fixture",prompt:"fixture "+owner}));
-  observeGeneration(base,"bun",["run",resolve(import.meta.dir,"../../baoyu-image-gen/scripts/main.ts"),"--promptfiles",prompt,"--image",target,"--json"])(log);
+  observeGeneration(base,"bun",["run",resolve(import.meta.dir,"../../baoyu-image-gen/scripts/main.ts"),"--promptfiles",prompt,"--image",target,...(owner==="cover"?["--ar","2.35:1"]:[]),"--json"])(log);
   return prompt;
 }

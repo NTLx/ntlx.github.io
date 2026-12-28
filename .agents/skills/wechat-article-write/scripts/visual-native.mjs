@@ -2,6 +2,8 @@
 import { existsSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
 import { resolve, relative, sep, dirname, basename } from "node:path";
 import { createHash } from "node:crypto";
+import { parseFrontmatter } from "./frontmatter-lib.mjs";
+import { matchesCoverAspect } from "./image-asset-lib.mjs";
 import { PROJECT_ROOT } from "./path-resolver.mjs";
 
 const repoRoot = () => resolve(process.env.PIPELINE_REPO_ROOT ?? PROJECT_ROOT);
@@ -17,6 +19,14 @@ function inputs(skill) {
   return [resolve(repoRoot(),".agents/skills",skill,"SKILL.md"),resolve(repoRoot(),".baoyu-skills",skill,"EXTEND.md")];
 }
 
+function coverAspect() {
+  const ratio=parseFrontmatter(readFileSync(inputs("baoyu-cover-image")[1],"utf8"))?.default_aspect;
+  const parts=/^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/u.exec(ratio);
+  if(!parts || !matchesCoverAspect(Number(parts[1])/Number(parts[2])))
+    throw Error("Check baoyu-cover-image EXTEND.md default_aspect against the 2.35:1 cover requirement before generation");
+  return ratio;
+}
+
 export function nativeVisual(base,skill) {
   if (!owners[skill]) return {};
   const files = [...inputs(skill),...inputs(backend)];
@@ -26,7 +36,7 @@ export function nativeVisual(base,skill) {
     read_first:files,
     work_dir:resolve(base,owners[skill]),
     instruction:"Invoke the installed owner. Load its own preferences and referenced templates before design. Save the full prompt in work_dir/prompts. Invoke the configured backend from project_root with the argv below, substituting absolute paths. Keep required native reference/aspect options. Inspect final bytes. Never fabricate missing artifacts.",
-    argv:["bun","run",resolve(import.meta.dir,"native-command.mjs"),relative(resolve(base,".."),base),"--","bun","run",cli(),"--promptfiles","<prompt.md>","--image","<final-raster>","--json"]
+    argv:["bun","run",resolve(import.meta.dir,"native-command.mjs"),relative(resolve(base,".."),base),"--","bun","run",cli(),"--promptfiles","<prompt.md>","--image","<final-raster>",...(skill==="baoyu-cover-image"?["--ar",coverAspect()]:[]),"--json"]
   }};
 }
 
@@ -63,6 +73,8 @@ export function observeGeneration(base,command,args) {
   const canonicalTargetDir=realpathSync(dirname(target)), canonicalTarget=resolve(canonicalTargetDir,basename(target));
   const skill=Object.keys(owners).find(k=>canonicalPrompt.startsWith(resolve(canonicalBase,owners[k],"prompts")+sep));
   if(!skill || !canonicalTarget.startsWith(canonicalBase+sep))throw Error("Use absolute post-local native prompt and image paths");
+  if(skill==="baoyu-cover-image" && (args.filter(a=>/^--ar(?:=|$)/u.test(a)).length!==1 || arg("--ar")!==coverAspect()))
+    throw Error("Use the current native_visual.argv with exactly one --ar matching the configured cover aspect");
   if(existsSync(target) && realpathSync(target)!==canonicalTarget)throw Error("Output must not be a symlink");
   const before=fingerprint(canonicalBase,skill,canonicalPrompt);
   if(!/\.(?:png|jpe?g|webp|gif)$/iu.test(target))throw Error("Select a raster output filename");

@@ -50,10 +50,14 @@ export function imageDimensions(path) {
   return null;
 }
 
+export function matchesCoverAspect(ratio) {
+  return Math.abs(ratio - 2.35) <= 0.03;
+}
+
 export function assertCoverPixelAspect(path) {
   const dimensions = imageDimensions(path);
   if (!dimensions || dimensions.width <= 0 || dimensions.height <= 0) throw new Error(`cover dimensions cannot be read for ${path}`);
   const actual = dimensions.width / dimensions.height;
-  if (Math.abs(actual - 2.35) > 0.03) throw new Error(`cover pixel aspect ratio must be 2.35:1 ±0.03; found ${dimensions.width}x${dimensions.height} (${actual.toFixed(4)}:1)`);
+  if (!matchesCoverAspect(actual)) throw new Error(`cover pixel aspect ratio must be 2.35:1 ±0.03; found ${dimensions.width}x${dimensions.height} (${actual.toFixed(4)}:1)`);
   return dimensions;
 }

@@ -434,7 +434,9 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
     ...(action.id==="visuals.infographic"?{prompt_review:"Separate capability, limitation and proposed mitigation. Label check/cross meanings explicitly. No success tick for a missing capability. Use short precise labels and check dense glyphs at actual size before acceptance."}:{}),
     ...(action.id==="build.layout"?{
       completion_wait:"Completion may run verification, push and deployment. If backgrounded, use the original job notification or status, never a blocking artifact wait or duplicate controller. The WeChat capsule is in controller state, not a standalone file.",
-      ...(channels?.includes("wechat")?{wechat_body_preview_argv:["bun","run",resolve(skillDir,"scripts/review-image.mjs"),basename(base),"--wechat-body"]}:{})
+      ...(channels?.includes("wechat")?{
+        wechat_body_review:"Before approval, run wechat_body_preview_argv and open processed previews, especially the lead at full size. Check labels and thin strokes. If unavailable, report local conversion as unverified. Never infer server pixels from upload success.",
+        wechat_body_preview_argv:["bun","run",resolve(skillDir,"scripts/review-image.mjs"),basename(base),"--wechat-body"]}:{})
     }:{}),
     ...nativeVisual(base,action.skill),
     ...(["draft.write","humanization.humanize","build.layout"].includes(action.id)?{
@@ -452,7 +454,7 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
     ...(action.id==="build.layout"&&cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts,total_repairs:cursor.recovery.total_repairs,progress:cursor.recovery.progress,repair_allowed:cursor.recovery.repair_allowed,issues:cursor.recovery.active?.issues??[],diagnostic:cursor.recovery.history.find(x=>x.failure_class===cursor.recovery.failure_class)?.diagnostic}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
     ...(action.id==="draft.write"||action.id==="humanization.editorial-review"?{
-      evidence_review:"Register quantitative claims, dates and comparisons with evidence before use. Verify the comparison set for superlatives. Omit incidental metrics. Verify subject, timing, qualifiers and units against cited evidence. Resolve REVIEW_REQUIRED by judgement. Do not generate aliases or run legacy coverage loops.",
+      evidence_review:"Register quantitative claims, dates and comparisons with evidence before use. Verify the comparison set for superlatives. Omit incidental metrics. Verify direction of change, subject, timing, qualifiers and units against cited evidence. Resolve REVIEW_REQUIRED by judgement. Do not routinely run the offline claim matcher or generate aliases.",
     }:{}),
     ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft --native-mode browser only for browser mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
     ...(resumed?{resume:"Existing task was already dispatched. Inspect existing output; reuse it if valid. Do not repeat an uncertain external effect. For WeChat, reconcile the existing draft before acknowledgement; if creation cannot be ruled out, stop."}:{}),
