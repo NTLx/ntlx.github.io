@@ -1,14 +1,10 @@
 # 图片策略
 
-Parent owns editorial review; native visual Skills own analysis, visual form, prompts and generation.
-The route determines execution order; project `.baoyu-skills/<skill>/EXTEND.md` is the canonical
-source of style, palette, language, backend, batch and other native defaults. Do not reimplement them.
-
 ## Native design and generation
 
-1. Work from the verified project root. For the current owner read native_visual.read_first (installed owner SKILL.md and its project EXTEND.md, then the backend's pair). Follow the native configuration lookup, confirmation rules and selected template/style/layout references. Do not inject a parent palette, tone, provider, model or generic prompt. Missing project inputs stop this action. An isolated reviewer may check results, but delegation does not substitute for native execution.
-2. Keep native working files under the supplied work_dir. Cover uses cover/prompts/; infographic uses infographic/analysis.md, infographic/structured-content.md and infographic/prompts/infographic.md; body uses imgs/outline.md and imgs/prompts/. Follow owner-specific filenames inside prompts/. Save each full prompt before generation. Compare it with the chosen native references and loaded preferences before dispatch.
-3. For each new raster use native_visual.argv from the project root, replacing the prompt and image placeholders with absolute paths. Cover argv already carries the installed default_aspect as --ar. Keep it exactly once. For other images, add the aspect and reference arguments required by their own native workflow. Use one saved prompt per call. The existing log wrapper calls the installed baoyu-image-gen CLI and records hashes of its inputs and output alongside private logs. Inspect the actual output. Never recreate a missing log by hand. Keep files until the owner is acknowledged. Evidence images are exempt from generation: retain the exact source or documented crop under material/ and copy those bytes into imgs/ before compression.
+1. For every new image, including cover, lead, body, auxiliary images and retries, use the installed `.agents/skills/baoyu-infographic/references/styles/hand-drawn-edu.md` verbatim. Read native_visual.read_first. This task-specific style supersedes conflicting palette, rendering, mood and style defaults. Do not inject a parent palette or mix templates. Keep native backend, aspect, language, reference handling, confirmations and serial execution.
+2. Use native_visual.argv. For a cover or local image save a short statement of the subject or relationship under work_dir/prompts/<name>.md and substitute its absolute path for <content.md>. No scene-by-scene instructions, layout, typography, negative prompts or second prompt expansion. The lead takes the entire frozen draft.md directly, never an outline or rewritten summary. The wrapper automatically saves the actual input under the owner's prompts/ before invoking Baoyu. Keep inputs and receipts private. Use the same content file on retry, never feed the assembled input back.
+3. Replace <final-raster> with the absolute target. Keep the emitted cover --ar once. Keep the emitted lead aspect. Supply the native aspect for body images as appropriate. Retain source images and direct evidence unchanged. Inspect the result. Do not synthesize logs.
 4. On timeout inspect target, native logs and known lock owner before retry. An exited process group does not prove the provider stopped. Do not delete shared locks automatically. Never resubmit uncertain generation blindly.
 
 ### Reuse only
@@ -33,12 +29,10 @@ Compression is downstream processing and does not weaken this generation seriali
 
 ## Native invocation details
 
-1. Cover — `baoyu-cover-image`: pass final draft and the project quick-mode request. Honor native project preferences; Skill chooses type and rendering.
+1. Cover — `baoyu-cover-image`: pass final draft and the project quick-mode request. Convey the topic only, with no cover text.
    Normalize selected output to exactly one root `cover.png` / `cover.jpg`. Do not change frozen draft.coverImage; actual root cover is authoritative in Step 5. Inspect and finish
    owner-local retry before moving to the next raster owner.
-2. Lead — `baoyu-infographic`: lead infographic only, using `draft.md` and relevant semantic
-   context from `understanding-brief.md`; pass `--no-confirm`. Native Skill owns
-   layout and prompt. Integrate chosen raster as `imgs/00-infographic-core-summary.*`, first body
+2. Lead — `baoyu-infographic`: use the complete frozen draft with the shared style. Pass `--no-confirm` to the owner. No separate analysis.md or structured-content.md is required. Integrate chosen raster as `imgs/00-infographic-core-summary.*`, first body
    image after opening prose and before first substantive H2.
    Treat this as a stand-alone high-density visual explanation of the entire article. Start from the
    strongest conclusion and connect the underlying mechanism, evidence, decision implications and
@@ -55,7 +49,7 @@ Compression is downstream processing and does not weaken this generation seriali
    its own density/outline using its `Purpose` field per figure to explain why an additional generated
    image adds clarity beyond the original figures and lead. Cover and lead fulfil their own contract independently.
    Main must execute its current `SKILL.md` workflow as the authority for body illustration analysis, native
-   outline/prompt records, generation and insertion. Do not restate or replace its density/image-count semantics.
+   outline, generation and insertion. Record hand-drawn-edu and its native palette in the outline for generated art. Do not restate or replace its density/image-count semantics.
    Main must not select density, invent a substitute `imgs/outline.md`, override image count or
    invent a zero-image exception. Cover and lead do not count as body illustrations.
 
@@ -78,7 +72,7 @@ Source evidence is never regenerated or restyled to fit the design.
 
 When WeChat is requested, prefer retaining the original PNG rather than adding a lossy intermediate for blog size. Run the build.layout wechat_body_preview_argv (review-image.mjs SLUG --wechat-body) using the installed baoyu-post-to-wechat script dependencies. It invokes the same processor locally on the final body rasters. Inspect the returned file paths, especially dense text. This is neither an upload receipt nor proof of server pixels. If dependencies are unavailable, report preview as unverified. Keep previews private and never swap them into the approved article.
 
-Before generation distinguish capability, limitation and mitigation in the native structured content. Label positive and negative icons. Preserve technical meaning, simplify dense wording where accurate and inspect complex characters at full resolution.
+At review, check that capabilities and limitations are not confused and that dense lettering is legible.
 
 ## Final raster review and compression
 
@@ -89,8 +83,9 @@ placeholder thumbnail, MIME or filename. Use `bun run .agents/skills/wechat-arti
 use `--crop left,top,width,height` for original pixel detail, or the native original viewer. Preview generation
 is not semantic review; if necessary detail cannot be inspected, BLOCKED. Identical source SHA-256 may reuse
 a prior inspection for the same purpose; changed bytes need fresh review. Private `.review-previews/` never enters hosting or output.
-检查 semantic match、中文文字、可读性（尤其典型微信正文宽度）、构图、裁切、虚构元素、明显生成瑕疵、
-native style coherence 和实际解释价值。证据原图以真实性为先；核心证据不清楚则更换或放弃。
+按原文核对图中参数、数字方向和限定条件（如“可能下降”不能改成“可提升”）。手机正文宽度下应能读懂主结论；过密或失真时只反馈具体问题给原技能重试，首图仍传全文。
+检查 semantic match、中文文字、可读性、构图、裁切、虚构元素、明显生成瑕疵、
+hand-drawn-edu style coherence 和实际解释价值。证据原图以真实性为先；核心证据不清楚则更换或放弃。
 文字错误和 tone deviations 交回同一 owner 定点重生，附具体问题与原生配置；禁止程序化
 paint-over 或绕过 owner 调用 backend。
 
@@ -126,7 +121,7 @@ Specialist auxiliary，排除在 hosting 和业务状态外。
 
 ## Execution economy
 
-在原生 Skill 允许时，使用已保存的 prompt 文件逐张串行生成、逐张检查；不直接调用后端替代 owner，不为批处理修改原生策略。优先 native JSON 回执，长 prompt、完整日志写入私有工作区，默认只返回产物路径、成功/失败及相关诊断。
+用原生封装命令逐张生成和检查。只回传文件路径与必要诊断。
 使用 `bun run .agents/skills/wechat-article-write/scripts/review-image.mjs <date-slug> --all-final` 批量准备最终图像的精确字节预览索引；逐张打开并审核，必要时原始像素裁剪。不把预览索引当作审核证明。
 
 ### Layered review

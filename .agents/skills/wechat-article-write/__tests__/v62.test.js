@@ -1,5 +1,5 @@
 import {test,expect} from "bun:test";
-import {mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, realpathSync} from "node:fs";
+import {readFileSync,mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, realpathSync} from "node:fs";
 import {join,resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {spawnSync} from "node:child_process";
@@ -16,10 +16,11 @@ test("native generation accepts aliased parent, canonical receipt and subsequent
     mkdirSync(join(dir,".native-logs"));
     const prompt=join(alias,"cover/prompts/p.md"), target=join(alias,"cover.png");
     writeFileSync(prompt,"fixture");
-    const finish=observeGeneration(base,"bun",["run",resolve(import.meta.dir,"../../baoyu-image-gen/scripts/main.ts"),"--promptfiles",prompt,"--image",target,"--ar","2.35:1","--json"]);
+    const args=["run",resolve(import.meta.dir,"../../baoyu-image-gen/scripts/main.ts"),"--promptfiles",prompt,"--image",target,"--ar","2.35:1","--json"];
+    const finish=observeGeneration(base,"bun",args);
     writeFileSync(target,"generated");
     const log=join(dir,"result");
-    writeFileSync(log,JSON.stringify({savedImage:realpathSync(target),provider:"codex-cli",prompt:"fixture"}));
+    writeFileSync(log,JSON.stringify({savedImage:realpathSync(target),provider:"codex-cli",prompt:readFileSync(args[3],"utf8").slice(0,200)}));
     finish(log);
     verifyGeneration(base,"baoyu-cover-image","cover.png");
   } finally {rmSync(dir,{recursive:true,force:true});}

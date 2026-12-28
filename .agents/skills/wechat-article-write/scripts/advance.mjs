@@ -431,7 +431,6 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
   return {status:"ACTION_REQUIRED",stage:stage.id,action:{
     id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),workdir:repoRoot(),controller:resolve(skillDir,"scripts","advance.mjs"),skill_dir:skillDir,kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
     task:action.task,
-    ...(action.id==="visuals.infographic"?{prompt_review:"Separate capability, limitation and proposed mitigation. Label check/cross meanings explicitly. No success tick for a missing capability. Use short precise labels and check dense glyphs at actual size before acceptance."}:{}),
     ...(action.id==="build.layout"?{
       completion_wait:"Completion may run verification, push and deployment. If backgrounded, use the original job notification or status, never a blocking artifact wait or duplicate controller. The WeChat capsule is in controller state, not a standalone file.",
       ...(channels?.includes("wechat")?{
@@ -761,7 +760,7 @@ async function main(o){
                 const visual=readFileSync(resolve(base,"visual-draft.md"),"utf8");
                 const [lead,...body]=validateLeadPlacement(readFileSync(resolve(base,"draft.md"),"utf8"),visual);
                 if(a.id!=="visuals.illustrate" || c.legacyLeadSha!==sha256File(resolve(base,lead.src)))
-                  verifyGeneration(base,"baoyu-infographic",lead.src);
+                  verifyGeneration(base,"baoyu-infographic",lead.src,[],a.id==="visuals.illustrate");
                 if(a.id==="visuals.illustrate"){
                   validateIllustratorCompletion(visual,base);
                   const sources=state.image_preferences?.reuse_source_images===false?[]:collectOriginalSourceAssets(base);
