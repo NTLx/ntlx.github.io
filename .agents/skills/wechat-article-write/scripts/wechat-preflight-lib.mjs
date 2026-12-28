@@ -37,8 +37,23 @@ export function assertHtmlAttributeSyntax(html) {
   if (/<img\b/iu.test(withoutTags)) throw Error("malformed <img> tag");
 }
 
+/**
+ * WeChat's rich-text editor rewrites native <ul>/<ol>/<li> markup: whitespace
+ * between <li> tags becomes stray empty list items, and block children such as
+ * <section> (or <p> in practice) split each item into extra lines. Render list
+ * items as section/flex paragraph blocks with <p> content instead (the pattern
+ * already verified across previously published articles).
+ */
+export function findWechatListIssues(html) {
+  const source = String(html ?? "");
+  if (/<(?:ul|ol|li)\b/iu.test(source)) {
+    return ["wechat list compatibility: native <ul>/<ol>/<li> is rewritten by the WeChat editor (stray empty bullets/numbers and split lines); render list items as section/flex paragraph blocks with <p> content instead"];
+  }
+  return [];
+}
+
 export function assertPublishableHtml(html, authorProfile) {
-  const errors = [...assertNoAuthorPlaceholders(html), ...assertCanonicalSignature(html, authorProfile)];
+  const errors = [...assertNoAuthorPlaceholders(html), ...assertCanonicalSignature(html, authorProfile), ...findWechatListIssues(html)];
   if (errors.length) throw Error(errors.join("; "));
   assertHtmlAttributeSyntax(html);
 }

@@ -103,6 +103,14 @@ including period words and punctuation, against rendered labels, values, orderin
 REVIEW_REQUIRED lists table locations even if all values appear. Matching values cannot prove correct
 binding. Fix swaps or omissions before acknowledging. Verify mobile readability separately.
 
+**WeChat list DOM compatibility**: avoid native `<ul>`/`<ol>`/`<li>` tags in WeChat HTML entirely.
+The WeChat rich-text editor rewrites list markup: whitespace between `<li>` tags becomes stray empty
+bullet/number items, and block content inside `<li>` (including `<section>` and `<p>`) splits each
+item across extra lines. Render list items as `section/flex` paragraph blocks — a marker span (dot or
+numbered pill) plus a `<p>` content paragraph — the pattern already verified across previously
+published articles. `preflight-layout.mjs` enforces this via `findWechatListIssues` inside
+`assertPublishableHtml`.
+
 Before --complete run the native validator, generate its preview and run
 `bun run .agents/skills/wechat-article-write/scripts/preflight-layout.mjs <date-slug>`.
 Fix reported layout problems together. This parent preflight cannot spend a repair or authorize

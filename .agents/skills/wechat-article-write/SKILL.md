@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "6.4.0"
+  version: "6.5.0"
 ---
 
 # 微信公众号文章写作
