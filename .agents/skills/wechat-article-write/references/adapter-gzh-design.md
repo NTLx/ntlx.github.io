@@ -99,6 +99,13 @@ including period words and punctuation, against rendered labels, values, orderin
 REVIEW_REQUIRED lists table locations even if all values appear. Matching values cannot prove correct
 binding. Fix swaps or omissions before acknowledging. Verify mobile readability separately.
 
+Before --complete run the native validator, generate its preview and run
+`bun run .agents/skills/wechat-article-write/scripts/preflight-layout.mjs <date-slug>`.
+Fix reported layout problems together. This parent preflight cannot spend a repair or authorize
+delivery. Use the emitted canonical_signature verbatim, including terminal punctuation.
+Render visible paragraph and list text from display_text. markdown_text retains inline delimiters.
+Preserve actual backticks inside literal code. Never print Markdown delimiters as HTML text.
+
 Optional read-only mobile viewport check on the generated native preview (uses Chrome DevTools
 `Emulation.setDeviceMetricsOverride` for a true 375/390 CSS px viewport, not the outer window size):
 

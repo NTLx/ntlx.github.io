@@ -29,26 +29,26 @@ const parser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]).use(r
 // does not swallow the trailing `）`.
 const URL_RE = /https?:\/\/[^\s)\]>"'\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/giu;
 
-function inlineText(node, urls = []) {
+function inlineText(node, urls = [], display = false) {
   if (!node) return "";
   if (node.type === "text") {
     for (const match of String(node.value ?? "").matchAll(URL_RE)) urls.push(match[0]);
     return String(node.value ?? "");
   }
-  if (node.type === "inlineCode") return "`" + String(node.value ?? "") + "`";
+  if (node.type === "inlineCode") return display ? String(node.value ?? "") : "`" + String(node.value ?? "") + "`";
   if (node.type === "break") return "\n";
   if (node.type === "image") {
     if (node.url) urls.push(node.url);
     return `![${node.alt ?? ""}](${node.url ?? ""})`;
   }
   if (node.type === "link") {
-    const label = (node.children ?? []).map((child) => inlineText(child, urls)).join("");
+    const label = (node.children ?? []).map((child) => inlineText(child, urls, display)).join("");
     if (node.url) urls.push(node.url);
     // Normalized wechat source has no ordinary Markdown links, but keep a stable
     // literal form if a link survives so the block text is still exact.
     return label === node.url ? node.url : `${label}（链接：${node.url}）`;
   }
-  if (node.children) return node.children.map((child) => inlineText(child, urls)).join("");
+  if (node.children) return node.children.map((child) => inlineText(child, urls, display)).join("");
   return "";
 }
 
@@ -116,7 +116,8 @@ function childBlocks(node) {
       const urls = visibleUrls(item);
       return {
         type: "list_item",
-        text,
+        text, markdown_text:text,
+        display_text:(item.children ?? []).map(child=>inlineText(child,[],true)).join("\n"),
         urls,
         hard_breaks: hasHardBreak(item),
         lines: lineRange(item),
@@ -158,7 +159,7 @@ export function buildWechatContentBlocks(markdown, { includeLines = true } = {})
         section: sectionHeading,
         type: "heading",
         depth: level,
-        text: sectionHeading,
+        text: sectionHeading, markdown_text:sectionHeading, display_text:inlineText(node,[],true),
         urls: [],
         hard_breaks: false,
         ...(includeLines ? { lines: lineRange(node) } : {}),
@@ -194,6 +195,9 @@ export function buildWechatContentBlocks(markdown, { includeLines = true } = {})
     if (node.type === "table") {
       block.rows = (node.children ?? []).map((row) => (row.children ?? []).map((cell) => inlineText(cell)));
     }
+    block.markdown_text=block.text;
+    block.display_text=block.items ? block.items.map(item=>item.display_text).join("\n")
+      : node.type==="code" ? block.code : inlineText(node,[],true);
     blocks.push(block);
   }
   return { blocks, section_count: Math.max(0, currentSection + 1) };

@@ -4,25 +4,12 @@ Parent owns editorial review; native visual Skills own analysis, visual form, pr
 The route determines execution order; project `.baoyu-skills/<skill>/EXTEND.md` is the canonical
 source of style, palette, language, backend, batch and other native defaults. Do not reimplement them.
 
-## Project-wide generated-image tone
+## Native design and generation
 
-Every generated raster MUST inherit this requirement:
-
-> 明亮、鲜艳、高饱和、高对比；背景干净，边缘清晰，情绪温暖积极。
-
-Canonical prompt form:
-
-> Bright, vivid, high-saturation and high-contrast visual language; clean uncluttered backgrounds;
-> crisp, well-defined edges and shapes; warm and positive emotional tone.
-
-This is an art-direction overlay, not a replacement for the owning Skill's style, palette, layout,
-type, composition, or semantic judgement. Main passes it as an explicit requirement whenever it
-invokes a visual owner. Reused source figures, screenshots and original evidence images are
-never regenerated or restyled to match it.
-
-Precedence: factual/evidence fidelity → semantic clarity → rendered text readability → owning Skill's
-structural visual judgement → configured style/palette → project-wide tone → decoration.
-Lower saturation where necessary for readability.
+1. Work from the verified project root. For the current owner read native_visual.read_first (installed owner SKILL.md and its project EXTEND.md, then the backend's pair). Follow the native configuration lookup, confirmation rules and selected template/style/layout references. Do not inject a parent palette, tone, provider, model or generic prompt. Missing project inputs stop this action. An isolated reviewer may check results, but delegation does not substitute for native execution.
+2. Keep native working files under the supplied work_dir. Cover uses cover/prompts/; infographic uses infographic/analysis.md, infographic/structured-content.md and infographic/prompts/infographic.md; body uses imgs/outline.md and imgs/prompts/. Follow owner-specific filenames inside prompts/. Save each full prompt before generation. Compare it with the chosen native references and loaded preferences before dispatch.
+3. For each new raster use native_visual.argv from the project root, replacing the prompt and image placeholders with absolute paths. Add native aspect and reference arguments when required. Use one saved prompt per call. The existing log wrapper calls the installed baoyu-image-gen CLI and records hashes of its inputs and output alongside private logs. Inspect the actual output. Never recreate a missing log by hand. Keep files until the owner is acknowledged. Evidence images are exempt from generation: retain the exact source or documented crop under material/ and copy those bytes into imgs/ before compression.
+4. On timeout inspect target, native logs and known lock owner before retry. An exited process group does not prove the provider stopped. Do not delete shared locks automatically. Never resubmit uncertain generation blindly.
 
 ## Global raster generation serialization
 
@@ -40,15 +27,22 @@ Compression is downstream processing and does not weaken this generation seriali
 
 ## Native invocation details
 
-1. Cover — `baoyu-cover-image`: pass final draft, quick mode and canonical tone. Honor its project
-   configuration (aspect 2.35:1, text none, language and visual defaults); Skill chooses type and rendering.
+1. Cover — `baoyu-cover-image`: pass final draft and the project quick-mode request. Honor native project preferences; Skill chooses type and rendering.
    Normalize selected output to exactly one root `cover.png` / `cover.jpg`. Do not change frozen draft.coverImage; actual root cover is authoritative in Step 5. Inspect and finish
    owner-local retry before moving to the next raster owner.
 2. Lead — `baoyu-infographic`: lead infographic only, using `draft.md` and relevant semantic
-   context from `understanding-brief.md`; pass `--no-confirm` and canonical tone. Native Skill owns
+   context from `understanding-brief.md`; pass `--no-confirm`. Native Skill owns
    layout and prompt. Integrate chosen raster as `imgs/00-infographic-core-summary.*`, first body
-   image after opening prose and before first substantive H2. Finish any infographic regeneration before invoking the body illustrator.
-3. Body — `baoyu-article-illustrator`: pass `visual-draft.md`, `直接生成`, canonical tone, and
+   image after opening prose and before first substantive H2.
+   Treat this as a stand-alone high-density visual explanation of the entire article. Start from the
+   strongest conclusion and connect the underlying mechanism, evidence, decision implications and
+   important limits as applicable. Use labels, units, contrasts and relationships grounded in the
+   frozen draft. A tutorial may need a decision path; an interview may need a synthesis across themes.
+   Inspect at phone width. A reader should recover the central reasoning without reading the article.
+   Reject decorative posters, contents lists, isolated examples, unsupported precision and tiny type.
+   Improve hierarchy or remove low-value decoration before sacrificing meaningful content.
+   Body images explain a specific local point. Never count the cover or lead as such. Finish any infographic regeneration before invoking the body illustrator.
+3. Body — `baoyu-article-illustrator`: pass `visual-draft.md`, `直接生成` and
    relevant semantics/evidence; **also pass the user's explicit preference for reusing readable original
    source figures (`优先复用可读原图`)**, `original_source_assets` from the task payload, which claims
    each source figure supports, and which claims are not yet visually explained. Preserve existing lead,
@@ -83,9 +77,12 @@ use `--crop left,top,width,height` for original pixel detail, or the native orig
 is not semantic review; if necessary detail cannot be inspected, BLOCKED. Identical source SHA-256 may reuse
 a prior inspection for the same purpose; changed bytes need fresh review. Private `.review-previews/` never enters hosting or output.
 检查 semantic match、中文文字、可读性（尤其典型微信正文宽度）、构图、裁切、虚构元素、明显生成瑕疵、
-project-wide tone coherence 和实际解释价值。证据原图以真实性为先；核心证据不清楚则更换或放弃。
-文字错误和 tone deviations 交回同一 owner 定点重生，附具体问题与 canonical tone；禁止程序化
+native style coherence 和实际解释价值。证据原图以真实性为先；核心证据不清楚则更换或放弃。
+文字错误和 tone deviations 交回同一 owner 定点重生，附具体问题与原生配置；禁止程序化
 paint-over 或绕过 owner 调用 backend。
+
+Protect the root cover. For distinct body outputs use native --keep; -o alone can move the original.
+Check the final mapping and preserve backups outside the published set.
 
 The `visuals.compress` task payload includes `compression_assessment` computed from actual bytes, dimensions,
 format and alpha channel for every referenced raster plus the root cover, with per-file `recommended_action`
@@ -116,7 +113,7 @@ Specialist auxiliary，排除在 hosting 和业务状态外。
 
 ## Execution economy
 
-在原生 Skill 允许时，使用已保存的 prompt 文件和 native batch（单 worker，仍遵守 generation_batch_size: 1 及逐图检查要求）；不直接调用后端替代 owner，不为批处理修改原生策略。优先 native JSON 回执，长 prompt、完整日志写入私有工作区，默认只返回产物路径、成功/失败及相关诊断。
+在原生 Skill 允许时，使用已保存的 prompt 文件逐张串行生成、逐张检查；不直接调用后端替代 owner，不为批处理修改原生策略。优先 native JSON 回执，长 prompt、完整日志写入私有工作区，默认只返回产物路径、成功/失败及相关诊断。
 使用 `bun run .agents/skills/wechat-article-write/scripts/review-image.mjs <date-slug> --all-final` 批量准备最终图像的精确字节预览索引；逐张打开并审核，必要时原始像素裁剪。不把预览索引当作审核证明。
 
 ### Layered review

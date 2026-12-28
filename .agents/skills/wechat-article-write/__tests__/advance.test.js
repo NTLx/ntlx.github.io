@@ -4,6 +4,7 @@ import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
+import {nativeFixture} from "./visual-native-fixture.mjs";
 import sharp from "sharp";
 import {step4Identity,writePreparedArtifactManifest,writeFinalizedArtifactManifest} from "../scripts/artifact-integrity-lib.mjs";
 
@@ -155,9 +156,14 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     const cover=action(f.run("--through","visuals"),"visuals.cover");
     expect(readFileSync(join(f.dir,"visual-draft.md"),"utf8")).toBe(draft);
     blocked(f.run("--skip",cover.action.token));blocked(f.ack(cover));
-    await raster(f.dir,"cover.png");const lead=action(f.ack(cover),"visuals.infographic");
+    await raster(f.dir,"cover.png");
+    expect(cover.action.native_visual.read_first).toHaveLength(4);
+    expect(blocked(f.ack(cover)).error).toContain("Missing native generation");
+    nativeFixture(f.dir,"cover","cover.png");
+    const lead=action(f.ack(cover),"visuals.infographic");
     mkdirSync(join(f.dir,"imgs"),{recursive:true});await raster(f.dir,"imgs/00-infographic-core-summary.png");
     f.write("visual-draft.md",draft.replace("## 机制","![导读](imgs/00-infographic-core-summary.png)\n\n## 机制"));
+    nativeFixture(f.dir,"infographic","imgs/00-infographic-core-summary.png");
     const illustrate=action(f.ack(lead),"visuals.illustrate");
     f.write("imgs/outline.md","bad outline");
     const failure=blocked(f.ack(illustrate));
@@ -168,6 +174,7 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     await raster(f.dir,"imgs/mechanism.png");
     f.write("visual-draft.md",readFileSync(join(f.dir,"visual-draft.md"),"utf8")+"\n![机制](imgs/mechanism.png)\n");
     f.write("imgs/outline.md","---\ntype: flowchart\ndensity: minimal\nstyle: notion\npalette: macaron\nimage_count: 1\n---\n\n## Illustration 1\n**Position**: 机制\n**Purpose**: explain\n**Visual Content**: mechanism\n**Filename**: mechanism.png\n");
+    nativeFixture(f.dir,"imgs","imgs/mechanism.png");
     const compress=action(f.ack(repair),"visuals.compress");
     expect(compress.action.skippable).toBe(true);
     const stop=f.run("--skip",compress.action.token,"--through","visuals");expect(stop.status,JSON.stringify(stop)).toBe("STOPPED");
