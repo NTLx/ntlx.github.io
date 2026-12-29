@@ -25,6 +25,9 @@ Thumbs.db
 *.swp
 *.swo
 
+# WorkBuddy local state and workspace memory
+.workbuddy/
+
 # Pipeline intermediates
 posts/
 
