@@ -3,6 +3,7 @@ $schema: starlight
 title: 模型定了单价，账单怎么涨还看 harness
 description: OpenRouter 成本榜显示换模型可差约 55 倍，同模型跨 Agent 也能差约 4 倍。结合缓存费率、长上下文分档与 Ori 配置证据，看 harness 怎样改写会话账单。
 date: 2026-12-29
+updated: 2026-12-29
 category: ai-coding
 primarySourceUrls: ["https://openrouter.ai/blog/insights/ai-coding-agents/"]
 ---
@@ -13,13 +14,14 @@ primarySourceUrls: ["https://openrouter.ai/blog/insights/ai-coding-agents/"]
 
 原文统计的是 2026 年 10 月 4 日到 11 月 2 日这 30 天的流量。我在 12 月 29 日把原文表格逐项重算了一遍，又拉取当天的 models API、缓存文档和数据集接口说明做了核对。我的读后判断是：原文把“模型单价对账单的影响大”证明得很扎实，但“harness 对成本影响小”这个推论被中位数、单价表和轮数分桶一起美化了。对真正要给团队选工具的人来说，被抹平的那部分恰恰是账单失控的地方。
 
-![模型定单价，harness 影响账单结构：核心判断、证据与边界总览](https://cdn.jsdelivr.net/gh/NTLx/Pic@master/wechat-articles/2026-12-29-openrouter-agent-cost-cache-tier-img-00-infographic-core-summary.png)
+
+![模型定单价，harness 影响账单结构：核心判断、证据与边界总览](https://gcore.jsdelivr.net/gh/NTLx/Pic@1f04ae7989ff4f482733ca75bbad134563295dd0/wechat-articles/2026-12-29-openrouter-agent-cost-cache-tier-codex-img-00-infographic-core-summary.png)
 
 ## 先认下原文算对的那笔账
 
 OpenRouter 这次同时排了两样东西：开发者把多少 token 跑在哪些 CLI agent 上，以及这些会话花多少钱。先看用量榜：Claude Code 在专用编码 Agent 里排第一，30 天跑了 44.69 万亿（trillion）tokens，占全部 CLI-agent token 的 22.3%，比上一个 30 天增长 74%。放到全部 CLI agent 里，排在它前面的只有 Hermes Agent 这个通用 Agent，52.54 万亿 tokens，占 26.3%，但 Hermes 官方定位是带跨会话记忆、40 多个工具和浏览器自动化能力的全能助手，它的 token 不能全算作写代码。两者加起来吃掉了 CLI 流量的 48.6%。专用编码 Agent 的第二到第七名依次是 Kilo Code（23.59T）、pi（16.58T）、Codex（13.20T）、Cline（11.13T，环比下降 37%，是前 10 个 CLI agent 里唯一负增长的）、omp（9.35T）和 OpenHands（2.91T）。
 
-![OpenRouter 原图：30 天 CLI agent token 量排名与环比（CC BY 4.0）](https://cdn.jsdelivr.net/gh/NTLx/Pic@master/wechat-articles/2026-12-29-openrouter-agent-cost-cache-tier-img-01-original-cli-token-volume.png)
+![OpenRouter 原图：30 天 CLI agent token 量排名与环比（CC BY 4.0）](https://gcore.jsdelivr.net/gh/NTLx/Pic@1f04ae7989ff4f482733ca75bbad134563295dd0/wechat-articles/2026-12-29-openrouter-agent-cost-cache-tier-codex-img-01-original-cli-token-volume.png)
 
 成本这边，原文的核心证据确实是硬碰硬的：模型标价差摆在那里。在 10 到 49 轮的会话里，Claude Code 配 GPT-6 Luna 中位只要 $0.024，换到 Claude Opus 5.5 变成 $1.331；拉长到 50 轮以上，Claude Opus 5.5 的中位成本在 Claude Code 是 $8.489、Hermes Agent 是 $8.402、Kilo Code 是 $8.977，而 GPT-6 Luna 在四个 Agent 里全部守在 $0.200 到 $0.262 之间。两个模型的价差有一个数量级以上，不管套在哪家的外壳上，账单都差出一个数量级。
 
@@ -29,7 +31,7 @@ OpenRouter 这次同时排了两样东西：开发者把多少 token 跑在哪�
 
 把原文那张 10 个模型 × 4 个 Agent 的成本表逐行重算“最贵除以最便宜”，画面就没有 FAQ 里那么整齐了。10 行里确实有 9 行的最高与最低相差不到 2 倍，比值的中位数约为 1.51 倍——原文“换 Agent 通常改不了两倍以内”的说法，在这批中位数上基本站得住。但只要落到具体模型上，分布立刻拉出尾巴：GPT-6 Luna 那行最高最低只差 1.48 倍，Claude Haiku 5.5 那行却差出 4.07 倍；即便拿 Kilo Code 跟原文的主角 Claude Code 比，Haiku 上也是 $0.118 对 $0.043，差 2.74 倍。
 
-![OpenRouter 原图：同模型下四个 Agent 的 10–49 轮会话中位成本（对数轴，CC BY 4.0）](https://cdn.jsdelivr.net/gh/NTLx/Pic@master/wechat-articles/2026-12-29-openrouter-agent-cost-cache-tier-img-02-original-session-cost-by-model.png)
+![OpenRouter 原图：同模型下四个 Agent 的 10–49 轮会话中位成本（对数轴，CC BY 4.0）](https://gcore.jsdelivr.net/gh/NTLx/Pic@1f04ae7989ff4f482733ca75bbad134563295dd0/wechat-articles/2026-12-29-openrouter-agent-cost-cache-tier-codex-img-02-original-session-cost-by-model.png)
 
 比极值更重要的是排名顺序本身不稳定。如果不同 harness 只是系统提示词长短不同、各自多收一笔固定的“管理费”，那么一个 Agent 在便宜模型上省钱，换个贵模型也应该大致保持同一个省钱系数。原文表格给出的却是交叉换位：
 
@@ -56,7 +58,7 @@ OpenRouter 这次同时排了两样东西：开发者把多少 token 跑在哪�
 
 这些机制单独任何一条都不稀奇。本站刚发过一篇 [OpenRouter 的 Agent 历史裁剪回放](https://ntlx.github.io/articles/agent-tool-output-cache-cost)，那篇回放实验里每次请求滑动重剪旧工具输出，输入 token 明明少了 60%，账单却变成稳定前缀方案的 3.1 倍，原因正是缓存前缀被破坏。把那个结论挪到这次榜单上，含义更进了一步：中位会话成本 $0.118 和 $0.029 之间的差距，未必是谁家的模型更贵，也可能是两套外壳把同一段上下文切成了完全不同的缓存命中形态。公开数据没有给出每个 cell 的缓存命中率，所以 Kilo 的 4 倍具体由哪几项构成，我们只能列为待检验的解释，不能替它下定论；但缓存费率结构完全有能力装下这种量级的差异。
 
-![缓存 TTL 与前缀稳定机制：连续命中与超 5 分钟过期的账单分叉](https://cdn.jsdelivr.net/gh/NTLx/Pic@master/wechat-articles/2026-12-29-openrouter-agent-cost-cache-tier-img-03-flowchart-cache-ttl-rewrite.png)
+![缓存 TTL 与前缀稳定机制：连续命中与超 5 分钟过期的账单分叉](https://gcore.jsdelivr.net/gh/NTLx/Pic@1f04ae7989ff4f482733ca75bbad134563295dd0/wechat-articles/2026-12-29-openrouter-agent-cost-cache-tier-codex-img-03-flowchart-cache-ttl-rewrite.png)
 
 还有一条原文完全没提的价格规则：按上下文长度跳档。12 月 29 日的 models API 里，Claude Haiku 5.5 的基础输入价是 $0.10、缓存读取是 $0.01，但它的 `pricing.overrides` 字段写着当 prompt 达到 10 万 tokens 时，输入价变成 $0.50（基础价的 5 倍），缓存读取也变成 $0.05。GPT-6 Luna 也有类似分档，prompt 达到 27.2 万 tokens 后输入价从 $0.10 翻到 $0.20。而 session-cost 数据集按什么分桶？按对话轮数分：1 轮、2 到 9 轮、10 到 49 轮、50 轮以上。同样落在 10 到 49 轮桶里的两段会话，有人只改了三个小函数，有人一口气读进大量代码文件、把单请求 prompt 推过 10 万 tokens 档位，却会被放进同一个桶里，最后只报一个美元中位数。轮数根本挡不住上下文体积触发的价格跳档。
 
