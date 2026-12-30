@@ -13,6 +13,7 @@ import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "
 import { validateLedgerStructure } from "./ledger-structure.mjs";
 import { nativeVisual, verifyGeneration } from "./visual-native.mjs";
 import { getWechatAuthorProfile } from "./config-lib.mjs";
+import { blogPreflight } from "./blog-git-lib.mjs";
 import { reviewTask } from "./agent-review.mjs";
 import { resolveUpdateTarget, buildUpdateIdentity, updateIdentityProblem, existingArtifactMismatch } from "./same-source-lib.mjs";
 import { extractPrimarySourceUrlsFromMaterials, parsePrimarySourceUrlsFrontmatter, normalizeSourceUrlSet } from "./source-provenance-lib.mjs";
@@ -432,9 +433,9 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
     id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),workdir:repoRoot(),controller:resolve(skillDir,"scripts","advance.mjs"),skill_dir:skillDir,kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
     task:action.task,
     ...(action.id==="build.layout"?{
-      completion_wait:"Completion may run verification, push and deployment. If backgrounded, use the original job notification or status, never a blocking artifact wait or duplicate controller. The WeChat capsule is in controller state, not a standalone file.",
+      completion_wait:"Allow several minutes for completion (verification, push and deployment). If backgrounded, use the original job notification or status, never a blocking artifact wait or duplicate controller. The WeChat capsule is in controller state, not a standalone file.",
       ...(channels?.includes("wechat")?{
-        wechat_body_review:"Before approval, run wechat_body_preview_argv and open processed previews, especially the lead at full size. Check labels and thin strokes. If unavailable, report local conversion as unverified. Never infer server pixels from upload success.",
+        wechat_body_review:"Before approval, run wechat_body_preview_argv and open processed previews, especially the lead at full size. Check dates against frozen text, phone readability and thin strokes. For animated originals verify the static fallback still conveys the claim. If unavailable, report local conversion as unverified. Never infer server pixels from upload success.",
         wechat_body_preview_argv:["bun","run",resolve(skillDir,"scripts/review-image.mjs"),basename(base),"--wechat-body"]}:{})
     }:{}),
     ...nativeVisual(base,action.skill),
@@ -462,7 +463,12 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
       original_source_assets:collectOriginalSourceAssets(base),
       reuse_guidance:"Project default is to prefer readable original evidence figures when they explain the claim (pass their paths and what each explains to native baoyu-article-illustrator). When action.explicit_user_preferences.reuse_source_images is present, that explicit user choice overrides the project default (e.g. false = do not force source-image reuse). Never select density yourself or override image_count. Generate new body images only for explanation gaps.",
     }:{}),
+    ...(action.id==="research.understand"?{
+      ledger_hint:"Use unique uppercase IDs like [F31] (digits only after F). Keep unused research in materials. Preserve attribution, units, dates and qualifiers.",
+    }:{}),
     ...(action.id==="research.collect"?{
+      ...blogPreflight(repoRoot(),channels),
+      research_scope:"Read the primary source directly. Target background sections to unresolved claims. Return file paths, precise locators and gaps, not document dumps.",
       material_paths:{
         repo_root:repoRoot(), post_dir:base, material_dir:resolve(base,"material"),
         path_conventions:{

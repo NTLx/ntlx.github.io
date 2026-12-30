@@ -54,6 +54,14 @@ export function requireClean(root,allowedTarget=null){
   const other=r.stdout.split("\0").filter(Boolean).filter(row=>!allowedTarget||!["?? "+allowedTarget," M "+allowedTarget].includes(row));
   if(other.length)throw Error("unrelated worktree/index changes: "+other.slice(0,6).join("; "));
 }
+// Advisory only. Publication still checks under the repository lock.
+export function blogPreflight(root,channels){
+  if(!channels?.includes("blog"))return {};
+  try { requireClean(root); return {}; }
+  catch(error){
+    return {blog_worktree_warning:error.message.slice(0,480)+" — inspect before publication. Leave unrelated files untouched."};
+  }
+}
 export function lockRepo(root){
   const common=resolve(root,gitText(root,["rev-parse","--git-common-dir"]));
   const path=resolve(common,"ntlx-article-publish.lock");
