@@ -397,7 +397,7 @@ v6.3。
 
 图一　/　全年运行最稳定的闭环
 
-![全年运行最稳定的闭环](https://cdn.jsdelivr.net/gh/NTLx/Pic@master/wechat-articles/2026-12-30-year-end-roast-img-02-flowchart-automation-loop.png)
+![全年运行最稳定的闭环](https://cdn.jsdelivr.net/gh/NTLx/Pic@master/wechat-articles/2026-12-30-year-end-roast-img-02-flowchart-automation-loop-1.png)
 
 其他系统我不敢说。这个，全年没断过。
 
