@@ -134,13 +134,16 @@ export function decideCompressionForFile(info, { targetChannels = ["blog", "wech
   const reasons = [];
   let compressBenefit = false;
   if (!info?.size_bytes) return { path: info?.path, decision: "missing", reasons: ["file missing"], compress_recommended: false };
-  // Very small assets (<=300 KB) are already light for blog/wechat body delivery.
+  // Multi-frame assets may lose evidence even when already compact.
   const largeThresholdBytes = 600 * 1024;
-  if (info.size_bytes <= largeThresholdBytes) {
+  if (fmt === "gif" || info.pages > 1) {
+    reasons.push("Preserve the original GIF or multi-frame asset. Avoid automatic flattening.");
+    if (targetChannels.includes("wechat")) reasons.push("WeChat conversion may keep only a still. Inspect --wechat-body and ensure the claim is understandable without motion before approval.");
+  } else if (info.size_bytes <= largeThresholdBytes) {
     reasons.push(`file is already compact (${kb} KB)`);
   } else if (fmt === "webp" || fmt === "jpeg" || fmt === "jpg") {
     reasons.push(`modern/lossy format ${fmt} at ${kb} KB — compress only if a channel rejects size or user requested optimization`);
-  } else {
+  } else if (fmt === "png") {
     compressBenefit = true;
     reasons.push(`PNG at ${kb} KB may benefit from lossless/reformat compression if size budget matters`);
   }
@@ -148,6 +151,7 @@ export function decideCompressionForFile(info, { targetChannels = ["blog", "wech
     compressBenefit=false;
     reasons.push("Keep the original PNG for native WeChat processing. Avoid a lossy WebP intermediate. If needed, use lossless PNG optimization only and inspect --wechat-body before delivery.");
   }
+  if (info?.has_alpha) compressBenefit=false;
   if (info?.has_alpha) reasons.push("has alpha transparency — converting to JPEG would drop alpha; require explicit format compatibility reason");
   if (targetChannels.includes("wechat") && fmt === "webp") {
     reasons.push("WeChat native upload path handles accepted body formats at upload time; do not double-transcode blindly");
@@ -170,7 +174,7 @@ export async function assessCompressionCandidates(base,targetChannels) {
       const p = resolve(base, img.src);
       if (!existsSync(p)) continue;
       const meta = await sharp(p).metadata();
-      items.push({ ...decideCompressionForFile({ path: img.src, size_bytes: statSync(p).size, width: meta.width, height: meta.height, has_alpha: meta.hasAlpha, format: meta.format },{targetChannels}), role: "body" });
+      items.push({ ...decideCompressionForFile({ path: img.src, size_bytes: statSync(p).size, width: meta.width, height: meta.height, has_alpha: meta.hasAlpha, format: meta.format, pages: meta.pages },{targetChannels}), role: "body" });
     }
   }
   for (const cover of ["cover.png", "cover.jpg"]) {

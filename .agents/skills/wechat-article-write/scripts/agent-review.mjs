@@ -18,6 +18,23 @@ function differences(source, target, direction, issues) {
   }
 }
 
+// Keep substantive discrepancies first. Offsets locate every candidate in the compared text.
+export function groupReviewHints(issues,source,direction){
+  for(const kind of ["inline_urls","figure_labels"]){
+    const matches=issues.filter(x=>x.direction===direction && (kind==="inline_urls"
+      ? direction==="draft_only" && x.kind==="url"
+      : x.kind==="number" && /^\d{1,3}$/u.test(x.text)
+        && /(?:\bFig(?:ure)?\.?|图)[ \t]*$/iu.test(source.slice(Math.max(0,x.offset-16),x.offset))
+        && /^(?:$|[\s:：、，。)）])/u.test(source.slice(x.offset+x.text.length))));
+    if(matches.length<2)continue;
+    const grouped=new Set(matches);
+    const rest=issues.filter(x=>!grouped.has(x));
+    issues.length=0;
+    issues.push(...rest,{kind,direction,count:matches.length,offsets:matches.map(x=>x.offset),
+      text:kind==="inline_urls"?"Verify every link and its attribution in the draft.":"Check every figure number against its source and caption."});
+  }
+}
+
 export function layoutIssues(markdown, html) {
   const entries = extractSubstantiveMarkdownBlockEntries(markdown);
   const {normalized,reviewText} = flattenHtml(html);
@@ -50,6 +67,7 @@ export function layoutIssues(markdown, html) {
     issues.push(...rest,{kind:"possible_labels",direction:"html_only",count:labels.length,
       text:"Check isolated labels against headings, lists and numeric claims.",values:[...new Set(labels.map(x=>x.text))]});
   }
+  groupReviewHints(issues,readable,"html_only");
   return issues;
 }
 
@@ -84,6 +102,7 @@ export function reviewTask(base, id, token, reviewed, {persist=true}={}) {
             text:"Verify every bibliography link in draft.md against the collected sources.",offset:heading.index});
         }
       }
+      groupReviewHints(issues,comparison,"draft_only");
     } else {
       const body = read(humanizerBodyPath(base,token));
       differences(body,extractBody(draft),"added",issues);

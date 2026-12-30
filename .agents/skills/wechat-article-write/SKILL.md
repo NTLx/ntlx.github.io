@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "6.7.0"
+  version: "6.8.0"
 ---
 
 # 微信公众号文章写作
@@ -19,6 +19,9 @@ faithful dual-platform delivery. Passing Gates does not prove editorial quality.
 Main is the default executor and owns reading, reasoning, writing, editing, native Skill invocation,
 artifact review and semantic recovery; the controller owns deterministic Gates, routing and authorized command execution.
 Main reads and understands the primary source directly; research must not replace Main's primary-source understanding.
+For background sources start with a specific unresolved question. Keep complete source files on disk
+when required, return only findings with locators and gaps, and stop expanding when evidence suffices.
+Keep unused candidates in materials. Register every claim intended for use once with its qualifiers.
 Background research may be delegated when context-heavy. Independent evidence, visual and layout
 reviews may run concurrently in isolated contexts with shared paths and read-only inputs.
 See references/research-delegation.md for scope and return format. Without isolation, Main does
@@ -28,6 +31,8 @@ Use installed native Skills and their project configuration, not substitute work
 
 Facts are reviewed against evidence, never by chasing legacy phrase coverage or generating aliases.
 After long research or visual work prefer a genuine fresh context at each supported checkpoint.
+Moving one task to a fresh context does not shrink Main's history. Return paths and exceptions,
+not full HTML, galleries or build logs. Review the actual artifacts at the required checkpoints.
 Every new image uses the installed baoyu-infographic hand-drawn-edu.md template via native_visual.
 Provide only a short content description for covers and local illustrations. The lead uses draft.md
 verbatim. Do not expand into art direction or write a second prompt. Baoyu and Codex own the design.
@@ -82,6 +87,8 @@ read native result fields required by the owning Skill. Never use it to bypass n
 Group consecutive non-semantic operations; see action references.
 
 - To retrieve only a pending semantic task id and token, repeat advance with `--brief` (PENDING). Without prior instructions, resume normally. Never infer publication success from a token.
+- On a blog worktree warning, surface the conflict early. Continue safe local work, leave unrelated
+  changes in place and obtain authorization before moving or stashing them. Publication checks again.
 - ACTION_REQUIRED: read only the emitted action-level references and relevant inputs; reuse already-loaded rules and inspect only needed sections on recovery. Never re-read unchanged source, tool logs or implementation to answer a narrow diagnostic. After text freeze, a Harness may use native context handoff if available and beneficial; preserve authorization and pending tokens, do not fork full history by default. Invoke the installed native Skills
   with the emitted contract (or load their current SKILL.md and execute the native workflow in Main
   if the Harness has no Skill tool). Inspect actual output; do not just load the Skill. Reuse valid
