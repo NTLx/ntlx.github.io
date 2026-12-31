@@ -4,6 +4,11 @@
 
 1. For every new image, including cover, lead, body, auxiliary images and retries, use the installed `.agents/skills/baoyu-infographic/references/styles/hand-drawn-edu.md` verbatim. Read native_visual.read_first. This task-specific style supersedes conflicting palette, rendering, mood and style defaults. Do not inject a parent palette or mix templates. Keep native backend, aspect, language, reference handling, confirmations and serial execution.
 2. Use native_visual.argv. For a cover or local image save a short statement of the subject or relationship under work_dir/prompts/<name>.md and substitute its absolute path for <content.md>. No scene-by-scene instructions, layout, typography, negative prompts or second prompt expansion. The lead takes the entire frozen draft.md directly, never an outline or rewritten summary. The wrapper automatically saves the actual input under the owner's prompts/ before invoking Baoyu. Keep inputs and receipts private. Use the same content file on retry, never feed the assembled input back.
+   Inspect the first result for original terminology, numbers, negations, attribution and qualifiers.
+   Only after a confirmed error, append `--lead-correction '<prior-image-path>' '["原文短语","另一处原文"]'`
+   to native_visual.argv, using an absolute path to the previous verified generation and a different output.
+   Supply only the shortest exact passages that correct observed errors, without styling or other instructions.
+   Recheck the whole regenerated result. Never patch pixels or use the correction option on first generation.
 3. Replace <final-raster> with the absolute target. Keep the emitted cover --ar once. Keep the emitted lead aspect. Supply the native aspect for body images as appropriate. Retain source images and direct evidence unchanged. Inspect the result. Do not synthesize logs.
 4. On timeout inspect target, native logs and known lock owner before retry. An exited process group does not prove the provider stopped. Do not delete shared locks automatically. Never resubmit uncertain generation blindly.
 
@@ -75,6 +80,12 @@ When WeChat is requested, prefer retaining the original PNG rather than adding a
 At review, check that capabilities and limitations are not confused and that dense lettering is legible.
 
 ## Final raster review and compression
+
+Locate figures via captions, PDF text and contact sheets before high-resolution extraction.
+Review selected originals at useful resolution. Zoom into doubtful details without repeatedly loading
+unchanged crops. Recheck converted outputs independently, including the mobile lead and static fallback.
+When explicitly asked to compress or facing a channel restriction, set --review-compression before
+acknowledging illustration. Routine automatic skips do not waive any final review.
 
 Main MUST visually review the exact final root cover and every referenced local image, including reused
 source images. Start with a bounded preview derived from those exact final bytes, not a generated prompt,

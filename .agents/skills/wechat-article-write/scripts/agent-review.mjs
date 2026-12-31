@@ -8,11 +8,30 @@ import { flattenHtml } from "./delivery-structure.mjs";
 import { humanizerBodyPath } from "./humanizer-body-lib.mjs";
 import { validateLedgerStructure } from "./ledger-structure.mjs";
 
-const tokens = /https?:\/\/[^\s）)>\]，。]+|\d{4}-\d{2}-\d{2}|(?:SHA-\d+|OAuth\s+\d+(?:\.\d+)+|v\d+(?:\.\d+)+)|[+−-]?\d+(?:[.,]\d+)*[%％]?/gu;
+const tokens = /https?:\/\/[^\s）)>\]，。]+|(?<!\d)(?:\d{4}-\d{2}-\d{2}(?!\d)|\d{4}年\d{1,2}月\d{1,2}日)|(?:SHA-\d+|OAuth\s+\d+(?:\.\d+)+|v\d+(?:\.\d+)+)|[+−-]?\d+(?:[.,]\d+)*[%％]?/gu;
+function draftKey(match){
+  const value=match[0],text=match.input;
+  if(!/^[+−-]?\d+(?:[.,]\d+)*$/u.test(value))return evidenceKey(value);
+  const prefix=text.slice(0,match.index).match(/[$¥￥€£]\s*$/u)?.[0].trim()??"";
+  const suffix=text.slice(match.index+value.length).match(/^\s*((?:万亿|亿|万|千)?(?:美元|人民币|欧元|元|人|次|倍|吨|年|天|小时|分钟|秒|[%％]|(?:million|billion|USD|MB|GB|KB|M|B)\b)|万亿|亿|万)/u)?.[1]??"";
+  return prefix+evidenceKey(value)+suffix;
+}
+// Draft only. Do not convert currencies, percentages, scale or sign.
+export function evidenceKey(value){
+  const date=value.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日$/u);
+  if(date){
+    const iso=[date[1],date[2].padStart(2,"0"),date[3].padStart(2,"0")].join("-");
+    const d=new Date(iso+"T00:00:00Z");
+    if(Number.isFinite(+d)&&d.toISOString().startsWith(iso))return iso;
+  }
+  return /^[+−-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?[%％]?$/u.test(value)?value.replaceAll(",",""):value;
+}
+
 function differences(source, target, direction, issues) {
-  const known = new Set(target.match(tokens));
+  const key=direction==="draft_only"?draftKey:m=>m[0];
+  const known = new Set(Array.from(target.matchAll(tokens),key));
   for (const m of source.matchAll(tokens)) {
-    if (known.has(m[0])) continue;
+    if (known.has(key(m))) continue;
     issues.push({kind: m[0].startsWith("http") ? "url" : "number", direction,
       text:m[0].slice(0,160), offset:m.index, context:source.slice(Math.max(0,m.index-24),m.index+48)});
   }
@@ -56,6 +75,19 @@ export function layoutIssues(markdown, html) {
   const readable = reviewText.replace(/\x00CODE_\d+\x00/gu," ");
   differences(text,readable,"source_only",issues);
   differences(readable,text,"html_only",issues);
+  const captions=new Set([...markdown.matchAll(/!\[([^\]\n]+)\]\(/gu)].map(m=>m[1].trim()));
+  const notes=issues.filter(x=>{
+    if(x.direction!=="html_only"||x.kind!=="number")return false;
+    const line=readable.slice(readable.lastIndexOf("\n",x.offset-1)+1).split("\n",1)[0].trim();
+    return captions.has(line)||/^(?:\d{1,2}:)?\d{1,2}:[0-5]\d$/u.test(line);
+  });
+  if(notes.length){
+    const grouped=new Set(notes);
+    const rest=issues.filter(x=>!grouped.has(x));
+    issues.length=0;
+    issues.push(...rest,{kind:"caption_or_time",direction:"html_only",count:notes.length,
+      offsets:notes.map(x=>x.offset),text:"Verify caption values and standalone timestamps against the source."});
+  }
   // Group isolated short labels only. Never auto-approve or hide changed quantities.
   const labels=issues.filter(x=>x.direction==="html_only" && x.kind==="number" && /^\d{1,2}$/u.test(x.text)
     && /^\s*$/u.test(readable.slice(readable.lastIndexOf("\n",x.offset-1)+1,x.offset))
@@ -65,7 +97,7 @@ export function layoutIssues(markdown, html) {
     const rest=issues.filter(x=>!grouped.has(x));
     issues.length=0;
     issues.push(...rest,{kind:"possible_labels",direction:"html_only",count:labels.length,
-      text:"Check isolated labels against headings, lists and numeric claims.",values:[...new Set(labels.map(x=>x.text))]});
+      text:"Check isolated labels against headings, lists and numeric claims.",offsets:labels.map(x=>x.offset),values:[...new Set(labels.map(x=>x.text))]});
   }
   groupReviewHints(issues,readable,"html_only");
   return issues;

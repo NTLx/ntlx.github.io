@@ -143,7 +143,7 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     f.write("imgs/outline.md","changed");blocked(f.run("--handoff-after-visuals"));f.write("imgs/outline.md","outline");
     expect(action(f.run(),"build.host").action.id).toBe("build.host");
   },15000);
-  test("understanding repair refreshes material validation and blog memory before a new acknowledgement",()=>{
+  test("understanding automatically refreshes material validation and blog memory before a new acknowledgement",()=>{
     const f=fixture();
     const collect=action(f.run("--strategy","tutorial"),"research.collect");
     f.write("materials.md",materials);
@@ -151,8 +151,9 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     f.write("understanding-brief.md",brief);
     const changed=materials+"补充来源。\n";
     f.write("materials.md",changed);
-    expect(blocked(f.ack(understand)).diagnostic.code).toBe("STALE_BLOG_MEMORY");
-    const retry=action(f.run("--repair","research.understand"),"research.understand");
+    const retry=action(f.ack(understand),"research.understand");
+    expect(retry.action.refresh).toContain("Index rebuilt");
+    blocked(f.ack(understand));
     expect(retry.action.token).not.toBe(understand.action.token);
     expect(JSON.parse(readFileSync(join(f.dir,"blog-memory.json"),"utf8")).materials_sha256).toBe(hash(changed));
     action(f.ack(retry),"draft.write");
@@ -161,6 +162,9 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     const f=fixture();const first=action(f.run("--strategy","tutorial"),"research.collect");
     f.write("materials.md",materials);const understand=action(f.ack(first),"research.understand");
     f.write("understanding-brief.md",brief);f.write("materials.md",materials+"补充证据。\n");
+    // A mismatched source set despite a matching digest still requires explicit repair.
+    const memory=JSON.parse(readFileSync(join(f.dir,"blog-memory.json"),"utf8"));
+    f.write("blog-memory.json",JSON.stringify({...memory,materials_sha256:hash(materials+"补充证据。\n"),primary_source_urls:["https://example.org/change"]}));
     expect(blocked(f.ack(understand)).failed_action).toBe("research.validate-understanding");
     const repaired=action(f.run("--repair","research.collect"),"research.collect");
     expect(repaired.action.token).not.toBe(first.action.token);
@@ -168,9 +172,9 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(next.action.id).toBe("research.understand");
     expect(JSON.parse(readFileSync(join(f.dir,"blog-memory.json"),"utf8")).materials_sha256).toBe(hash(materials+"补充证据。\n"));
   },15000);
-  test("visual owners are serial, invalid outline blocks early, optional compression is skippable",async()=>{
+  for(const manual of [false,true])test("visual owners validate outline and honor compression review="+manual,async()=>{
     const f=fixture(3);
-    const cover=action(f.run("--through","visuals"),"visuals.cover");
+    const cover=action(f.run("--through","visuals",...(manual?["--review-compression"]:[])),"visuals.cover");
     expect(readFileSync(join(f.dir,"visual-draft.md"),"utf8")).toBe(draft);
     blocked(f.run("--skip",cover.action.token));blocked(f.ack(cover));
     await raster(f.dir,"cover.png");
@@ -199,9 +203,13 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     f.write("visual-draft.md",readFileSync(join(f.dir,"visual-draft.md"),"utf8")+"\n![机制](imgs/mechanism.png)\n");
     f.write("imgs/outline.md","---\ntype: flowchart\ndensity: minimal\nstyle: notion\npalette: macaron\nimage_count: 1\n---\n\n## Illustration 1\n**Position**: 机制\n**Purpose**: explain\n**Visual Content**: mechanism\n**Filename**: mechanism.png\n");
     nativeFixture(f.dir,"imgs","imgs/mechanism.png");
-    const compress=action(f.ack(repair),"visuals.compress");
-    expect(compress.action.skippable).toBe(true);
-    const stop=f.run("--skip",compress.action.token,"--through","visuals");expect(stop.status,JSON.stringify(stop)).toBe("STOPPED");
+    let stop=f.ack(repair,"--through","visuals");
+    if(manual){
+      const compress=action(stop,"visuals.compress");
+      expect(compress.action.skippable).toBe(true);
+      stop=f.run("--skip",compress.action.token,"--through","visuals");
+    }
+    expect(stop.status,JSON.stringify(stop)).toBe("STOPPED");
     expect(f.readState().last_complete_step).toBe(4);
     expect(f.readState().step4_visual_identity.outline_sha256).toHaveLength(64);
     const original=readFileSync(join(f.dir,"imgs/outline.md"),"utf8");
