@@ -264,13 +264,13 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(existsSync(join(f.dir,"visual-draft.md"))).toBe(false);
     expect(f.readState().last_complete_step).toBe(3);
   });
-  test("a publication scope is mandatory, an unconfirmed draft cannot be replayed or finalized",()=>{
+  for(const illustrated of [false,true])test("pending draft cannot be replayed or finalized without evidence, images="+illustrated,()=>{
     const f=fixture(6,{blog:"done",wechat:"pending"});
     const state=f.readState();state.publish_result={blog:{site_deployed:true,deployed_commit:"abc123",remote_pushed:true}};state.commit="abc123";state.pushed=true;f.write(".pipeline-state.json",JSON.stringify(state));
     mkdirSync(join(f.dir,"imgs"));f.write("cover.png","synthetic cover");
     f.write("visual-draft.md",draft);f.write("article.md",draft);f.write("article-wechat-source.md","测试。");f.write("image-map.json","{}");
     // This is a fixture of a previously finalized artifact, not an assertion of successful real layout.
-    f.write("article-wechat.html","<section><p>测试。</p><p>我是 NTLx，热衷于分享 AI 观察与干货。</p></section>");
+    f.write("article-wechat.html",'<section><p>测试。</p>'+(illustrated?'<img src="imgs/test.png">':'')+'<p>我是 NTLx，热衷于分享 AI 观察与干货。</p></section>');
     writePreparedArtifactManifest(f.dir);writeFinalizedArtifactManifest(f.dir);
     expect(f.run().status).toBe("READY_FOR_PUBLICATION");
     expect(f.run("--channels","blog").status).toBe("DONE");
@@ -286,9 +286,17 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     const next=action(f.run("--retry",token,"--channels","wechat"),"publish.wechat");
     expect(next.action.token).not.toBe(token);
     blocked(f.run("--complete",token,"--media-id","synthetic-media","--channels","wechat"));
-    const done=f.ack(next,"--media-id","synthetic-media","--channels","wechat");
+    const receipt=["--media-id","synthetic-media","--channels","wechat"];
+    if(illustrated){
+      blocked(f.ack(next,...receipt));
+      blocked(f.run("--retry",next.action.token,"--channels","wechat"));
+      blocked(f.ack(next,...receipt,"--image-evidence","readback-0"));
+      expect(f.readState().publish.wechat).toBe("pending");
+      receipt.push("--image-evidence","readback-1");
+    }
+    const done=f.ack(next,...receipt);
     expect(done.status,JSON.stringify(done)).toBe("DONE");
-    expect(f.readState().publish_result.wechat).toEqual({draft_created:true,confirmation_source:"native-result-reported",media_id:"synthetic-media"});
+    expect(f.readState().publish_result.wechat).toEqual({draft_created:true,confirmation_source:"native-result-reported",media_id:"synthetic-media",...(illustrated?{image_evidence:{source:"reported-draft-readback",count:1}}:{})});
   },15000);
   test("no authorized WeChat operation while blog is pending; corrupted state is not replaced",()=>{
     const f=fixture(5);

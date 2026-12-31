@@ -22,7 +22,7 @@
  */
 
 import { existsSync, readFileSync, writeFileSync, copyFileSync, mkdirSync, lstatSync } from "node:fs";
-import { resolve, dirname, relative, basename } from "node:path";
+import { resolve, dirname, relative, basename, sep } from "node:path";
 import { lockedSpawnSync as spawnSync } from "./process-lock-lib.mjs";
 import { assertStepPrerequisite, markBlogPushed, markBlogBlocked, markStepFailed, readState, saveState, markBlogCommitted } from "./state-lib.mjs";
 import { postsRoot, repoRoot } from "./path-resolver.mjs";
@@ -194,7 +194,7 @@ function assertPipelineImplementationClean(opts) {
 
 function assertTargetNotIgnored(targetPath) {
   const root = repoRoot();
-  const relPath = relative(root, targetPath);
+  const relPath = relative(root, targetPath).split(sep).join("/");
   const tracked = statusOf("git", ["ls-files", "--error-unmatch", relPath], { cwd: root }) === 0;
   if (tracked) return relPath;
 
@@ -272,7 +272,7 @@ const customTargetPath = opts.targetPath || fm.targetPath || null;
 const relativePath = customTargetPath || `articles/${slug}`;
 const targetPath = resolve(repoRoot(), "src/content/docs", `${relativePath}.md`);
 if(!/^[a-z0-9-]+(?:\/[a-z0-9-]+)*$/u.test(relativePath)){process.stderr.write("publish-blog: unsafe target path\n");process.exit(2);}
-const targetRel=relative(repoRoot(),targetPath);
+const targetRel=relative(repoRoot(),targetPath).split(sep).join("/");
 const sourceUrls=parsePrimarySourceUrlsFrontmatter(fm.primarySourceUrls);
 
 // sourceUrl 一致性检查：仅在默认路径（articles/{blogSlug}）下执行。

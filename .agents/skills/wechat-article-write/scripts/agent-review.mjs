@@ -1,4 +1,5 @@
 /** Read-only comparison. A digest identifies inputs, never editorial correctness or publish rights. */
+import { collectVisualImages } from "./markdown-structure-lib.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -75,7 +76,7 @@ export function layoutIssues(markdown, html) {
   const readable = reviewText.replace(/\x00CODE_\d+\x00/gu," ");
   differences(text,readable,"source_only",issues);
   differences(readable,text,"html_only",issues);
-  const captions=new Set([...markdown.matchAll(/!\[([^\]\n]+)\]\(/gu)].map(m=>m[1].trim()));
+  const captions=new Set(collectVisualImages(markdown).map(m=>(m.alt??"").trim()));
   const notes=issues.filter(x=>{
     if(x.direction!=="html_only"||x.kind!=="number")return false;
     const line=readable.slice(readable.lastIndexOf("\n",x.offset-1)+1).split("\n",1)[0].trim();

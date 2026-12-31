@@ -17,7 +17,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync, cpSync } from "node:fs";
-import { resolve, dirname, basename, extname } from "node:path";
+import { resolve, dirname, basename, extname, relative, isAbsolute, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { spawn, spawnSync } from "node:child_process";
@@ -25,6 +25,8 @@ import { spawn, spawnSync } from "node:child_process";
 function findChrome() {
   if (process.env.CHROME_BIN && existsSync(process.env.CHROME_BIN)) return process.env.CHROME_BIN;
   const candidates = [
+    ...["ProgramFiles","ProgramFiles(x86)","LOCALAPPDATA"].filter(k=>process.platform==="win32" && process.env[k])
+      .flatMap(k=>["Microsoft/Edge/Application/msedge.exe","Google/Chrome/Application/chrome.exe"].map(p=>resolve(process.env[k],p))),
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
     "/usr/bin/google-chrome",
@@ -71,7 +73,7 @@ function buildPreviewTempDir(absHtml) {
       ? cleanBody.replace(/<meta\s+charset[^>]*>/iu, (m) => m + csp)
       : csp + cleanBody;
   const htmlFileName = "preview.html";
-  writeFileSync(resolve(tempRoot, htmlFileName), injected, { mode: 0o600 });
+  writeFileSync(resolve(tempRoot, htmlFileName), injected + '<meta name="ntlx-preview-loaded" content="1">', { mode: 0o600 });
   // Copy referenced sibling/imgs directories into the isolated temp root so images load without
   // giving the page or HTTP server access to post-dir private files (.pipeline-state.json, logs).
   const srcDir = dirname(absHtml);
@@ -110,7 +112,8 @@ function startScopedServer(htmlDir, htmlFileName) {
         const target = resolve(realRoot, isTopHtml ? htmlFileName : rel);
         if (!existsSync(target)) { res.writeHead(404, headers()).end(); return; }
         const realTarget = realpathSync(target);
-        if (realTarget !== realRoot && !realTarget.startsWith(realRoot + "/")) { res.writeHead(403, headers()).end(); return; }
+        const local = relative(realRoot,realTarget);
+        if (isAbsolute(local) || local===".." || local.startsWith(".."+sep)) { res.writeHead(403, headers()).end(); return; }
         const ext = extname(target).toLowerCase();
         const body = readFileSync(realTarget);
         res.writeHead(200, headers({ "content-type": MIME[ext] ?? "application/octet-stream", "content-length": body.length }));
@@ -131,6 +134,16 @@ function createPipeCdp(proc, allowedOrigin) {
   let nextId = 1;
   let buffer = "";
   const pending = new Map();
+  let disconnected;
+  function disconnect(error){
+    disconnected ??= new Error("Browser pipe closed: "+(error?.message??"check CHROME_BIN"));
+    for(const {reject,timer} of pending.values()){clearTimeout(timer);reject(disconnected);}
+    pending.clear();
+  }
+  proc.on("error",disconnect);
+  reader.on("error",disconnect);
+  writer.on("error",disconnect);
+  reader.on("end",()=>disconnect());
   reader.on("data", (chunk) => {
     buffer += chunk.toString("utf8");
     let idx;
@@ -158,6 +171,7 @@ function createPipeCdp(proc, allowedOrigin) {
     }
   });
   function send(method, params = {}, sessionId = undefined) {
+    if(disconnected)return Promise.reject(disconnected);
     const id = nextId++;
     return new Promise((resolveP, rejectP) => {
       const timer = setTimeout(() => {
@@ -187,10 +201,11 @@ async function inspectWidthInNewTarget(cdp, cssWidth, pageUrl, outDir) {
     await sessionCall("Page.enable");
     await sessionCall("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
     await sessionCall("Emulation.setDeviceMetricsOverride", { width: cssWidth, height: 812, deviceScaleFactor: 2, mobile: true });
-    await sessionCall("Page.navigate", { url: pageUrl });
+    const nav=await sessionCall("Page.navigate", { url: pageUrl });
+    if(nav.errorText)throw Error("Preview navigation failed: "+nav.errorText);
     // Wait for document.readyState === complete (bounded).
     for (let i = 0; i < 20; i++) {
-      const ready = await sessionCall("Runtime.evaluate", { returnByValue: true, expression: "document.readyState" }).catch(() => null);
+      const ready = await sessionCall("Runtime.evaluate", { returnByValue: true, expression: "location.href === "+JSON.stringify(pageUrl)+" && document.readyState" }).catch(() => null);
       if (ready?.result?.value === "complete") break;
       await new Promise((r) => setTimeout(r, 150));
     }
@@ -236,6 +251,11 @@ const collectOverflowCandidatesInPage = ${collectOverflowCandidatesInPage.toStri
       const unloaded = imgs.filter(i => !i.complete || i.naturalWidth === 0);
       const pText = document.getElementById('p') ? document.getElementById('p').textContent : null;
       return {
+        status: performance.getEntriesByType("navigation")[0]?.responseStatus,
+        loaded: !!document.querySelector('meta[name="ntlx-preview-loaded"]'),
+        page_url: location.href,
+        page_height: document.documentElement.scrollHeight,
+        has_content: !!document.body?.querySelector("section,article,p,h1,h2,h3,img,#js_content,#content") || !!document.body?.textContent.trim(),
         viewport_css_px: vw,
         document_scroll_width: docScrollWidth,
         page_horizontal_overflow: docScrollWidth > vw + 1,
@@ -251,7 +271,9 @@ const collectOverflowCandidatesInPage = ${collectOverflowCandidatesInPage.toStri
     })()`,
     });
   const value = evalRes.result?.value ?? null;
-  let screenshot = null;
+  if(!value?.loaded || value.page_url!==pageUrl || !value.has_content || (value.status && value.status!==200))
+    throw Error("Preview failed: missing document or HTTP "+(value?.status??"unknown"));
+  let screenshot = null, overview=null;
   if (outDir) {
     mkdirSync(outDir, { recursive: true, mode: 0o700 });
     const shot = await sessionCall("Page.captureScreenshot", { format: "png" });
@@ -260,7 +282,15 @@ const collectOverflowCandidatesInPage = ${collectOverflowCandidatesInPage.toStri
       writeFileSync(screenshot, Buffer.from(shot.data, "base64"), { mode: 0o600 });
     }
   }
-    return { ...value, requested_width: cssWidth, screenshot };
+    if(outDir && cssWidth===375 && value.page_height>812){
+      const shot=await sessionCall("Page.captureScreenshot",{format:"png",captureBeyondViewport:true,
+        clip:{x:0,y:0,width:cssWidth,height:value.page_height,scale:Math.min(0.5,2048/value.page_height)}});
+      if(shot?.data){
+        overview=resolve(outDir,"mobile-overview-375px-"+Date.now()+".png");
+        writeFileSync(overview,Buffer.from(shot.data,"base64"),{mode:0o600});
+      }
+    }
+    return { ...value, requested_width: cssWidth, screenshot, overview };
   } finally {
     try { await cdp.send("Target.closeTarget", { targetId }); } catch {}
   }

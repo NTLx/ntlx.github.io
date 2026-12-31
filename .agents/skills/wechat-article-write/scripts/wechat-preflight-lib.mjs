@@ -5,6 +5,7 @@
 import { assertCanonicalSignature, assertNoAuthorPlaceholders } from "./author-profile-lib.mjs";
 
 export function assertHtmlAttributeSyntax(html) {
+  const images=[];
   const tags = /<!--[\s\S]*?-->|<([A-Za-z][\w:-]*)(?=\s|\/?>)((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gu;
   const attr = /\s+([^\s"'=<>/“”‘’]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gyu;
   for (const tag of String(html ?? "").matchAll(tags)) {
@@ -30,11 +31,13 @@ export function assertHtmlAttributeSyntax(html) {
     }
     if (tag[1].toLowerCase() === "img") {
       const src = attrs.get("src");
+      images.push(attrs.get("data-local-path")?.value || src?.value);
       if (!src?.quoted || !src.value?.trim() || !/^[\x00-\x7F]+$/u.test(src.value)) throw Error("every <img> src must be a non-empty ASCII URL or path with ASCII quotes");
     }
   }
   const withoutTags = String(html ?? "").replace(tags, "");
   if (/<img\b/iu.test(withoutTags)) throw Error("malformed <img> tag");
+  return images;
 }
 
 /**
@@ -55,5 +58,5 @@ export function findWechatListIssues(html) {
 export function assertPublishableHtml(html, authorProfile) {
   const errors = [...assertNoAuthorPlaceholders(html), ...assertCanonicalSignature(html, authorProfile), ...findWechatListIssues(html)];
   if (errors.length) throw Error(errors.join("; "));
-  assertHtmlAttributeSyntax(html);
+  return assertHtmlAttributeSyntax(html);
 }

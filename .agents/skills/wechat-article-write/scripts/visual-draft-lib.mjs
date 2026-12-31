@@ -1,30 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, renameSync, writeFileSync, existsSync, readdirSync, realpathSync, readFileSync } from "node:fs";
 import { resolve, relative, basename } from "node:path";
-import { unified } from "unified";
-import remarkParse from "remark-parse";
-import remarkFrontmatter from "remark-frontmatter";
-import remarkGfm from "remark-gfm";
 import sharp from "sharp";
 import { extractBody, parseFrontmatter } from "./frontmatter-lib.mjs";
-import { NON_SUBSTANTIVE_HEADINGS } from "./markdown-structure-lib.mjs";
+export { collectVisualImages } from "./markdown-structure-lib.mjs";
+import { NON_SUBSTANTIVE_HEADINGS, collectVisualImages, markdownParser as parser } from "./markdown-structure-lib.mjs";
 import { imageMime, usableImageFile } from "./image-asset-lib.mjs";
 import { PROJECT_ROOT, repoRoot } from "./path-resolver.mjs";
 
-const parser = unified().use(remarkParse).use(remarkFrontmatter).use(remarkGfm);
+
 const raster = /\.(?:png|jpe?g|webp|gif)$/iu;
 const lead = /^imgs\/00-infographic-core-summary\.(?:png|jpe?g|webp|gif)$/iu;
-
-export function collectVisualImages(markdown) {
-  const images = [];
-  function visit(node) {
-    if (node.type === "imageReference") throw new Error("Use inline Markdown images in visual-draft.md");
-    if (node.type === "image") images.push({ src: node.url, alt: node.alt, title: node.title, index: node.position.start.offset, end: node.position.end.offset });
-    for (const child of node.children ?? []) visit(child);
-  }
-  visit(parser.parse(markdown));
-  return images;
-}
 
 // Compare parsed content, keeping literal code, URLs, quotations and frontmatter.
 // Only image nodes and their now-empty paragraphs may disappear.
