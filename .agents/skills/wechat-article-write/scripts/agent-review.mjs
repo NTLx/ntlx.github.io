@@ -9,6 +9,13 @@ import { humanizerBodyPath } from "./humanizer-body-lib.mjs";
 import { validateLedgerStructure } from "./ledger-structure.mjs";
 
 const tokens = /https?:\/\/[^\s）)>\]，。]+|(?<!\d)(?:\d{4}-\d{2}-\d{2}(?!\d)|\d{4}年\d{1,2}月\d{1,2}日)|(?:SHA-\d+|OAuth\s+\d+(?:\.\d+)+|v\d+(?:\.\d+)+)|[+−-]?\d+(?:[.,]\d+)*[%％]?/gu;
+function draftKey(match){
+  const value=match[0],text=match.input;
+  if(!/^[+−-]?\d+(?:[.,]\d+)*$/u.test(value))return evidenceKey(value);
+  const prefix=text.slice(0,match.index).match(/[$¥￥€£]\s*$/u)?.[0].trim()??"";
+  const suffix=text.slice(match.index+value.length).match(/^\s*((?:万亿|亿|万|千)?(?:美元|人民币|欧元|元|人|次|倍|吨|年|天|小时|分钟|秒|[%％]|(?:million|billion|USD|MB|GB|KB|M|B)\b)|万亿|亿|万)/u)?.[1]??"";
+  return prefix+evidenceKey(value)+suffix;
+}
 // Draft only. Do not convert currencies, percentages, scale or sign.
 export function evidenceKey(value){
   const date=value.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日$/u);
@@ -21,10 +28,10 @@ export function evidenceKey(value){
 }
 
 function differences(source, target, direction, issues) {
-  const key=direction==="draft_only"?evidenceKey:value=>value;
-  const known = new Set((target.match(tokens)??[]).map(key));
+  const key=direction==="draft_only"?draftKey:m=>m[0];
+  const known = new Set(Array.from(target.matchAll(tokens),key));
   for (const m of source.matchAll(tokens)) {
-    if (known.has(key(m[0]))) continue;
+    if (known.has(key(m))) continue;
     issues.push({kind: m[0].startsWith("http") ? "url" : "number", direction,
       text:m[0].slice(0,160), offset:m.index, context:source.slice(Math.max(0,m.index-24),m.index+48)});
   }
