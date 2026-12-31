@@ -63,6 +63,11 @@ image 跨 section 只移动 wrapper；字符或 indentation 漂移只恢复 sour
 
 ## Read-only content blocks
 
+Build section by section from the frozen blocks below. Reuse native paragraph output where supported.
+Apply emphasis around exact source spans, then check that joining the spans preserves every word.
+Keep full HTML and validation logs on disk. For corrections return the failing block index or source
+lines, the precise difference and artifact path. Revalidate the complete article after local repair.
+
 When a per-article assembly script would otherwise be hand-written, the project adapter can
 emit theme-less read-only content blocks for the frozen source:
 

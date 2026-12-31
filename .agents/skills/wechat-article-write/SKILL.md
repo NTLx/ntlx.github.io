@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "6.8.0"
+  version: "6.9.0"
 ---
 
 # 微信公众号文章写作
@@ -19,7 +19,7 @@ faithful dual-platform delivery. Passing Gates does not prove editorial quality.
 Main is the default executor and owns reading, reasoning, writing, editing, native Skill invocation,
 artifact review and semantic recovery; the controller owns deterministic Gates, routing and authorized command execution.
 Main reads and understands the primary source directly; research must not replace Main's primary-source understanding.
-For background sources start with a specific unresolved question. Keep complete source files on disk
+Let the executing AI choose research scope and direction for the article. Consider which questions could change its conclusions. Keep complete source files on disk
 when required, return only findings with locators and gaps, and stop expanding when evidence suffices.
 Keep unused candidates in materials. Register every claim intended for use once with its qualifiers.
 Background research may be delegated when context-heavy. Independent evidence, visual and layout
@@ -30,14 +30,14 @@ Skill invocation does not imply an Agent context.
 Use installed native Skills and their project configuration, not substitute workflows or generic imitations.
 
 Facts are reviewed against evidence, never by chasing legacy phrase coverage or generating aliases.
-After long research or visual work prefer a genuine fresh context at each supported checkpoint.
+The operator chooses how to handle both checkpoints for the current Harness. Never force a transfer.
 Moving one task to a fresh context does not shrink Main's history. Return paths and exceptions,
 not full HTML, galleries or build logs. Review the actual artifacts at the required checkpoints.
 Every new image uses the installed baoyu-infographic hand-drawn-edu.md template via native_visual.
 Provide only a short content description for covers and local illustrations. The lead uses draft.md
 verbatim. Do not expand into art direction or write a second prompt. Baoyu and Codex own the design.
 The first body image is a high-density whole-article infographic. Cover and local illustrations
-have different jobs. Main must inspect the actual image against the frozen article before acceptance.
+have different jobs. For a verified lead error only, see references/image-policy.md for retry anchors. Main must inspect the actual image against the frozen article before acceptance.
 Run the emitted read_only_checks.preflight_argv before acknowledging layout.
 
 ## Start / resume
@@ -59,8 +59,8 @@ Semantic actions declare action-scoped references; no fallback to stage-wide con
 Two context boundaries are default checkpoints: the first semantic task after Step 3 (freeze)
 and after Step 4 (verified visuals) carries a `handoff` affordance naming the matching opt-in
 flag. Choose the mode matching this Harness's real capability and the context already accumulated:
-- Host supports a real fresh context (long interviews / heavy source logs): prefer `--handoff-after-freeze`
-  at Step 3 completion; after Step 4 visuals, prefer `--handoff-after-visuals` before layout. Pick ONE boundary per call, never both.
+- Host supports a real fresh context (long interviews / heavy source logs): optionally use `--handoff-after-freeze`
+  at Step 3 completion; after Step 4 visuals, optionally use `--handoff-after-visuals` before layout. Pick ONE boundary per call, never both.
 - Host supports native history compaction but not a fresh context: compact at a verified checkpoint
   using controller state, artifact hashes and the original user authorization; record this as compaction,
   separate from fresh-session metrics.
@@ -95,6 +95,9 @@ Group consecutive non-semantic operations; see action references.
   artifacts on resume. An acknowledgement is control progress, never proof of invocation.
 - Complete the task by calling the same controller with `--complete <token>` and the original scope.
   For `build.layout`, add `--validator-passed` only after the native validator reports zero ERRORs and the matching preview exists. Report native failures with `--fail <token> --failure-class native-validator/<content|structure|format|platform|other> --diagnostic <summary>`; do not acknowledge a failed task. Follow the returned `repair_allowed` flag.
+  Pass `--review-compression` at startup or before completing illustration for an explicit compression
+  request, channel rejection or known compatibility issue. This persists for the post. Otherwise the
+  controller can skip routine compression after inspecting the complete set. Final image checks remain mandatory.
   For a conditional task explicitly marked skippable, use `--skip <token>` only when unnecessary.
   For actual WeChat draft success, pass the returned media id with `--media-id <id>`, or
   `--confirmed-draft --native-mode browser` when browser mode has no id. Never infer remote success from local files.

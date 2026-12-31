@@ -168,13 +168,14 @@ export function decideCompressionForFile(info, { targetChannels = ["blog", "wech
 /** Gather actual on-disk size/dimension/format/alpha for current body refs and root cover. */
 export async function assessCompressionCandidates(base,targetChannels) {
   const items = [];
+  let complete = true;
   const visualPath = resolve(base, "visual-draft.md");
   if (existsSync(visualPath)) {
     for (const img of collectVisualImages(readFileSync(visualPath, "utf8"))) {
       const p = resolve(base, img.src);
-      if (!existsSync(p)) continue;
+      if (!existsSync(p)) { complete=false; continue; }
       const meta = await sharp(p).metadata();
-      items.push({ ...decideCompressionForFile({ path: img.src, size_bytes: statSync(p).size, width: meta.width, height: meta.height, has_alpha: meta.hasAlpha, format: meta.format, pages: meta.pages },{targetChannels}), role: "body" });
+      items.push({ ...decideCompressionForFile({ path: img.src, size_bytes: statSync(p).size, width: meta.width, height: meta.height, has_alpha: meta.hasAlpha, format: meta.format, pages: meta.pages },{targetChannels}), pages:meta.pages??1, role: "body" });
     }
   }
   for (const cover of ["cover.png", "cover.jpg"]) {
@@ -182,13 +183,17 @@ export async function assessCompressionCandidates(base,targetChannels) {
     if (!existsSync(p)) continue;
     const meta = await sharp(p).metadata();
     items.push({ path:cover, size_bytes:statSync(p).size, size_kb:Math.round(statSync(p).size/1024), has_alpha:Boolean(meta.hasAlpha), width:meta.width, height:meta.height, format:meta.format,
-      role:"cover", compress_recommended:false, recommended_action:"skip-compression",
+      pages:meta.pages??1, role:"cover", compress_recommended:false, recommended_action:"skip-compression",
       reasons:["Preserve root cover. Resolve explicit channel limits on a separate working copy."] });
   }
   const recommended = items.filter(i => i.compress_recommended);
   return {
     items,
-    skip_all_suggested: recommended.length === 0,
+    skip_all_suggested: complete && items.length>0 && recommended.length === 0,
+    auto_skip: complete && recommended.length===0 && !existsSync(resolve(base,"compression-results.json"))
+      && items.filter(i=>i.role==="cover").length===1 && items.some(i=>i.role==="body")
+      && items.every(i=>i.width && i.height && i.pages===1 && ["png","jpeg"].includes(i.format)
+        && !i.has_alpha && i.size_bytes>0 && i.size_bytes<=600*1024),
     skip_argv: ["--skip", "<token>"],
     rule: "Skip compression unless user requested it, a channel rejects format/size, or concrete size/performance benefit justifies it. Never compress transparent or text-dense rasters blindly.",
   };

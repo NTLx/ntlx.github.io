@@ -30,7 +30,7 @@ const NATIVE_FAILURE_CLASSES = new Set([...FAILURE_CLASSES].filter(value => valu
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
 const handoffLogName = ".handoff-events.jsonl";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--reuse-source-images | --no-reuse-source-images] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--reviewed <digest>] [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--review-compression] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--reuse-source-images | --no-reuse-source-images] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--reviewed <digest>] [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
@@ -42,6 +42,7 @@ function parse(argv) {
     seen.add(k);
     if(k==="--brief"){o.brief=true;continue;}
     if(k==="--confirmed-draft"){o.confirmed=true;continue;}
+    if(k==="--review-compression"){o.reviewCompression=true;continue;}
     if(k==="--reuse-source-images"){o.reuseSourceImages=true;continue;}
     if(k==="--no-reuse-source-images"){o.reuseSourceImages=false;continue;}
     if(k==="--handoff-after-freeze"){o.handoff=true;continue;}
@@ -310,14 +311,14 @@ function handoffBoundary(stage, state) {
     return {
       flag: "--handoff-after-freeze",
       when: "before Step 4",
-      note: "If this Harness supports a beneficial native fresh-context handoff, request it now with this flag and resume with the returned capsule argv. Otherwise continue in this context.",
+      note: "Operator choice: continue here, compact, or use this flag for a fresh context and resume with the capsule argv. No automatic switch.",
     };
   }
   if (stage.id === "build" && state?.last_complete_step === 4) {
     return {
       flag: "--handoff-after-visuals",
       when: "before Step 5",
-      note: "If this Harness supports a beneficial native fresh-context handoff, request it now with this flag and resume with the returned capsule argv. Otherwise continue in this context.",
+      note: "Operator choice: continue here, compact, or use this flag for a fresh context and resume with the capsule argv. No automatic switch.",
     };
   }
   return null;
@@ -433,6 +434,7 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
     id:action.id,token:cursor.pending.token,post_dir:base,project_root:repoRoot(),workdir:repoRoot(),controller:resolve(skillDir,"scripts","advance.mjs"),skill_dir:skillDir,kind:action.skill?"skill":"task",...(action.skill?{skill:action.skill,skill_file:resolve(repoRoot(),".agents/skills",action.skill,"SKILL.md")}:{ }),
     task:action.task,
     ...(action.id==="build.layout"?{
+      layout_scope:"Use frozen content blocks and native paragraphs by section. Preserve exact spans. Return failing block locations and differences only, then rerun full validation.",
       completion_wait:"Allow several minutes for completion (verification, push and deployment). If backgrounded, use the original job notification or status, never a blocking artifact wait or duplicate controller. The WeChat capsule is in controller state, not a standalone file.",
       ...(channels?.includes("wechat")?{
         wechat_body_review:"Before approval, run wechat_body_preview_argv and open processed previews, especially the lead at full size. Check dates against frozen text, phone readability and thin strokes. For animated originals verify the static fallback still conveys the claim. If unavailable, report local conversion as unverified. Never infer server pixels from upload success.",
@@ -464,11 +466,12 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
       reuse_guidance:"Project default is to prefer readable original evidence figures when they explain the claim (pass their paths and what each explains to native baoyu-article-illustrator). When action.explicit_user_preferences.reuse_source_images is present, that explicit user choice overrides the project default (e.g. false = do not force source-image reuse). Never select density yourself or override image_count. Generate new body images only for explanation gaps.",
     }:{}),
     ...(action.id==="research.understand"?{
+      ...(cursor.materialsRefreshed?{refresh:"Materials changed. Index rebuilt. Recheck affected claims, source identity and related citations against blog-memory.md before completing."}:{}),
       ledger_hint:"Use unique uppercase IDs like [F31] (digits only after F). Keep unused research in materials. Preserve attribution, units, dates and qualifiers.",
     }:{}),
     ...(action.id==="research.collect"?{
       ...blogPreflight(repoRoot(),channels),
-      research_scope:"Read the primary source directly. Target background sections to unresolved claims. Return file paths, precise locators and gaps, not document dumps.",
+      research_scope:"Read the primary source directly. Choose scope for this article. Consider what evidence might change the interpretation. Locate figures via text and captions before rendering selected originals. Return file paths, precise locators and gaps, not document dumps.",
       material_paths:{
         repo_root:repoRoot(), post_dir:base, material_dir:resolve(base,"material"),
         path_conventions:{
@@ -496,6 +499,10 @@ async function main(o){
     state=initState(o.slug,o.strategy);
     // Explicit user visual preference (distinct from project default). Once set, cannot be silently flipped
     // in the same workspace without explicit user re-authorization.
+    if(o.reviewCompression && !state.review_compression){
+      state.review_compression=true;
+      saveState(o.slug,state);
+    }
     if(o.reuseSourceImages!==undefined){
       const prevPref=state.image_preferences;
       if(prevPref&&prevPref.source==="explicit-user"&&prevPref.reuse_source_images!==o.reuseSourceImages)throw Error("explicit source-image preference already recorded; cannot be silently changed without explicit user re-authorization");
@@ -749,6 +756,17 @@ async function main(o){
           if(a.skill&&missingSkills(repoRoot(),[a.skill]).length)throw Error("required native Skill unavailable: "+a.skill);
           const missing=(a.outputs??[]).filter(p=>!outputExists(base,p));
           if(missing.length)return blocked(stage.id,"missing expected output: "+missing.join(", "),{action:a.id});
+          if(a.id==="research.understand"){
+            const memory=JSON.parse(readFileSync(resolve(base,"blog-memory.json"),"utf8"));
+            if(memory.materials_sha256!==sha256File(resolve(base,"materials.md"))){
+              // Reuse the ordinary validation and selection route, including duplicate-source checks.
+              const restart=stage.actions.findIndex(x=>x.id==="research.validate-materials");
+              if(restart<0)throw Error("missing material validation action");
+              saveCursor(o.slug,{...freshCursor(stage,o.channels),index:restart,materialsRefreshed:true});
+              request=null;
+              continue;
+            }
+          }
           const review=reviewTask(base,a.id,c.pending.token,o.reviewed);
           if(review?.code==="AGENT_REVIEW")return emit({status:"REVIEW_REQUIRED",stage:stage.id,token:c.pending.token,diagnostic:review});
           if(review)return blocked(stage.id,review.message,{diagnostic:review});
@@ -811,6 +829,14 @@ async function main(o){
         c.pending={id:action.id,token:randomUUID(),kind:"semantic"};
         const result=await taskPayload(stage,action,base,c,false,state,firstSemanticAction(route),o.channels);
         if(result.status==="BLOCKED")return emit(result,2);
+        if(action.id==="visuals.compress" && action.skippable && !state.review_compression &&
+           !c.failed && c.returnTo===undefined && result.action.compression_assessment.auto_skip){
+          delete c.pending;
+          c.index++;
+          saveCursor(o.slug,c);
+          process.stderr.write("visuals.compress skipped: complete compact single-frame PNG/JPEG set, no requested review or pending compression results.\n");
+          continue;
+        }
         if(action.id==="humanization.humanize")c.pending.original_sha256=prepareHumanizerBody(base,c.pending.token);
         saveCursor(o.slug,c);return emit(result);
       }
