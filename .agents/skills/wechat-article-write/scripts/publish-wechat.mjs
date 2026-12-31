@@ -13,6 +13,7 @@ import { postsRoot } from "./path-resolver.mjs";
 import { getWechatAuthorProfile } from "./config-lib.mjs";
 import { readFmValue } from "./frontmatter-lib.mjs";
 import { assertFinalizedArtifactFreshness } from "./artifact-integrity-lib.mjs";
+import { checkImageEvidence } from "./wechat-image-evidence.mjs";
 import { assertPublishableHtml } from "./wechat-preflight-lib.mjs";
 
 function failArgs(message) {
@@ -43,6 +44,7 @@ function parseArgs(argv) {
     }
     if (arg === "--prepare-only") options.prepareOnly = true;
     else if (arg === "--finalize-only") options.finalizeOnly = true;
+    else if (arg === "--image-evidence") options.evidence=argv[++i];
     else if (arg === "--confirmed-draft") options.confirmed = true;
     else if (arg === "--media-id") {
       options.mediaId = argv[++i];
@@ -105,7 +107,7 @@ function loadContext(slug) {
   if (!title || !sourceUrl) throw new Error("frontmatter.title 或 sourceUrl 缺失");
   if (!summary) throw new Error("frontmatter.summary 缺失（微信草稿需要摘要）");
   const wechatSourceUrl = buildWechatSourceUrl(sourceUrl);
-  assertPublishableHtml(html, authorProfile);
+  const images=assertPublishableHtml(html, authorProfile);
 
   const state=readState(slug);
   // An authorized update binds its channel scope: WeChat draft creation for an update is
@@ -123,7 +125,7 @@ function loadContext(slug) {
   assertFinalizedArtifactFreshness(base);
   return {
     base,
-    htmlPath,
+    htmlPath, images,
     coverPath: resolve(base, rootCovers[0]),
     title,
     summary,
@@ -152,17 +154,21 @@ if (options.prepareOnly) {
     author: context.author,
     source_url: context.wechatSourceUrl,
     input_type: "html",
+    body_image_count:context.images.length,
   }) + "\n");
   process.exit(0);
 }
 
 if(getPublishState(options.slug).wechat==="done"){process.stdout.write(JSON.stringify({slug:options.slug,phase:"already-finalized"})+"\n");process.exit(0);}
 const wechatSourceUrl = context.wechatSourceUrl;
+let imageEvidence;
+try { imageEvidence=checkImageEvidence(context.base,context.images,options.mediaId,options.evidence,context.title); }
+catch(error){ failPublish(options.slug,"Existing draft: "+error.message+" Do not delete or recreate.",5); }
 markWechatDone(options.slug, {
   sourceUrl: context.canonicalSourceUrl,
   wechatSourceUrl,
   publish_result: {
-    wechat: { draft_created: true, confirmation_source: "native-result-reported", ...(options.mediaId ? { media_id: options.mediaId } : {}) },
+    wechat: { draft_created: true, ...(imageEvidence?{image_evidence:imageEvidence}:{}), confirmation_source: "native-result-reported", ...(options.mediaId ? { media_id: options.mediaId } : {}) },
   },
 });
 process.stdout.write(JSON.stringify({

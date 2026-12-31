@@ -3,7 +3,7 @@
  * The cursor is resumable control state, NOT a Skill invocation receipt or an authorization token.
  */
 import { existsSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { resolve, dirname, basename } from "node:path";
+import { resolve, dirname, basename, sep } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { initState, readState, saveState, nextStep } from "./state-lib.mjs";
 import { postDir, repoRoot, assertProjectCwd } from "./path-resolver.mjs";
@@ -13,6 +13,8 @@ import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "
 import { validateLedgerStructure } from "./ledger-structure.mjs";
 import { nativeVisual, verifyGeneration } from "./visual-native.mjs";
 import { getWechatAuthorProfile } from "./config-lib.mjs";
+import { checkImageEvidence } from "./wechat-image-evidence.mjs";
+import { assertHtmlAttributeSyntax } from "./wechat-preflight-lib.mjs";
 import { blogPreflight } from "./blog-git-lib.mjs";
 import { reviewTask } from "./agent-review.mjs";
 import { resolveUpdateTarget, buildUpdateIdentity, updateIdentityProblem, existingArtifactMismatch } from "./same-source-lib.mjs";
@@ -30,7 +32,7 @@ const NATIVE_FAILURE_CLASSES = new Set([...FAILURE_CLASSES].filter(value => valu
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
 const handoffLogName = ".handoff-events.jsonl";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--review-compression] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--reuse-source-images | --no-reuse-source-images] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--reviewed <digest>] [--validator-passed] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
+const usage = "advance.mjs <date-slug> [--strategy <name>] [--review-compression] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--reuse-source-images | --no-reuse-source-images] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--reviewed <digest>] [--validator-passed] [--image-evidence LOG_ID|readback-N] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);
@@ -48,9 +50,10 @@ function parse(argv) {
     if(k==="--handoff-after-freeze"){o.handoff=true;continue;}
     if(k==="--handoff-after-visuals"){o.handoffVisuals=true;continue;}
     if(k==="--validator-passed"){o.validatorPassed=true;continue;}
-    if(!["--reviewed","--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id","--native-mode","--update-existing"].includes(k)) throw Error("unknown option: "+k);
+    if(!["--reviewed","--strategy","--channels","--through","--complete","--fail","--failure-class","--diagnostic","--skip","--repair","--retry","--media-id","--image-evidence","--native-mode","--update-existing"].includes(k)) throw Error("unknown option: "+k);
     const v=rest.shift();if(!v||v.startsWith("--"))throw Error("missing value for "+k);
     if(k==="--channels")o.channels=v.split(",").sort();
+    else if(k==="--image-evidence")o.evidence=v;
     else if(k==="--media-id")o.mediaId=v;
     else if(k==="--native-mode")o.nativeMode=v;
     else if(k==="--failure-class")o.failureClass=v;
@@ -68,7 +71,7 @@ function parse(argv) {
   if(o.handoff&&o.handoffVisuals)throw Error("choose one handoff boundary per call");
   if([o.complete,o.fail,o.skip,o.repair,o.retry].filter(Boolean).length>1)throw Error("choose exactly one acknowledgement, failure report or repair");
   if(o.nativeMode&&!["api","remote-api","browser"].includes(o.nativeMode))throw Error("invalid native publication mode");
-  if((o.mediaId||o.confirmed||o.validatorPassed||o.nativeMode)&&!o.complete)throw Error("completion confirmation requires --complete");
+  if((o.evidence||o.mediaId||o.confirmed||o.validatorPassed||o.nativeMode)&&!o.complete)throw Error("completion confirmation requires --complete");
   if(o.mediaId&&(!/^[A-Za-z0-9_-]{1,256}$/u.test(o.mediaId)))throw Error("invalid media id");
   if(o.failureClass&&!o.fail)throw Error("--failure-class requires --fail");
   if(o.diagnostic&&!o.fail)throw Error("--diagnostic requires --fail");
@@ -356,9 +359,8 @@ function collectOriginalSourceAssets(base){
       const full=resolve(dir,entry.name);
       if(entry.isDirectory()){if(entry.name!=="candidates")walk(full,depth+1);}
       else if(/\.(?:png|jpe?g|webp|gif)$/iu.test(entry.name)){
-        const postRel="material/"+full.slice(materialDir.length+1).split("/").join("/");
-        const reviewArgv=["bun","run",resolve(skillDir,"scripts/review-image.mjs"),basename(base),postRel];
-        found.push({post_relative_path:postRel,absolute_path:full,size_bytes:statSync(full).size,review_argv:reviewArgv});
+        const postRel="material/"+full.slice(materialDir.length+1).split(sep).join("/");
+        found.push({post_relative_path:postRel,absolute_path:full,size_bytes:statSync(full).size});
       }
     }
   };
@@ -379,9 +381,10 @@ function buildLayoutConstraints(base,cursor){
     try{derived=describeGzhThemeRequirements(themeId,sourceText);}catch{}
   }
   return {
-    registered_themes:themes,
+    registered_themes:themes.map(({id,name})=>({id,name})),
+    theme_filenames:"article-wechat-source_排版_<name>(<id>).html and matching _预览.html",
     native_paragraphs_argv:["bun","run",resolve(skillDir,"scripts/wechat-content-blocks.mjs"),sourceFile,"--theme","<theme-id>","--json"],
-    layout_guidance:"Use native_html where available. Apply native emphasis by block meaning, never via global phrase replacement. Minimum marks only detect gross regression. Review long URLs at 375px.",
+    layout_guidance:"Use native_html where available. Apply native emphasis by block meaning, never via global phrase replacement. Minimum marks only detect gross regression. Left-align long URLs and references, allow inline code wrapping. Check the 375px overview and zoom only where needed.",
     parent_theme_requirements:{
       note:"Derived from the same rules the parent finalize Gate checks (read-only, theme-scoped; does not replace native gzh-design recipe or native validator). Never mutate frozen source to silence WARNINGs.",
       ...(derived?{selected_theme:derived}:{}),
@@ -441,6 +444,8 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
         wechat_body_preview_argv:["bun","run",resolve(skillDir,"scripts/review-image.mjs"),basename(base),"--wechat-body"]}:{})
     }:{}),
     ...nativeVisual(base,action.skill),
+    ...(action.id==="visuals.cover"?{save_to:"Write exactly one root cover at post_dir/cover.png or post_dir/cover.jpg. cover/ is a work directory."}:{}),
+    ...(action.id==="visuals.infographic"?{placement:"Save imgs/00-infographic-core-summary.* and link it once in visual-draft.md as the first body image before the first substantive H2. Preserve draft.md."}:{}),
     ...(["draft.write","humanization.humanize","build.layout"].includes(action.id)?{
       review:"Main verifies semantic fidelity before --complete. REVIEW_REQUIRED retains this token. Check differences against evidence; --reviewed is only for verified outputs.",
     }:{}),
@@ -458,11 +463,12 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
     ...(action.id==="draft.write"||action.id==="humanization.editorial-review"?{
       evidence_review:"Register quantitative claims, dates and comparisons with evidence before use. Verify the comparison set for superlatives. Omit incidental metrics. Verify direction of change, subject, timing, qualifiers and units against cited evidence. Resolve REVIEW_REQUIRED by judgement. Do not routinely run the offline claim matcher or generate aliases.",
     }:{}),
-    ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft --native-mode browser only for browser mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
+    ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"For illustrated drafts pass --image-evidence LOG_ID from native-command.mjs (API), or readback-N only after checking N body images in the actual existing draft. Never infer N from local HTML. Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft --native-mode browser only for browser mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
     ...(resumed?{resume:"Existing task was already dispatched. Inspect existing output; reuse it if valid. Do not repeat an uncertain external effect. For WeChat, reconcile the existing draft before acknowledgement; if creation cannot be ruled out, stop."}:{}),
     ...(action.id==="visuals.compress"?{compression_assessment:await assessCompressionCandidates(base,channels?.length?channels:undefined)}:{}),
     ...(action.id==="visuals.illustrate"?{
-      original_source_assets:collectOriginalSourceAssets(base),
+      original_source_assets:collectOriginalSourceAssets(base).map(({post_relative_path,size_bytes})=>({post_relative_path,size_bytes})),
+      source_review_argv:["bun","run",resolve(skillDir,"scripts/review-image.mjs"),basename(base),"<post_relative_path>"],
       reuse_guidance:"Project default is to prefer readable original evidence figures when they explain the claim (pass their paths and what each explains to native baoyu-article-illustrator). When action.explicit_user_preferences.reuse_source_images is present, that explicit user choice overrides the project default (e.g. false = do not force source-image reuse). Never select density yourself or override image_count. Generate new body images only for explanation gaps.",
     }:{}),
     ...(action.id==="research.understand"?{
@@ -471,7 +477,7 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
     }:{}),
     ...(action.id==="research.collect"?{
       ...blogPreflight(repoRoot(),channels),
-      research_scope:"Read the primary source directly. Choose scope for this article. Consider what evidence might change the interpretation. Locate figures via text and captions before rendering selected originals. Return file paths, precise locators and gaps, not document dumps.",
+      research_scope:"Read the primary source directly. Choose scope for this article. Stop duplicate retrieval once the authorized source is complete. Consider what evidence might change the interpretation. Locate figures via text and captions before rendering selected originals. Return file paths, precise locators and gaps, not document dumps.",
       material_paths:{
         repo_root:repoRoot(), post_dir:base, material_dir:resolve(base,"material"),
         path_conventions:{
@@ -714,6 +720,8 @@ async function main(o){
           }
           return blocked(stage.id,"pending task no longer matches current artifact or publication conditions; reconcile its existing output before resuming");
         }
+        if(a.id==="publish.wechat"&&c.pending.createdDraft && request!=="complete")
+          return blocked(stage.id,"Existing draft reported. Reconcile images with the same token. Never resend or delete.",{token:c.pending.token,action:a.id});
         if(request==="fail"){
           if(a.id==="publish.wechat"&&o.failureClass==="native-prerequisite"){
             if(o.fail!==c.pending.token)throw Error("stale failure-report token");
@@ -747,7 +755,7 @@ async function main(o){
         if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion, permitted skip, or a supported failure report");
         if((o.complete??o.skip)!==c.pending.token)throw Error("stale or mismatched task token");
         if(request==="skip"&&!a.skippable)throw Error("mandatory task cannot be skipped");
-        if((o.mediaId||o.confirmed||o.nativeMode)&&a.id!=="publish.wechat")throw Error("draft confirmation is only valid for WeChat");
+        if((o.evidence||o.mediaId||o.confirmed||o.nativeMode)&&a.id!=="publish.wechat")throw Error("draft confirmation is only valid for WeChat");
         if(o.validatorPassed&&a.id!=="build.layout")throw Error("--validator-passed is only valid when completing build.layout");
         if(request==="complete"&&a.id==="build.layout"&&!o.validatorPassed)throw Error("native gzh-design validator success must be explicitly reported with --validator-passed before completing build.layout");
         if(request==="complete"){
@@ -803,7 +811,16 @@ async function main(o){
             if(!o.mediaId&&!o.confirmed)throw Error("actual native draft success must be confirmed; do not infer it from HTML");
             assertFinalizedArtifactFreshness(base);
             if(c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("publication manifest changed after dispatch; reconcile existing draft");
-            c.wechatConfirmation={...(o.mediaId?{mediaId:o.mediaId}:{}),reported:true};
+            const created=o.mediaId??true;
+            if(c.pending.createdDraft && c.pending.createdDraft!==created)throw Error("Existing draft identity changed. Reconcile before completion.");
+            c.pending.createdDraft=created;
+            saveCursor(o.slug,c);
+            try{
+              checkImageEvidence(base,assertHtmlAttributeSyntax(readFileSync(resolve(base,"article-wechat.html"),"utf8")),o.mediaId,o.evidence,c.wechatCapsule.title);
+            }catch(error){
+              return blocked(stage.id,"Draft creation reported, image integrity unresolved. "+error.message,{token:c.pending.token,action:a.id,retryable:false});
+            }
+            c.wechatConfirmation={...(o.evidence?{evidence:o.evidence}:{}),...(o.mediaId?{mediaId:o.mediaId}:{}),reported:true};
           }
         }
         delete c.pending;delete c.failed;
@@ -848,7 +865,7 @@ async function main(o){
         if(!c.wechatConfirmation?.reported)throw Error("missing native draft confirmation; no finalization");
         assertFinalizedArtifactFreshness(base);
         if(c.wechatManifest!==sha256File(resolve(base,manifestName)))throw Error("publication manifest changed after draft creation; reconcile instead of resending");
-        args=[...args,"--confirmed-draft",...(c.wechatConfirmation.mediaId?["--media-id",c.wechatConfirmation.mediaId]:[])];
+        args=[...args,"--confirmed-draft",...(c.wechatConfirmation.evidence?["--image-evidence",c.wechatConfirmation.evidence]:[]),...(c.wechatConfirmation.mediaId?["--media-id",c.wechatConfirmation.mediaId]:[])];
       }
       if(action.id==="publish.prepare-wechat"&&!["done","blocked"].includes(state.publish.blog))throw Error("blog is neither verified nor explicitly blocked");
       const cmdArgs=action.id==="research.validate-understanding"?[...args,"--json"]:args;

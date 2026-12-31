@@ -1,3 +1,7 @@
+import { unified } from "unified";
+import remarkParse from "remark-parse";
+import remarkFrontmatter from "remark-frontmatter";
+import remarkGfm from "remark-gfm";
 import { extractBody } from "./frontmatter-lib.mjs";
 
 export const NON_SUBSTANTIVE_HEADINGS = new Set(["参考资料", "延伸阅读"]);
@@ -43,21 +47,21 @@ export function stripNonSubstantiveTailSections(body) {
   return firstTrailingNonSubstantive ? text.slice(0, firstTrailingNonSubstantive.start).trimEnd() : text;
 }
 
-export function collectMarkdownImages(body) {
+export const markdownParser = unified().use(remarkParse).use(remarkFrontmatter).use(remarkGfm);
+export function collectVisualImages(markdown) {
   const images = [];
-  let offset = 0;
-  let inFence = false;
-  for (const line of String(body ?? "").match(/[^\r\n]*(?:\r?\n|$)/gu) ?? []) {
-    if (/^\s*```/u.test(line)) {
-      inFence = !inFence;
-    } else if (!inFence) {
-      const imageRe = /!\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)/gu;
-      let match;
-      while ((match = imageRe.exec(line)) !== null) images.push({ src: match[1], index: offset + match.index });
-    }
-    offset += line.length;
+  function visit(node) {
+    if (node.type === "imageReference") throw new Error("Use inline Markdown images in visual-draft.md");
+    if (node.type === "image") images.push({ src: node.url, alt: node.alt, title: node.title, index: node.position.start.offset, end: node.position.end.offset });
+    for (const child of node.children ?? []) visit(child);
   }
+  visit(markdownParser.parse(markdown));
   return images;
+}
+
+
+export function collectMarkdownImages(body) {
+  return collectVisualImages(String(body ?? "")).map(({src,index})=>({src,index}));
 }
 
 export function normalizeSourceImageKey(value) {

@@ -123,6 +123,10 @@ delivery. Use the emitted canonical_signature verbatim, including terminal punct
 For paragraphs and list items use display_html directly inside native text components. It is escaped once for text nodes and uses <br> for line breaks. Never insert it into attributes. For emphasis select meaningful claims or terms manually in display_text before escaping, never mechanically underline transitions to hit a quota. Check the entire opening quote including its first clause against one contiguous source passage. Preserve literal punctuation and reference URLs. markdown_text retains inline delimiters.
 Preserve actual backticks inside literal code. Never print Markdown delimiters as HTML text.
 
+For long links and references use left alignment and allow long inline tokens to wrap. Check quote-card whitespace.
+Inspect the 375px overview for distribution and the measured clipping/overflow list first. Inspect affected
+areas and detailed figures at readable resolution. Avoid stepping through every viewport by default.
+
 Optional read-only mobile viewport check on the generated native preview (uses Chrome DevTools
 `Emulation.setDeviceMetricsOverride` for a true 375/390 CSS px viewport, not the outer window size):
 

@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "6.9.0"
+  version: "6.10.0"
 ---
 
 # 微信公众号文章写作
@@ -78,7 +78,7 @@ that model history was cleared — count recycling only when the host actually s
 verify first-turn input size accordingly. If the Harness cannot recycle context, ignore the affordance
 and continue; the affordance never blocks the workflow. Never replay completed upstream hosting, layout
 or publishing steps to fix a downstream layout defect.
-Do not create isolated Agents merely to invoke Skills. Where supported and authorized, transfer an entire image-heavy stage to a fresh execution context using the verified capsule. Keep one controller owner, serial image operations and native preferences. Return paths and findings, not image galleries or full logs. Main still reviews the final outputs. Keep authorization and requirements explicit.
+Do not create isolated Agents merely to invoke Skills. If the operator chooses isolation, transfer the image-heavy stage using the verified capsule. Keep one controller owner, serial image operations and native preferences. Return paths and findings, not image galleries or full logs. Main still reviews the final outputs. Keep authorization and requirements explicit.
 For native commands, use saved inputs, native structured output and compact receipts; retain full logs
 under the private post directory and inspect only relevant failures. Do not manually rerun full verify
 when the controller already owns it. For noninteractive noisy native commands use the optional
@@ -99,6 +99,10 @@ Group consecutive non-semantic operations; see action references.
   request, channel rejection or known compatibility issue. This persists for the post. Otherwise the
   controller can skip routine compression after inspecting the complete set. Final image checks remain mandatory.
   For a conditional task explicitly marked skippable, use `--skip <token>` only when unnecessary.
+  For illustrated WeChat API drafts capture the native command with the wrapper above. Add
+  `--image-evidence <log_id>` to completion. A pending draft is never permission to send again.
+  Only after checking the actual existing draft may you instead report `--image-evidence readback-N`
+  where N is the observed body image count. See references/publishing.md.
   For actual WeChat draft success, pass the returned media id with `--media-id <id>`, or
   `--confirmed-draft --native-mode browser` when browser mode has no id. Never infer remote success from local files.
 - REVIEW_REQUIRED: the action remains pending. Check every flagged difference against the actual

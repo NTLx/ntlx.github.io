@@ -7,7 +7,7 @@ function walk(node, visit) {
 
 export default function rehypeImagePerformance() {
   return (tree, file) => {
-    const isArticle = String(file?.path ?? '').includes('/articles/');
+    const isArticle = String(file?.path ?? '').replaceAll('\\','/').includes('/articles/');
     let firstArticleImage = true;
 
     walk(tree, (node) => {
