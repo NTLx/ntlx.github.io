@@ -31,7 +31,7 @@ export function assertHtmlAttributeSyntax(html) {
     }
     if (tag[1].toLowerCase() === "img") {
       const src = attrs.get("src");
-      images.push(src?.value);
+      images.push(attrs.get("data-local-path")?.value || src?.value);
       if (!src?.quoted || !src.value?.trim() || !/^[\x00-\x7F]+$/u.test(src.value)) throw Error("every <img> src must be a non-empty ASCII URL or path with ASCII quotes");
     }
   }

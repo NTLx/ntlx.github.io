@@ -1,5 +1,6 @@
 import {expect,test} from "bun:test";
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from "node:fs";
+import {checkMobilePreview} from "../scripts/wechat-mobile-preview.mjs";
+import {existsSync,mkdtempSync,mkdirSync,writeFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {randomUUID} from "node:crypto";
@@ -30,10 +31,22 @@ test("success with a failed body upload or wrong ID never certifies an illustrat
     writeFileSync(file+".stderr",both+"[wechat-api] Failed to upload b: 9500003 image upload process timeout\n"+end);
     expect(check).toThrow("upload failed");
     writeFileSync(file+".stderr",both+end);
+    expect(()=>checkImageEvidence(dir,["b","a"],"test",id,"文章")).toThrow("order");
     expect(check().server_verified).toBe(false);
     expect(()=>checkImageEvidence(dir,["a","b"],"other",id,"文章")).toThrow("match");
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test.skipIf(!existsSync("/usr/bin/google-chrome")&&!process.env.CHROME_BIN)("mobile preview loads article and captures a bounded 375px overview",async()=>{
+  const dir=mkdtempSync(join(tmpdir(),"mobile-article-"));
+  try{
+    const page=join(dir,"test.html");
+    writeFileSync(page,'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><section style="height:6000px">Top</section><p>End</p></body></html>');
+    const result=await checkMobilePreview(page,{widths:[375],outDir:dir});
+    expect(result.ok,JSON.stringify(result)).toBe(true);
+    expect(existsSync(result.measurements[0].overview)).toBe(true);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+},30000);
 
 test("article lead priority survives Windows separators",()=>{
   for(const path of ["D:\\docs\\articles\\example.md","/docs/articles/example.md"]){

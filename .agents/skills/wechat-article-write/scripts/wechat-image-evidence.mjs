@@ -23,5 +23,7 @@ export function checkImageEvidence(base,images,mediaId,evidence,title){
   const attempted=[...log.matchAll(/^\[wechat-api\] Uploading body image: (.+)$/gmu)];
   if(attempted.length!==uploads.length||!log.includes("Published successfully! media_id: "+mediaId))
     throw Error("Incomplete native image log: "+attempted.length+"/"+uploads.length+" upload attempts. Inspect the existing draft.");
+  if(attempted.some((m,i)=>m[1]!==uploads[i]))
+    throw Error("Native image sources differ from the frozen HTML. Verify order in the existing draft.");
   return {source:"native-upload-log",count:expected,upload_attempts:attempted.length,server_verified:false};
 }

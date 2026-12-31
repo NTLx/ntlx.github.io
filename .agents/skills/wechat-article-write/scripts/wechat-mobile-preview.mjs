@@ -134,6 +134,16 @@ function createPipeCdp(proc, allowedOrigin) {
   let nextId = 1;
   let buffer = "";
   const pending = new Map();
+  let disconnected;
+  function disconnect(error){
+    disconnected ??= new Error("Browser pipe closed: "+(error?.message??"check CHROME_BIN"));
+    for(const {reject,timer} of pending.values()){clearTimeout(timer);reject(disconnected);}
+    pending.clear();
+  }
+  proc.on("error",disconnect);
+  reader.on("error",disconnect);
+  writer.on("error",disconnect);
+  reader.on("end",()=>disconnect());
   reader.on("data", (chunk) => {
     buffer += chunk.toString("utf8");
     let idx;
@@ -161,6 +171,7 @@ function createPipeCdp(proc, allowedOrigin) {
     }
   });
   function send(method, params = {}, sessionId = undefined) {
+    if(disconnected)return Promise.reject(disconnected);
     const id = nextId++;
     return new Promise((resolveP, rejectP) => {
       const timer = setTimeout(() => {
