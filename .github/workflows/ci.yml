@@ -17,6 +17,21 @@ env:
   BUILD_PATH: "."
 
 jobs:
+  windows-agent:
+    name: Windows agent tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: npm ci
+      - run: npm run test:agent
   verify:
     name: Verify (tests + architecture + build)
     runs-on: ubuntu-24.04
