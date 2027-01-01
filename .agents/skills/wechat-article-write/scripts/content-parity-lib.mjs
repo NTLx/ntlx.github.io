@@ -278,7 +278,7 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
         .replace(/</gu, "\u0002").replace(/>/gu, "\u0003").replace(/&/gu, "\u0004");
       const text = normalizeVisibleText(decodedProtected)
         .replace(/\u0002/gu, "<").replace(/\u0003/gu, ">").replace(/\u0004/gu, "&");
-      if (text) pushEntry(node, "paragraph", text, { display_text: text.replace(/\s+/gu, " ").trim().slice(0, 200) });
+      if (text) pushEntry(node, "paragraph", text, { display_text: text.replace(/\s+/gu, " ").trim().slice(0, 200), review_text: text });
       return;
     }
     if (node.type === "heading" || node.type === "thematicBreak") return;

@@ -18,7 +18,7 @@ env:
 
 jobs:
   windows-agent:
-    name: Windows agent tests
+    name: Windows verification
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -31,7 +31,7 @@ jobs:
         with:
           bun-version: latest
       - run: npm ci
-      - run: npm run test:agent
+      - run: npm run verify
   verify:
     name: Verify (tests + architecture + build)
     runs-on: ubuntu-24.04

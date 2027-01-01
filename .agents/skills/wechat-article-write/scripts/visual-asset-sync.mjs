@@ -174,14 +174,14 @@ export async function assessCompressionCandidates(base,targetChannels) {
     for (const img of collectVisualImages(readFileSync(visualPath, "utf8"))) {
       const p = resolve(base, img.src);
       if (!existsSync(p)) { complete=false; continue; }
-      const meta = await sharp(p).metadata();
+      const meta = await sharp(process.platform==="win32"?readFileSync(p):p).metadata();
       items.push({ ...decideCompressionForFile({ path: img.src, size_bytes: statSync(p).size, width: meta.width, height: meta.height, has_alpha: meta.hasAlpha, format: meta.format, pages: meta.pages },{targetChannels}), pages:meta.pages??1, role: "body" });
     }
   }
   for (const cover of ["cover.png", "cover.jpg"]) {
     const p = resolve(base, cover);
     if (!existsSync(p)) continue;
-    const meta = await sharp(p).metadata();
+    const meta = await sharp(process.platform==="win32"?readFileSync(p):p).metadata();
     items.push({ path:cover, size_bytes:statSync(p).size, size_kb:Math.round(statSync(p).size/1024), has_alpha:Boolean(meta.hasAlpha), width:meta.width, height:meta.height, format:meta.format,
       pages:meta.pages??1, role:"cover", compress_recommended:false, recommended_action:"skip-compression",
       reasons:["Preserve root cover. Resolve explicit channel limits on a separate working copy."] });

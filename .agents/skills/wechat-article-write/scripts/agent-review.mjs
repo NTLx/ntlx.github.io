@@ -72,7 +72,7 @@ export function layoutIssues(markdown, html) {
       if (!visible.includes(code.replace(/\s+/gu,""))) issues.push({kind:"inline_code",lines:entry.lines,text:code.slice(0,120)});
     }
   }
-  const text = entries.filter(e=>e.kind!=="code").map(e=>e.kind==="table"?(e.display_rows??e.rows).flat().join(" "):e.kind==="html"?e.text:e.review_text||e.text).join("\n");
+  const text = entries.filter(e=>e.kind!=="code").map(e=>e.kind==="table"?(e.display_rows??e.rows).flat().join(" "):e.review_text||e.text).join("\n");
   const readable = reviewText.replace(/\x00CODE_\d+\x00/gu," ");
   differences(text,readable,"source_only",issues);
   differences(readable,text,"html_only",issues);

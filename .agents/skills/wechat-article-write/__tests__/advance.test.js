@@ -178,11 +178,11 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(readFileSync(join(f.dir,"visual-draft.md"),"utf8")).toBe(draft);
     blocked(f.run("--skip",cover.action.token));blocked(f.ack(cover));
     await raster(f.dir,"cover.png");
-    expect(cover.action.native_visual.read_first.at(-1)).replaceAll("\\","/").toEndWith("/hand-drawn-edu.md");
+    expect(cover.action.native_visual.read_first.at(-1).replaceAll("\\","/")).toEndWith("/hand-drawn-edu.md");
     expect(blocked(f.ack(cover)).error).toContain("Missing native generation");
     nativeFixture(f.dir,"cover","cover.png");
     const lead=action(f.ack(cover),"visuals.infographic");
-    mkdirSync(join(f.dir,"imgs"),{recursive:true});await raster(f.dir,"imgs/00-infographic-core-summary.png");
+    expect(existsSync(join(f.dir,"imgs"))).toBe(true);await raster(f.dir,"imgs/00-infographic-core-summary.png");
     f.write("visual-draft.md",draft.replace("## 机制","![导读](imgs/00-infographic-core-summary.png)\n\n## 机制"));
     nativeFixture(f.dir,"infographic","imgs/00-infographic-core-summary.png");
     const illustrate=action(f.ack(lead),"visuals.illustrate");
@@ -264,7 +264,7 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(existsSync(join(f.dir,"visual-draft.md"))).toBe(false);
     expect(f.readState().last_complete_step).toBe(3);
   });
-  for(const illustrated of [false,true])test("pending draft cannot be replayed or finalized without evidence, images="+illustrated,()=>{
+  for(const illustrated of [false,true,"api"])test("pending draft cannot be replayed or finalized without evidence, images="+illustrated,()=>{
     const f=fixture(6,{blog:"done",wechat:"pending"});
     const state=f.readState();state.publish_result={blog:{site_deployed:true,deployed_commit:"abc123",remote_pushed:true}};state.commit="abc123";state.pushed=true;f.write(".pipeline-state.json",JSON.stringify(state));
     mkdirSync(join(f.dir,"imgs"));f.write("cover.png","synthetic cover");
@@ -293,6 +293,18 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
       blocked(f.ack(next,...receipt,"--image-evidence","readback-0"));
       expect(f.readState().publish.wechat).toBe("pending");
       receipt.push("--image-evidence","readback-1");
+    }
+    if(illustrated==="api"){
+      f.write("mock.mjs",`globalThis.fetch=async(url,opts)=>{
+        if(!url.startsWith("https://api.weixin.qq.com/cgi-bin/draft/get?")||JSON.parse(opts.body).media_id!=="synthetic-media")throw Error();
+        return Response.json({news_item:[{title:"控制器测试",content:'<img data-src="https://mmbiz.qpic.cn/a">'}]});
+      };`);
+      const r=spawnSync(process.execPath,["--preload",join(f.dir,"mock.mjs"),SCRIPT,SLUG,"--complete",next.action.token,...receipt.slice(0,4),"--image-evidence","draft-get"],
+        {cwd:PROJECT,env:{...process.env,PIPELINE_POSTS_ROOT:f.root,WECHAT_ACCESS_TOKEN:"fixture-secret"},encoding:"utf8"});
+      expect(JSON.parse(r.stdout).status,r.stdout).toBe("DONE");
+      expect(f.readState().publish_result.wechat.image_evidence).toMatchObject({source:"draft-get",count:1,server_verified:true});
+      expect(r.stdout+r.stderr+JSON.stringify(f.readState())).not.toContain("fixture-secret");
+      return;
     }
     const done=f.ack(next,...receipt);
     expect(done.status,JSON.stringify(done)).toBe("DONE");

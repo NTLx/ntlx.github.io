@@ -32,7 +32,7 @@ const NATIVE_FAILURE_CLASSES = new Set([...FAILURE_CLASSES].filter(value => valu
 const revision = createHash("sha256").update(JSON.stringify(workflow)).digest("hex");
 const manifestName = ".step5-artifacts.json";
 const handoffLogName = ".handoff-events.jsonl";
-const usage = "advance.mjs <date-slug> [--strategy <name>] [--review-compression] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--reuse-source-images | --no-reuse-source-images] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--reviewed <digest>] [--validator-passed] [--image-evidence LOG_ID|readback-N] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
+const usage = "advance.mjs <date-slug> [--brief] [--strategy <name>] [--review-compression] [--channels blog|wechat|blog,wechat] [--update-existing <blog-slug>] [--reuse-source-images | --no-reuse-source-images] [--through research|draft|humanization|visuals|build | --handoff-after-freeze | --handoff-after-visuals] [--complete <token> [--reviewed <digest>] [--validator-passed] [--image-evidence LOG_ID|draft-get|readback-N] [--media-id <id> | --confirmed-draft --native-mode browser] | --fail <token> --failure-class <class> [--diagnostic <text>] | --skip <token> | --repair <action-id> | --retry <token>]";
 function parse(argv) {
   const [slug,...rest] = argv;
   if (!/^\d{4}-\d{2}-\d{2}-[\p{L}\p{N}_-]+$/u.test(slug ?? "")) throw Error(usage);

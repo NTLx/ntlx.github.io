@@ -14,7 +14,7 @@ import { planOwnedTaskReclamation } from "../scripts/native-command.mjs";
 const PROJECT = resolve(import.meta.dir, "../../../..");
 const SCRIPT_DIR = join(PROJECT, ".agents/skills/wechat-article-write/scripts");
 const roots = [];
-afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true, maxRetries: 4 }); });
+afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
 
 describe("V1/V2 visual and compression decision guidance", () => {
   test("decideCompressionForFile skips compact modern formats, flags alpha, and only recommends PNG with size room", () => {
