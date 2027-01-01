@@ -11,7 +11,7 @@ export const requiredSkills = stage => specialistActions([stage]).filter(a => a.
 const CONDITIONS = new Set(["hosting-needed","prepare-needed","blog-publish","blog-local-commit","blog-reconcile","wechat-incomplete"]);
 export const missingSkills = (root, names) => [...new Set(names)].filter(name => !existsSync(resolve(root, ".agents/skills", name, "SKILL.md")));
 function readInvocationCapsule(base, rel) {
-  const source = readFileSync(resolve(base, rel), "utf8");
+  const source = readFileSync(resolve(base, rel), "utf8").replace(/\r\n/g,"\n");
   const matches = [...source.matchAll(/\x60\x60\x60text\n(Mode:\n[\s\S]*?)\n\x60\x60\x60/gu)];
   if (matches.length !== 1) throw Error("expected one native invocation capsule: " + rel);
   return matches[0][1];

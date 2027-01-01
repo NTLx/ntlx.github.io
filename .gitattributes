@@ -1,0 +1,7 @@
+# Keep executable skill contracts and their fixtures identical across checkouts.
+.agents/skills/**/*.md text eol=lf
+.agents/skills/**/*.mjs text eol=lf
+.agents/skills/**/*.js text eol=lf
+.agents/skills/**/*.ts text eol=lf
+.agents/skills/**/*.json text eol=lf
+.baoyu-skills/**/EXTEND.md text eol=lf

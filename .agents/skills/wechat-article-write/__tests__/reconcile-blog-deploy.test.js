@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const SCRIPT = resolve(import.meta.dir, "../scripts/reconcile-blog-deploy.mjs");
@@ -51,6 +51,9 @@ function fixture({ status = "completed", conclusion = "success", headSha = FULL_
   const gh = join(binDir, "gh");
   writeFileSync(gh, `#!/usr/bin/env node\nconsole.log(JSON.stringify([{databaseId:123,status:${JSON.stringify(status)},conclusion:${JSON.stringify(conclusion)},headSha:${JSON.stringify(headSha)},url:"https://github.com/example/repo/actions/runs/123"}]))\n`);
   chmodSync(gh, 0o755);
+  if (process.platform === "win32") {
+    for (const file of [git, gh]) writeFileSync(file + ".cmd", `@node "${file}" %*\r\n`);
+  }
 
   const preload = join(root, "fetch-preload.mjs");
   writeFileSync(preload, "globalThis.fetch = async (url) => ({ ok: true, status: 200, url: String(url) });\n");
@@ -65,7 +68,7 @@ function run(fx, ...args) {
       ...process.env,
       PIPELINE_POSTS_ROOT: fx.postsRoot,
       PIPELINE_REPO_ROOT: fx.repoRoot,
-      PATH: `${fx.binDir}:${process.env.PATH}`,
+      PATH: `${fx.binDir}${delimiter}${process.env.PATH}`,
     },
     encoding: "utf8",
   });

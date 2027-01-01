@@ -5,7 +5,7 @@
  * 所有脚本统一使用纯 date-slug，不再接受路径/文件路径等输入。
  */
 
-import { resolve } from "node:path";
+import { resolve, relative } from "node:path";
 import { realpathSync } from "node:fs";
 
 /** 本项目 checkout 的根目录，锚定在本模块自身位置，与进程 cwd 和环境变量无关。 */
@@ -28,7 +28,7 @@ export function assertProjectCwd() {
   const expected = process.env.PIPELINE_REPO_ROOT ? resolve(process.env.PIPELINE_REPO_ROOT) : PROJECT_ROOT;
   const cwd = process.cwd();
   // macOS tmpdir paths (/var/...) differ from process.cwd() (/private/var/...); compare real paths.
-  if (realpathSync(cwd) !== realpathSync(expected)) {
+  if (relative(realpathSync(expected),realpathSync(cwd)) !== "") {
     throw new Error(
       `Step 4 must run from the project root ${expected} (cwd is ${cwd}); ` +
       "raster generation would otherwise resolve environment-level backend configuration",

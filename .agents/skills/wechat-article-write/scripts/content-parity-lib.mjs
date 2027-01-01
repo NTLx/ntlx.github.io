@@ -239,11 +239,12 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
 
   const pushEntry = (node, kind, text, extra = {}, rangeNode = node) => {
     if (!text) return;
-    const displayText = kind === "code"
+    const reviewText = kind === "code"
       ? String(extra.code ?? text)
-      : astInlineVisible(node, { definitions: linkDefs }).replace(/\s+/gu, " ").trim().slice(0, 200);
+      : astInlineVisible(node, { definitions: linkDefs }).replace(/\s+/gu, " ").trim();
+    const displayText=kind==="code"?reviewText:reviewText.slice(0,200);
     entries.push({
-      text, kind, display_text: displayText,
+      text, kind, display_text: displayText, review_text: reviewText,
       section_index: sectionIndexAtOffset(node.position?.start?.offset ?? 0),
       lines: lineRangeFor(rangeNode, bodyFirstLine),
       ...extra,

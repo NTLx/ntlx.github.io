@@ -405,6 +405,7 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
     const problem=frozenDraftProblem(base,state);
     if(problem)return {status:"BLOCKED",stage:stage.id,error:problem};
     if(action.id==="visuals.illustrate" && !existsSync(resolve(base,"visual-draft.md")))return {status:"BLOCKED",stage:stage.id,error:"Restore visual-draft.md with the accepted lead."};
+    mkdirSync(resolve(base,"imgs"),{recursive:true});
     try {initializeVisualDraft(base,{refreshText:action.id==="visuals.infographic" && state.last_complete_step===3});}
     catch(error){return {status:"BLOCKED",stage:stage.id,error:error.message,action:action.id};}
   }

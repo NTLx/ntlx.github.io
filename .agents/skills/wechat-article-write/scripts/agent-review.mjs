@@ -9,7 +9,7 @@ import { flattenHtml } from "./delivery-structure.mjs";
 import { humanizerBodyPath } from "./humanizer-body-lib.mjs";
 import { validateLedgerStructure } from "./ledger-structure.mjs";
 
-const tokens = /https?:\/\/[^\s）)>\]，。]+|(?<!\d)(?:\d{4}-\d{2}-\d{2}(?!\d)|\d{4}年\d{1,2}月\d{1,2}日)|(?:SHA-\d+|OAuth\s+\d+(?:\.\d+)+|v\d+(?:\.\d+)+)|[+−-]?\d+(?:[.,]\d+)*[%％]?/gu;
+const tokens = /https?:\/\/[^\s）)>\]，。]+|(?<!\d)(?:\d{4}-\d{2}-\d{2}(?!\d)|\d{4}[ \t]*年[ \t]*\d{1,2}[ \t]*月[ \t]*\d{1,2}[ \t]*日)|(?:SHA-\d+|OAuth\s+\d+(?:\.\d+)+|v\d+(?:\.\d+)+)|[+−-]?\d+(?:[.,]\d+)*[%％]?/gu;
 function draftKey(match){
   const value=match[0],text=match.input;
   if(!/^[+−-]?\d+(?:[.,]\d+)*$/u.test(value))return evidenceKey(value);
@@ -19,7 +19,7 @@ function draftKey(match){
 }
 // Draft only. Do not convert currencies, percentages, scale or sign.
 export function evidenceKey(value){
-  const date=value.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日$/u);
+  const date=value.replace(/[ \t]/gu,"").match(/^(\d{4})年(\d{1,2})月(\d{1,2})日$/u);
   if(date){
     const iso=[date[1],date[2].padStart(2,"0"),date[3].padStart(2,"0")].join("-");
     const d=new Date(iso+"T00:00:00Z");
@@ -29,7 +29,7 @@ export function evidenceKey(value){
 }
 
 function differences(source, target, direction, issues) {
-  const key=direction==="draft_only"?draftKey:m=>m[0];
+  const key=direction==="draft_only"?draftKey:m=>m[0].endsWith("日")?m[0].replace(/[ \t]/gu,""):m[0];
   const known = new Set(Array.from(target.matchAll(tokens),key));
   for (const m of source.matchAll(tokens)) {
     if (known.has(key(m))) continue;
@@ -72,7 +72,7 @@ export function layoutIssues(markdown, html) {
       if (!visible.includes(code.replace(/\s+/gu,""))) issues.push({kind:"inline_code",lines:entry.lines,text:code.slice(0,120)});
     }
   }
-  const text = entries.filter(e=>e.kind!=="code").map(e=>e.text).join("\n");
+  const text = entries.filter(e=>e.kind!=="code").map(e=>e.kind==="table"?e.display_rows.flat().join(" "):e.review_text||e.text).join("\n");
   const readable = reviewText.replace(/\x00CODE_\d+\x00/gu," ");
   differences(text,readable,"source_only",issues);
   differences(readable,text,"html_only",issues);
