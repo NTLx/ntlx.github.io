@@ -18,7 +18,7 @@ test("lock preserves foreign, live and ambiguous records; release is owner-bound
     expect(readFileSync(path,"utf8")).toBe("{broken");
   }finally{rmSync(root,{recursive:true,force:true});}
 });
-test("SIGTERM releases owned lock and another process can acquire",async()=>{
+test.skipIf(process.platform === "win32")("SIGTERM releases owned lock and another process can acquire",async()=>{
   const root=mkdtempSync(join(tmpdir(),"term-lock-")),path=join(root,"lock");
   const lib=resolve(import.meta.dir,"../scripts/process-lock-lib.mjs");
   const runner=join(root,"runner.mjs");
@@ -35,7 +35,7 @@ test("SIGTERM releases owned lock and another process can acquire",async()=>{
   }finally{if(child.exitCode===null&&child.signalCode===null){child.kill("SIGKILL");await exit;}rmSync(root,{recursive:true,force:true});}
 },15000);
 
-test("interrupted subprocess leaves its lock for explicit reconciliation",()=>{
+test.skipIf(process.platform === "win32")("interrupted subprocess leaves its lock for explicit reconciliation",()=>{
  const root=mkdtempSync(join(tmpdir(),"child-lock-")),path=join(root,"lock");
  try{
   const lock=acquireProcessLock(path);

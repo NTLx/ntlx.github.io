@@ -194,7 +194,7 @@ describe("Round-2 P2 and Codex round-2 findings", () => {
     expect(r2.alignment.independently_verified).toBe(false);
   });
 
-  test("5055588745: parent exits on SIGTERM but grandchild ignores SIGTERM -> process group still killed, no late marker", () => {
+  test.skipIf(process.platform === "win32")("5055588745: parent exits on SIGTERM but grandchild ignores SIGTERM -> process group still killed, no late marker", () => {
     const root = tempDir("orphan-gc-");
     const slug = "2026-12-25-orphan-gc";
     mkdirSync(join(root, slug), { recursive: true });

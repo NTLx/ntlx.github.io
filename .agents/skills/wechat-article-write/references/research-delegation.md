@@ -4,6 +4,10 @@ Main chooses a fresh context only for substantial independent work. Use the host
 or a new session with a shared directory. If neither exists, use scoped reads in Main. Do not require
 a particular model, role name, message bus or additional files.
 
+Use background work only with a reliable completion signal. For a blocking dependency,
+wait in the foreground or handle it locally. A running task is not a completed handoff.
+Return once the question is answered or evidence is exhausted. Leave edits to one writer.
+
 Give one objective, absolute read paths, relevant source ranges, forbidden changes and a stop condition.
 No inherited transcript, credentials, controller tokens, publication authority or nested delegation.
 Parallelize independent reads only. Preserve native serial image generation and one writer per artifact.

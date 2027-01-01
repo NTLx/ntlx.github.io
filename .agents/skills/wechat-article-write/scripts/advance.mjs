@@ -13,7 +13,7 @@ import { prepareHumanizerBody, humanizerBodyPath, completeHumanizerBody } from "
 import { validateLedgerStructure } from "./ledger-structure.mjs";
 import { nativeVisual, verifyGeneration } from "./visual-native.mjs";
 import { getWechatAuthorProfile } from "./config-lib.mjs";
-import { checkImageEvidence } from "./wechat-image-evidence.mjs";
+import { checkImageEvidence, verifyDraft } from "./wechat-image-evidence.mjs";
 import { assertHtmlAttributeSyntax } from "./wechat-preflight-lib.mjs";
 import { blogPreflight } from "./blog-git-lib.mjs";
 import { reviewTask } from "./agent-review.mjs";
@@ -61,6 +61,7 @@ function parse(argv) {
     else if(k==="--diagnostic")o.diagnostic=v.replace(/\s+/gu," ").trim().slice(0,1000);
     else o[k.slice(2)]=v;
   }
+  if(o.brief&&[...seen].some(k=>!["--brief","--channels","--strategy","--through"].includes(k)))throw Error("--brief is read-only; use it separately");
   if(o.reviewed!==undefined&&(!o.complete||!/^[a-f0-9]{64}$/u.test(o.reviewed)))throw Error("--reviewed requires completion and a review digest");
   if(o.updateExisting&&!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(o.updateExisting))throw Error("invalid --update-existing blog slug (ASCII kebab-case required)");
   if(o.channels.some(c=>!["blog","wechat"].includes(c))||new Set(o.channels).size!==o.channels.length)throw Error("invalid channels");
@@ -384,7 +385,7 @@ function buildLayoutConstraints(base,cursor){
     registered_themes:themes.map(({id,name})=>({id,name})),
     theme_filenames:"article-wechat-source_排版_<name>(<id>).html and matching _预览.html",
     native_paragraphs_argv:["bun","run",resolve(skillDir,"scripts/wechat-content-blocks.mjs"),sourceFile,"--theme","<theme-id>","--json"],
-    layout_guidance:"Use native_html where available. Apply native emphasis by block meaning, never via global phrase replacement. Minimum marks only detect gross regression. Left-align long URLs and references, allow inline code wrapping. Check the 375px overview and zoom only where needed.",
+    layout_guidance:"Save blocks JSON to a file and inspect only needed blocks. Use native_html where available. Apply native emphasis by block meaning, never via global phrase replacement. Minimum marks only detect gross regression. Left-align long URLs and references, allow inline code wrapping. Check the 375px overview and zoom only where needed.",
     parent_theme_requirements:{
       note:"Derived from the same rules the parent finalize Gate checks (read-only, theme-scoped; does not replace native gzh-design recipe or native validator). Never mutate frozen source to silence WARNINGs.",
       ...(derived?{selected_theme:derived}:{}),
@@ -462,15 +463,15 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
     ...(action.id==="build.layout"&&cursor.recovery?.owner==="build.layout"?{recovery:{failure_class:cursor.recovery.failure_class,repair_attempts:cursor.recovery.attempts,total_repairs:cursor.recovery.total_repairs,progress:cursor.recovery.progress,repair_allowed:cursor.recovery.repair_allowed,issues:cursor.recovery.active?.issues??[],diagnostic:cursor.recovery.history.find(x=>x.failure_class===cursor.recovery.failure_class)?.diagnostic}}:{}),
     ...(action.skippable?{skippable:true,available:missing.length===0}:{}),
     ...(action.id==="draft.write"||action.id==="humanization.editorial-review"?{
-      evidence_review:"Register quantitative claims, dates and comparisons with evidence before use. Verify the comparison set for superlatives. Omit incidental metrics. Verify direction of change, subject, timing, qualifiers and units against cited evidence. Resolve REVIEW_REQUIRED by judgement. Do not routinely run the offline claim matcher or generate aliases.",
+      evidence_review:"Keep a single writer per draft. Preserve subjects, qualifiers and scope. Register quantitative claims, dates and comparisons with evidence before use. Verify the comparison set for superlatives. Omit incidental metrics. Verify direction of change, subject, timing, qualifiers and units against cited evidence. Resolve REVIEW_REQUIRED by judgement. Do not routinely run the offline claim matcher or generate aliases.",
     }:{}),
-    ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"For illustrated drafts pass --image-evidence LOG_ID from native-command.mjs (API), or readback-N only after checking N body images in the actual existing draft. Never infer N from local HTML. Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft --native-mode browser only for browser mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
+    ...(action.id==="publish.wechat"?{capsule:cursor.wechatCapsule,external_effect:true,confirmation:"For illustrated drafts pass --image-evidence LOG_ID from native-command.mjs (API), draft-get for optional API readback with WECHAT_ACCESS_TOKEN, or readback-N only after checking N body images in the actual existing draft. Never infer N from local HTML. Report actual native draft success via --complete TOKEN --media-id ID, or --confirmed-draft --native-mode browser only for browser mode without an ID. If a prerequisite prevents any draft creation attempt, report --fail TOKEN --failure-class native-prerequisite --diagnostic EVIDENCE. Never use this for an uncertain write."}:{}),
     ...(resumed?{resume:"Existing task was already dispatched. Inspect existing output; reuse it if valid. Do not repeat an uncertain external effect. For WeChat, reconcile the existing draft before acknowledgement; if creation cannot be ruled out, stop."}:{}),
     ...(action.id==="visuals.compress"?{compression_assessment:await assessCompressionCandidates(base,channels?.length?channels:undefined)}:{}),
     ...(action.id==="visuals.illustrate"?{
       original_source_assets:collectOriginalSourceAssets(base).map(({post_relative_path,size_bytes})=>({post_relative_path,size_bytes})),
       source_review_argv:["bun","run",resolve(skillDir,"scripts/review-image.mjs"),basename(base),"<post_relative_path>"],
-      reuse_guidance:"Project default is to prefer readable original evidence figures when they explain the claim (pass their paths and what each explains to native baoyu-article-illustrator). When action.explicit_user_preferences.reuse_source_images is present, that explicit user choice overrides the project default (e.g. false = do not force source-image reuse). Never select density yourself or override image_count. Generate new body images only for explanation gaps.",
+      reuse_guidance:"Insert figures only between complete paragraphs. Project default is to prefer readable original evidence figures when they explain the claim (pass their paths and what each explains to native baoyu-article-illustrator). When action.explicit_user_preferences.reuse_source_images is present, that explicit user choice overrides the project default (e.g. false = do not force source-image reuse). Never select density yourself or override image_count. Generate new body images only for explanation gaps.",
     }:{}),
     ...(action.id==="research.understand"?{
       ...(cursor.materialsRefreshed?{refresh:"Materials changed. Index rebuilt. Recheck affected claims, source identity and related citations against blog-memory.md before completing."}:{}),
@@ -495,6 +496,20 @@ async function taskPayload(stage,action,base,cursor,resumed,state,firstAction,ch
 }
 async function main(o){
   assertProjectCwd();
+  if(o.brief){
+    const state=readState(o.slug), c=state?.workflow_cursor;
+    if(c?.channels && o.channels.length && JSON.stringify(c.channels)!==JSON.stringify(o.channels))throw Error("pending publication scope changed");
+    if(!c?.pending)return emit({status:"SNAPSHOT",last_complete_step:state?.last_complete_step??null,stage:c?.stage??null,publish:state?.publish});
+    const {id,token}=c.pending;
+    const result={status:"PENDING",stage:c.stage,action:{id,token}};
+    if(c.stage==="publish")Object.assign(result,{channels:c.channels,instruction:"Reconcile the existing operation first. Do not resend. Repeat the authorized --channels on completion."});
+    if(id==="build.layout"){
+      const base=postDir(o.slug);
+      const {read_only_checks,native_paragraphs_argv}=buildLayoutConstraints(base,c);
+      Object.assign(result,{post_dir:base,clean_html:layoutInputDigest(base).clean_html,read_only_checks,native_paragraphs_argv});
+    }
+    return emit(result);
+  }
   const errors=validateWorkflow();if(errors.length)throw Error(errors.join("; "));
   const base=postDir(o.slug);mkdirSync(base,{recursive:true});
   // Serialize controller calls for one post; no lock is held across semantic work.
@@ -750,8 +765,6 @@ async function main(o){
         }
         if(a.id==="publish.wechat"&&!request&&c.pending.notAttempted===true)return blocked(stage.id,"Native prerequisite failed before draft creation; resolve it before retry.",{action:a.id,token:c.pending.token,external_effect:"not_attempted",retryable:true,retry_args:["--retry",c.pending.token]});
         if(a.id==="publish.wechat"&&!request)return blocked(stage.id,"WeChat draft creation outcome is unknown. Inspect existing native receipts first; acknowledge actual existing success with --complete TOKEN and media id/confirmed draft, or --retry TOKEN only after independently establishing no draft was created.",{action:a.id,token:c.pending.token});
-        if(!request && o.brief && c.pending.kind==="semantic")
-          return emit({status:"PENDING",stage:stage.id,action:{id:a.id,token:c.pending.token}});
         if(!request){const result=await taskPayload(stage,a,base,c,true,state,firstSemanticAction(route),o.channels);return emit(result,result.status==="BLOCKED"?2:0);}
         if(request!=="complete"&&request!=="skip")throw Error("pending task requires completion, permitted skip, or a supported failure report");
         if((o.complete??o.skip)!==c.pending.token)throw Error("stale or mismatched task token");
@@ -816,12 +829,15 @@ async function main(o){
             if(c.pending.createdDraft && c.pending.createdDraft!==created)throw Error("Existing draft identity changed. Reconcile before completion.");
             c.pending.createdDraft=created;
             saveCursor(o.slug,c);
+            let readback;
             try{
-              checkImageEvidence(base,assertHtmlAttributeSyntax(readFileSync(resolve(base,"article-wechat.html"),"utf8")),o.mediaId,o.evidence,c.wechatCapsule.title);
+              const html=readFileSync(resolve(base,"article-wechat.html"),"utf8");
+              if(o.evidence==="draft-get")readback=await verifyDraft(html,o.mediaId,c.wechatCapsule.title);
+              else checkImageEvidence(base,assertHtmlAttributeSyntax(html),o.mediaId,o.evidence,c.wechatCapsule.title);
             }catch(error){
               return blocked(stage.id,"Draft creation reported, image integrity unresolved. "+error.message,{token:c.pending.token,action:a.id,retryable:false});
             }
-            c.wechatConfirmation={...(o.evidence?{evidence:o.evidence}:{}),...(o.mediaId?{mediaId:o.mediaId}:{}),reported:true};
+            c.wechatConfirmation={...(readback?{readback}:{}),...(o.evidence?{evidence:o.evidence}:{}),...(o.mediaId?{mediaId:o.mediaId}:{}),reported:true};
           }
         }
         delete c.pending;delete c.failed;
@@ -870,6 +886,7 @@ async function main(o){
       }
       if(action.id==="publish.prepare-wechat"&&!["done","blocked"].includes(state.publish.blog))throw Error("blog is neither verified nor explicitly blocked");
       const cmdArgs=action.id==="research.validate-understanding"?[...args,"--json"]:args;
+      if(action.id==="publish.blog"||action.id==="publish.reconcile")console.error(action.id+": verification or deployment can take several minutes. Wait for this call before resuming.");
       const result=runCommand(action,cmdArgs);
       const after=readState(o.slug);
       if(!result.ok){

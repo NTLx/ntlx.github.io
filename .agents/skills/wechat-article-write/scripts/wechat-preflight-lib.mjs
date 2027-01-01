@@ -4,7 +4,7 @@
  */
 import { assertCanonicalSignature, assertNoAuthorPlaceholders } from "./author-profile-lib.mjs";
 
-export function assertHtmlAttributeSyntax(html) {
+export function assertHtmlAttributeSyntax(html, {readback=false,alts}={}) {
   const images=[];
   const tags = /<!--[\s\S]*?-->|<([A-Za-z][\w:-]*)(?=\s|\/?>)((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gu;
   const attr = /\s+([^\s"'=<>/“”‘’]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gyu;
@@ -30,8 +30,9 @@ export function assertHtmlAttributeSyntax(html) {
       attrs.set(name, { value, quoted: m[2] !== undefined || m[3] !== undefined });
     }
     if (tag[1].toLowerCase() === "img") {
-      const src = attrs.get("src");
-      images.push(attrs.get("data-local-path")?.value || src?.value);
+      const src = (readback && attrs.get("data-src")) || attrs.get("src");
+      images.push(readback ? src?.value : attrs.get("data-local-path")?.value || src?.value);
+      alts?.push(attrs.get("alt")?.value?.trim() || "");
       if (!src?.quoted || !src.value?.trim() || !/^[\x00-\x7F]+$/u.test(src.value)) throw Error("every <img> src must be a non-empty ASCII URL or path with ASCII quotes");
     }
   }

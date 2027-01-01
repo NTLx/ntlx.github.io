@@ -109,5 +109,14 @@ export function verifyRepo(root,postDir){
   try{r=spawnSync("npm",["run","verify"],{cwd:root,stdio:["ignore",fd,fd],shell:false});}finally{closeSync(fd);}
   const lines=readFileSync(log,"utf8").split(/\r?\n/u);
   const failed=lines.filter(l=>/\(fail\)|\b(?:Error|ERROR|FAIL|error):|^[^ ]+ .*missing|[1-9]\d* fail\b/u.test(l)).slice(-12).map(l=>l.slice(0,260));
-  return {ok:r.status===0,log,error:r.error?.message,summary:failed.length?failed:lines.slice(-12).map(l=>l.slice(0,260))};
+  const summary=failed.length?failed:lines.slice(-12).map(l=>l.slice(0,260));
+  if(r.status!==0){
+    const stage=lines.filter(l=>/^> \S+@\S+ \S+/u.test(l)).at(-1);
+    if(stage)summary.unshift(stage.slice(0,160));
+    if(lines.some(l=>/CONFIRM_REQUIRED|EPERM|EACCES|permission denied/iu.test(l)))
+      summary.unshift("Check filesystem permissions and required approvals before rerunning verify. Keep host protections enabled.");
+    else if(lines.some(l=>/timed out|timeout exceeded/iu.test(l)))
+      summary.unshift("Isolate the timed-out check before rerunning full verification.");
+  }
+  return {ok:r.status===0,log,error:r.error?.message,summary};
 }

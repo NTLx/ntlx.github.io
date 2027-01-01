@@ -58,7 +58,7 @@ describe("Round-5 P1 findings (7)", () => {
     expect(validateWechatStructuralParity(mdFn, "<p>功能：搜索，状态：支持</p>").ok).toBe(true);
   });
 
-  test("5059968141: worker ready then scheduled to complete at 460ms is NOT aborted by leader exit -> completes with exit 0; timeout abort is reported as timeout", () => {
+  test.skipIf(process.platform === "win32")("5059968141: worker ready then scheduled to complete at 460ms is NOT aborted by leader exit -> completes with exit 0; timeout abort is reported as timeout", () => {
     const root = tempDir("ready-worker-");
     const slug = "2026-12-26-ready-worker";
     mkdirSync(join(root, slug), { recursive: true });

@@ -178,7 +178,7 @@ describe("v5 controller conformance (isolated, no live external writes)",()=>{
     expect(readFileSync(join(f.dir,"visual-draft.md"),"utf8")).toBe(draft);
     blocked(f.run("--skip",cover.action.token));blocked(f.ack(cover));
     await raster(f.dir,"cover.png");
-    expect(cover.action.native_visual.read_first.at(-1)).toEndWith("/hand-drawn-edu.md");
+    expect(cover.action.native_visual.read_first.at(-1)).replaceAll("\\","/").toEndWith("/hand-drawn-edu.md");
     expect(blocked(f.ack(cover)).error).toContain("Missing native generation");
     nativeFixture(f.dir,"cover","cover.png");
     const lead=action(f.ack(cover),"visuals.infographic");

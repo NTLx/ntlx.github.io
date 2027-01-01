@@ -3,7 +3,7 @@
  */
 import {existsSync,readFileSync,writeFileSync,mkdirSync,renameSync,realpathSync,lstatSync,statSync} from "node:fs";
 import {createHash} from "node:crypto";
-import {resolve,relative,dirname,basename,extname} from "node:path";
+import {resolve,relative,sep,dirname,basename,extname} from "node:path";
 const sha256=path=>createHash("sha256").update(readFileSync(path)).digest("hex");
 import {collectVisualImages,assertVisualTextParity} from "./visual-draft-lib.mjs";
 import {imageMime} from "./image-asset-lib.mjs";
@@ -24,7 +24,7 @@ export function syncCompressionResults(base){
   const mapping=new Map(), moves=new Map(), outputs=new Set();
   function checkedPath(value){
     if(typeof value!=="string"||!value)throw Error("compression result missing input/output");
-    const path=resolve(base,value), rel=relative(base,path);
+    const path=resolve(base,value), rel=relative(base,path).split(sep).join("/");
     if(!/^(?:cover\.(?:png|jpg)|imgs\/[^/\\]+\.(?:png|jpe?g|webp|gif))$/iu.test(rel))throw Error("compression result outside root cover / imgs: "+rel);
     if(existsSync(path)&&(lstatSync(path).isSymbolicLink()||!lstatSync(path).isFile()||realpathSync(path)!==resolve(actualBase,rel)))throw Error("unsafe compression path: "+rel);
     return {path,rel};

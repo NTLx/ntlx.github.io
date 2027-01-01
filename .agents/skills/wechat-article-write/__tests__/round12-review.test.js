@@ -96,11 +96,11 @@ describe("Round 12 P2-03 (5065564623): descendant verification vs process-group 
     });
     expect(r.status).toBe(0);
     const out = JSON.parse(r.stdout);
-    expect(out.task_handle.process_group_exited).toBe(true);
+    expect(out.task_handle.process_group_exited).toBe(process.platform === "win32" ? null : true);
     expect(out.task_handle.all_descendants_verified_gone).toBeNull();
   });
 
-  test("detached + unref worker survives parent exit and still writes marker while process_group_exited is true", async () => {
+  test.skipIf(process.platform === "win32")("detached + unref worker survives parent exit and still writes marker while process_group_exited is true", async () => {
     const root = mkdtempSync(join(tmpdir(), "r12-det-")); roots.push(root);
     const slug = "2026-12-27-r12-detached";
     mkdirSync(join(root, slug), { recursive: true });
@@ -117,7 +117,7 @@ describe("Round 12 P2-03 (5065564623): descendant verification vs process-group 
     expect(out.status).toBe("success");
     expect(out.task_handle.direct_child_exit_code).toBe(0);
     // Wrapper's original process group is gone, yet worker survives in its own session/group:
-    expect(out.task_handle.process_group_exited).toBe(true);
+    expect(out.task_handle.process_group_exited).toBe(process.platform === "win32" ? null : true);
     expect(out.task_handle.all_descendants_verified_gone).toBeNull();
     expect(out.task_handle.note).toContain("detached");
     expect(existsSync(marker)).toBe(false); // worker has not written yet right when wrapper returns

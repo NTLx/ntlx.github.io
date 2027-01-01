@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const SCRIPT = resolve(import.meta.dir, "../scripts/reconcile-blog-deploy.mjs");
@@ -51,9 +51,6 @@ function fixture({ status = "completed", conclusion = "success", headSha = FULL_
   const gh = join(binDir, "gh");
   writeFileSync(gh, `#!/usr/bin/env node\nconsole.log(JSON.stringify([{databaseId:123,status:${JSON.stringify(status)},conclusion:${JSON.stringify(conclusion)},headSha:${JSON.stringify(headSha)},url:"https://github.com/example/repo/actions/runs/123"}]))\n`);
   chmodSync(gh, 0o755);
-  if (process.platform === "win32") {
-    for (const file of [git, gh]) writeFileSync(file + ".cmd", `@node "${file}" %*\r\n`);
-  }
 
   const preload = join(root, "fetch-preload.mjs");
   writeFileSync(preload, "globalThis.fetch = async (url) => ({ ok: true, status: 200, url: String(url) });\n");
@@ -62,13 +59,21 @@ function fixture({ status = "completed", conclusion = "success", headSha = FULL_
 }
 
 function run(fx, ...args) {
-  return spawnSync("bun", ["--preload", fx.preload, SCRIPT, fx.slug, ...args], {
+  // Invoke fixture scripts directly. A cmd shim cannot safely pass Git's ^{commit}.
+  const intercept=join(fx.root,"fixture-tools.mjs");
+  writeFileSync(intercept,`import cp from "node:child_process";
+const run=cp.spawnSync;
+cp.spawnSync=(cmd,args,opts)=>{
+  if(cmd==="git"||cmd==="gh")return run("node",[process.env.FIXTURE_BIN+"/"+cmd,...args],opts);
+  return run(cmd,args,opts);
+};`);
+  return spawnSync(process.execPath, ["--preload", fx.preload, "--preload", intercept, SCRIPT, fx.slug, ...args], {
     cwd: fx.repoRoot,
     env: {
       ...process.env,
       PIPELINE_POSTS_ROOT: fx.postsRoot,
       PIPELINE_REPO_ROOT: fx.repoRoot,
-      PATH: `${fx.binDir}${delimiter}${process.env.PATH}`,
+      FIXTURE_BIN: fx.binDir,
     },
     encoding: "utf8",
   });
