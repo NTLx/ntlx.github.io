@@ -22,7 +22,7 @@ const MISSING_CONFIG_MSG = "未配置图片托管仓库";
 
 function makeIsolated(cwdWithConfig = null) {
   const root = join(tmpdir(), `imagehost-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-  mkdirSync(root, { recursive: true });
+  mkdirSync(join(root, ".git"), { recursive: true });
   // 占位图（内容随意，dry-run/阻断前不需要真实图片）
   writeFileSync(join(root, "t.png"), "placeholder");
   // 若需要“有配置”，在隔离目录里写一个 .github-image-hosting.env
@@ -35,7 +35,7 @@ function makeIsolated(cwdWithConfig = null) {
 function runUpload(root, extraArgs = []) {
   return spawnSync("bun", ["run", SCRIPT, join(root, "t.png"), "--dry-run", ...extraArgs], {
     cwd: root, // 隔离 cwd：脚本从 cwd 向上找 .git / .github-image-hosting.env
-    env: { ...process.env, HOME: root }, // 隔离用户级 env
+    env: { ...process.env, HOME: root, USERPROFILE: root }, // 隔离用户级 env
     encoding: "utf8",
   });
 }

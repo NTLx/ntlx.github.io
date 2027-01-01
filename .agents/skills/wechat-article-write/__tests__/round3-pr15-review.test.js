@@ -87,7 +87,7 @@ describe("Round-3 P2 findings (NTLx + Codex)", () => {
     expect(checkClaimCoverage("本地配置步骤。", "## 允许援引的事实\n本项目不产生外部可证伪断言，理由：仅演示如何检查是否启用缓存。\n").ok).toBe(true);
   });
 
-  test("5058298977: child exiting 42 on SIGTERM preserves exit_code 42 while group cleanup still works", () => {
+  test.skipIf(process.platform === "win32")("5058298977: child exiting 42 on SIGTERM preserves exit_code 42 while group cleanup still works", () => {
     const root = tempDir("exit42-");
     const slug = "2026-12-26-exit-42";
     mkdirSync(join(root, slug), { recursive: true });

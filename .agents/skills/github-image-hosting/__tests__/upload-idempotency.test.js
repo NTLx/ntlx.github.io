@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 
@@ -123,6 +123,8 @@ if (endpoint.includes("/git/refs/heads/") && method === "PATCH") {
 failure(\`unexpected fake gh request: \${method} \${endpoint}\`);
 `);
   chmodSync(fakeGh, 0o755);
+  mkdirSync(join(root, ".git"), { recursive: true });
+  if (process.platform === "win32") writeFileSync(fakeGh + ".cmd", `@"${process.execPath}" "%~dp0gh" %*\r\n`);
   return bin;
 }
 
@@ -170,8 +172,8 @@ function runUpload(fixture, args = []) {
     cwd: fixture.root,
     env: {
       ...process.env,
-      HOME: fixture.root,
-      PATH: `${fixture.bin}:${process.env.PATH}`,
+      HOME: fixture.root, USERPROFILE: fixture.root,
+      PATH: `${fixture.bin}${delimiter}${process.env.PATH}`,
       FAKE_GH_STATE: fixture.statePath,
       FAKE_GH_LOG: fixture.logPath,
     },
@@ -197,8 +199,8 @@ function runSingle(fixture, bytes, args = []) {
     cwd: fixture.root,
     env: {
       ...process.env,
-      HOME: fixture.root,
-      PATH: `${fixture.bin}:${process.env.PATH}`,
+      HOME: fixture.root, USERPROFILE: fixture.root,
+      PATH: `${fixture.bin}${delimiter}${process.env.PATH}`,
       FAKE_GH_STATE: fixture.statePath,
       FAKE_GH_LOG: fixture.logPath,
     },
@@ -283,8 +285,8 @@ describe("github-image-hosting content-aware idempotency", () => {
       cwd: fixture.root,
       env: {
         ...process.env,
-        HOME: fixture.root,
-        PATH: `${fixture.bin}:${process.env.PATH}`,
+        HOME: fixture.root, USERPROFILE: fixture.root,
+        PATH: `${fixture.bin}${delimiter}${process.env.PATH}`,
         FAKE_GH_STATE: fixture.statePath,
         FAKE_GH_LOG: fixture.logPath,
       },

@@ -162,7 +162,16 @@ if (options.prepareOnly) {
 if(getPublishState(options.slug).wechat==="done"){process.stdout.write(JSON.stringify({slug:options.slug,phase:"already-finalized"})+"\n");process.exit(0);}
 const wechatSourceUrl = context.wechatSourceUrl;
 let imageEvidence;
-try { imageEvidence=checkImageEvidence(context.base,context.images,options.mediaId,options.evidence,context.title); }
+try {
+  if(options.evidence==="draft-get"){
+    const cursor=readState(options.slug).workflow_cursor;
+    const confirmed=cursor?.wechatConfirmation;
+    imageEvidence=confirmed?.readback;
+    if(!options.mediaId||confirmed?.mediaId!==options.mediaId||cursor?.wechatCapsule?.title!==context.title||
+      imageEvidence?.source!=="draft-get"||imageEvidence.server_verified!==true||imageEvidence.count!==context.images.length)
+      throw Error("Missing matching controller readback");
+  }else imageEvidence=checkImageEvidence(context.base,context.images,options.mediaId,options.evidence,context.title);
+}
 catch(error){ failPublish(options.slug,"Existing draft: "+error.message+" Do not delete or recreate.",5); }
 markWechatDone(options.slug, {
   sourceUrl: context.canonicalSourceUrl,

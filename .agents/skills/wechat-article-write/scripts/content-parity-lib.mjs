@@ -239,11 +239,12 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
 
   const pushEntry = (node, kind, text, extra = {}, rangeNode = node) => {
     if (!text) return;
-    const displayText = kind === "code"
+    const reviewText = kind === "code"
       ? String(extra.code ?? text)
-      : astInlineVisible(node, { definitions: linkDefs }).replace(/\s+/gu, " ").trim().slice(0, 200);
+      : astInlineVisible(node, { definitions: linkDefs }).replace(/\s+/gu, " ").trim();
+    const displayText=kind==="code"?reviewText:reviewText.slice(0,200);
     entries.push({
-      text, kind, display_text: displayText,
+      text, kind, display_text: displayText, review_text: reviewText,
       section_index: sectionIndexAtOffset(node.position?.start?.offset ?? 0),
       lines: lineRangeFor(rangeNode, bodyFirstLine),
       ...extra,
@@ -277,7 +278,7 @@ export function extractSubstantiveMarkdownBlockEntries(markdown) {
         .replace(/</gu, "\u0002").replace(/>/gu, "\u0003").replace(/&/gu, "\u0004");
       const text = normalizeVisibleText(decodedProtected)
         .replace(/\u0002/gu, "<").replace(/\u0003/gu, ">").replace(/\u0004/gu, "&");
-      if (text) pushEntry(node, "paragraph", text, { display_text: text.replace(/\s+/gu, " ").trim().slice(0, 200) });
+      if (text) pushEntry(node, "paragraph", text, { display_text: text.replace(/\s+/gu, " ").trim().slice(0, 200), review_text: text });
       return;
     }
     if (node.type === "heading" || node.type === "thematicBreak") return;

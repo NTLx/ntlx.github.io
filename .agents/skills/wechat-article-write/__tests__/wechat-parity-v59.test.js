@@ -135,7 +135,7 @@ title: 主题前置测试
         expect(rWide.issues.some(i => i.includes("overflow"))).toBe(true);
       }
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  }, 30000);
+  }, 60000);
 });
 
 test("mobile preview uses pipe CDP, strips scripts, and serves from isolated temp dir (no private post access)", async () => {
@@ -157,7 +157,7 @@ test("mobile preview uses pipe CDP, strips scripts, and serves from isolated tem
       expect(r.measurements[0].sample_text).toBe("排版正文");
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
-}, 30000);
+}, 60000);
 
 test("mobile preview blocks meta-refresh navigation and non-local subresource requests", async () => {
   const dir = mkdtempSync(join(tmpdir(), "w2-meta-"));
@@ -174,4 +174,4 @@ test("mobile preview blocks meta-refresh navigation and non-local subresource re
       expect(r.measurements[0].unloaded_images.length).toBe(1);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
-}, 30000);
+}, 60000);

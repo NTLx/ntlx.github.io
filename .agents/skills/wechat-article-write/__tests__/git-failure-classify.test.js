@@ -23,30 +23,30 @@ function withFakeGit(errorLine, { failTimes = 1 } = {}, fn) {
   const dir = mkdtempSync(join(tmpdir(), "fake-git-"));
   const countFile = join(dir, "count");
   const script = join(dir, "git");
-  writeFileSync(script, `#!/bin/sh
-if [ "$1" = "fetch" ]; then
-  n=0; [ -f ${JSON.stringify(countFile)} ] && n=$(cat ${JSON.stringify(countFile)})
-  n=$((n+1)); echo $n > ${JSON.stringify(countFile)}
-  if [ $n -le ${failTimes} ]; then echo ${JSON.stringify(errorLine)} 1>&2; exit 128; fi
-  exit 0
-fi
-if [ "$1" = "rev-parse" ]; then echo "0123456789abcdef0123456789abcdef01234567"; exit 0; fi
-exit 0
+  writeFileSync(script, `#!/usr/bin/env node
+const fs=require('node:fs'), file=${JSON.stringify(countFile)};
+if(process.argv[2]==="fetch"){
+  const count=(fs.existsSync(file)?Number(fs.readFileSync(file,"utf8")):0)+1;
+  fs.writeFileSync(file,String(count));
+  if(count<=${failTimes}){console.error(${JSON.stringify(errorLine)});process.exit(128);}
+}
+if(process.argv[2]==="rev-parse")console.log("0123456789abcdef0123456789abcdef01234567");
 `);
   chmodSync(script, 0o755);
+  if(process.platform==="win32")writeFileSync(script+".cmd",`@node "${script}" %*\r\n`);
   const oldPath = process.env.PATH;
-  process.env.PATH = dir + ":" + oldPath;
+  process.env.PATH = dir + (process.platform==="win32"?";":":") + oldPath;
   try { return fn(() => readFileSync(countFile, "utf8").trim()); }
   finally { process.env.PATH = oldPath; rmSync(dir, { recursive: true, force: true }); }
 }
 
 test("P1-4 fetchMain retries a transient error once, not an auth failure", () => {
   withFakeGit("fatal: unable to access 'https://github.com/x': Connection timed out", { failTimes: 1 }, (count) => {
-    expect(fetchMain("/tmp")).toBe("0123456789abcdef0123456789abcdef01234567");
+    expect(fetchMain(tmpdir())).toBe("0123456789abcdef0123456789abcdef01234567");
     expect(Number(count())).toBe(2);
   });
   withFakeGit("git@github.com: Permission denied (publickey).", { failTimes: 1 }, (count) => {
-    expect(() => fetchMain("/tmp")).toThrow();
+    expect(() => fetchMain(tmpdir())).toThrow();
     expect(Number(count())).toBe(1);
   });
 });

@@ -69,11 +69,12 @@ function sameTags(a, b) {
 }
 
 function replaceTagsField(source, tags) {
-  const match = source.match(/^---\n([\s\S]*?)\n---/);
+  const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!match) return source;
 
   const body = match[1];
-  const lines = body.split('\n');
+  const eol = source.startsWith('---\r\n') ? '\r\n' : '\n';
+  const lines = body.split(/\r?\n/);
   const start = lines.findIndex((line) => /^tags:\s*/.test(line));
   if (start < 0) return source;
 
@@ -87,8 +88,8 @@ function replaceTagsField(source, tags) {
     : [];
 
   lines.splice(start, end - start, ...replacement);
-  const updatedFrontmatter = lines.join('\n');
-  return source.replace(match[0], `---\n${updatedFrontmatter}\n---`);
+  const updatedFrontmatter = lines.join(eol);
+  return source.replace(match[0], `---${eol}${updatedFrontmatter}${eol}---`);
 }
 
 const entries = (await readdir(articlesDir, { withFileTypes: true }))
@@ -103,7 +104,7 @@ const frequencies = new Map();
 for (const entry of entries) {
   const path = resolve(articlesDir, entry.name);
   const source = await readFile(path, 'utf8');
-  const match = source.match(/^---\n([\s\S]*?)\n---/);
+  const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!match) continue;
 
   const data = YAML.parse(match[1]) ?? {};

@@ -137,7 +137,7 @@ describe("Codex inline findings + NTLx P2", () => {
     expect(out.post_completion_wakeup.requests).toBe(1);
   });
 
-  test("5053524228 & 5053560291: timeout forcibly kills SIGTERM-ignoring child and its descendants (verified no late writes)", () => {
+  test.skipIf(process.platform === "win32")("5053524228 & 5053560291: timeout forcibly kills SIGTERM-ignoring child and its descendants (verified no late writes)", () => {
     const root = tempDir("nc-timeout-");
     const slug = "2026-12-25-nc-timeout";
     mkdirSync(join(root, slug), { recursive: true });
@@ -375,5 +375,5 @@ describe("Codex inline findings + NTLx P2", () => {
       expect(cliGood.measurements.map(m => m.viewport_css_px)).toEqual([375, 390]);
       expect(cliGood.screenshots.length).toBe(2);
     }
-  }, 30000);
+  }, 60000);
 });

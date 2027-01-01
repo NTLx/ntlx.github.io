@@ -119,7 +119,7 @@ describe("R1 material acquisition and background task lifecycle", () => {
     expect(r.status).not.toBe(0);
     const out = JSON.parse(r.stdout);
     expect(out.timed_out).toBe(true);
-    expect(out.task_handle.process_group_exited).toBe(true);
+    expect(out.task_handle.process_group_exited).toBe(process.platform === "win32" ? null : true);
     expect(out.task_handle.all_descendants_verified_gone).toBeNull();
   }, 20000);
 });

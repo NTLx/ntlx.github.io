@@ -2,7 +2,7 @@
 title: 'Agent 怎么嵌进一条真正的迁移流水线——以及"开了多少 PR"为什么不能当答案'
 description: '解读 AMD MOAT 项目公开的五角色 Agent 迁移流水线与六个月运行数据，并结合 LinearB、Purdue 的行业基线，讨论"用 PR 数和合并数衡量 Agent 产出"这一方法论本身的边界。'
 category: "ai-agents"
-tags: ["AI Agent", "CUDA", "ROCm", "代码迁移", "工程效能"]
+tags: ["AI Agents", "CUDA", "ROCm", "代码迁移", "工程效能"]
 date: 2027-01-01
 draft: false
 ---

@@ -170,9 +170,10 @@ describe("Round-6 review findings (15 threads)", () => {
     const slug = "2026-12-26-deadline";
     mkdirSync(join(root, slug), { recursive: true });
     // Sleep 1.032 with timeout 1010 must be timeout (old polling let it return success).
-    const r1 = runBun("scripts/native-command.mjs", ["--timeout-ms", "1010", slug, "--", "sleep", "1.032"], { PIPELINE_POSTS_ROOT: root });
+    const r1 = runBun("scripts/native-command.mjs", ["--timeout-ms", "1010", slug, "--", "node", "-e", "setTimeout(()=>{},1032)"], { PIPELINE_POSTS_ROOT: root });
     expect(JSON.parse(r1.stdout).status).toBe("timeout");
 
+    if (process.platform === "win32") return; // Only POSIX has a child process group to monitor.
     // Parent exits 0 quickly, worker sleeps 2s (> 1.0s timeout) -> must timeout with aborted_by_wrapper:true.
     const marker = join(root, "worker.txt");
     const script = `const {spawn}=require("child_process");spawn("node",["-e","setTimeout(()=>require('fs').writeFileSync('${marker}','late'),2000)"],{stdio:"ignore"}).unref();process.exit(0);`;

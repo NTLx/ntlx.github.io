@@ -1,6 +1,39 @@
 import {readFileSync,realpathSync} from "node:fs";
 import {resolve} from "node:path";
 
+import {assertHtmlAttributeSyntax} from "./wechat-preflight-lib.mjs";
+
+// Read only the existing draft. Never put credentials, response bodies or request URLs in diagnostics.
+export async function verifyDraft(html,mediaId,title){
+  const token=process.env.WECHAT_ACCESS_TOKEN;
+  if(!mediaId||!token)throw Error("draft-get requires --media-id and WECHAT_ACCESS_TOKEN");
+  let draft;
+  try{
+    const response=await fetch("https://api.weixin.qq.com/cgi-bin/draft/get?access_token="+encodeURIComponent(token),{
+      method:"POST", redirect:"error", signal:AbortSignal.timeout(15000),
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify({media_id:mediaId})
+    });
+    if(!response.ok)throw Error();
+    draft=await response.json();
+  }catch{throw Error("Draft readback unavailable. Check API access and retry the same draft.");}
+  return checkDraftImages(html,title,draft);
+}
+
+export function checkDraftImages(html,title,draft){
+  const article=draft?.news_item?.[0];
+  if(draft?.errcode||draft?.news_item?.length!==1||article?.title!==title||typeof article?.content!=="string")
+    throw Error("Expected a single matching draft article. Check title and API access.");
+  const local=[],remote=[];
+  assertHtmlAttributeSyntax(html,{alts:local});
+  const images=assertHtmlAttributeSyntax(article.content,{readback:true,alts:remote});
+  if(images.length!==local.length)throw Error("Draft body images: "+images.length+"/"+local.length);
+  for(const [i,url] of images.entries()){
+    if(!/^https?:\/\/mmbiz\.qpic\.cn\/[^\s]+$/iu.test(url))throw Error("Unexpected draft image host at "+(i+1));
+    if(local[i]&&remote[i]&&local[i]!==remote[i])throw Error("Draft image alt mismatch at "+(i+1));
+  }
+  return {source:"draft-get",count:images.length,server_verified:true,matched_alts:local.filter((a,i)=>a&&remote[i]).length};
+}
+
 // Evidence of the native upload process is distinct from a readback of the existing draft.
 export function checkImageEvidence(base,images,mediaId,evidence,title){
   if(!images.length)return null;

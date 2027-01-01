@@ -142,7 +142,7 @@ describe("Round-4 8 P2 findings", () => {
     }
   }, 15000);
 
-  test("5059839603 + 5059968141: leader exits normally while worker finishes naturally within timeout -> worker completes, receipt reports success", () => {
+  test.skipIf(process.platform === "win32")("5059839603 + 5059968141: leader exits normally while worker finishes naturally within timeout -> worker completes, receipt reports success", () => {
     const root = tempDir("leader-exit-");
     const slug = "2026-12-26-leader-exit";
     mkdirSync(join(root, slug), { recursive: true });

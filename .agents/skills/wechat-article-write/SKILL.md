@@ -6,7 +6,7 @@ description: >
 license: MIT
 metadata:
   author: NTLx
-  version: "6.10.0"
+  version: "6.11.0"
 ---
 
 # 微信公众号文章写作
@@ -86,7 +86,7 @@ when the controller already owns it. For noninteractive noisy native commands us
 read native result fields required by the owning Skill. Never use it to bypass native confirmation.
 Group consecutive non-semantic operations; see action references.
 
-- To retrieve only a pending semantic task id and token, repeat advance with `--brief` (PENDING). Without prior instructions, resume normally. Never infer publication success from a token.
+- Inspect with `--brief` alone (read-only PENDING or SNAPSHOT). For layout, use the returned paths and checks. For publication, repeat the original authorized channels on completion. Without prior instructions, resume normally. Never infer publication success from a token.
 - On a blog worktree warning, surface the conflict early. Continue safe local work, leave unrelated
   changes in place and obtain authorization before moving or stashing them. Publication checks again.
 - ACTION_REQUIRED: read only the emitted action-level references and relevant inputs; reuse already-loaded rules and inspect only needed sections on recovery. Never re-read unchanged source, tool logs or implementation to answer a narrow diagnostic. After text freeze, a Harness may use native context handoff if available and beneficial; preserve authorization and pending tokens, do not fork full history by default. Invoke the installed native Skills
@@ -101,7 +101,7 @@ Group consecutive non-semantic operations; see action references.
   For a conditional task explicitly marked skippable, use `--skip <token>` only when unnecessary.
   For illustrated WeChat API drafts capture the native command with the wrapper above. Add
   `--image-evidence <log_id>` to completion. A pending draft is never permission to send again.
-  Only after checking the actual existing draft may you instead report `--image-evidence readback-N`
+  With a securely supplied WECHAT_ACCESS_TOKEN and media ID, `--image-evidence draft-get` checks the existing draft via API. Only after checking the actual existing draft may you instead report `--image-evidence readback-N`
   where N is the observed body image count. See references/publishing.md.
   For actual WeChat draft success, pass the returned media id with `--media-id <id>`, or
   `--confirmed-draft --native-mode browser` when browser mode has no id. Never infer remote success from local files.

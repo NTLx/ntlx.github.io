@@ -44,7 +44,9 @@ async function runBounded(base, dir, command, args, timeoutMs) {
   let errFd, child, spawnSyncErr = null;
   try {
     errFd = openSync(stderr, "wx", 0o600);
-    child = spawn(command, args, {
+    // Resolve the running Bun binary directly, never a Windows .cmd shim.
+    const executable = process.versions.bun && /^(?:bun|bun\.exe|bun\.cmd)$/iu.test(command) ? process.execPath : command;
+    child = spawn(executable, args, {
       cwd: process.cwd(), stdio: ["ignore", out, errFd], shell: false,
       detached: process.platform !== "win32",
     });
@@ -135,6 +137,9 @@ async function main(argv){
   console.log(JSON.stringify({
     status: ok ? "success" : (r.timedOut ? "timeout" : "failure"),
     ...(image ? {image} : {}),
+    ...(ok && !statSync(r.stdout).size && !statSync(r.stderr).size ? {
+      warning:"Process exited without output. Inspect expected artifacts or reconcile remote effects before any retry."
+    }:{}),
     log_id: r.id, command: String(command),
     // exit_code and signal report the DIRECT CHILD's real exit status even if a timeout occurred:
     exit_code: exitCodeOut, signal: r.childSignal ?? null,

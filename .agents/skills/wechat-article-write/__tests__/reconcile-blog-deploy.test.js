@@ -1,18 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { delimiter, join, resolve } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
 
 const SCRIPT = resolve(import.meta.dir, "../scripts/reconcile-blog-deploy.mjs");
 const roots = [];
-const FULL_SHA="abc1230000000000000000000000000000000000";
+
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function fixture({ status = "completed", conclusion = "success", headSha = FULL_SHA, sourceUrl = null } = {}) {
+function fixture({ status = "completed", conclusion = "success", sourceUrl = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "reconcile-blog-deploy-"));
   roots.push(root);
   const postsRoot = join(root, "posts");
@@ -24,13 +24,18 @@ function fixture({ status = "completed", conclusion = "success", headSha = FULL_
   mkdirSync(repoRoot, { recursive: true });
   mkdirSync(binDir, { recursive: true });
 
+  // Exercise actual revision parsing, including ^{commit} without a shell shim.
+  const git=(...args)=>execFileSync("git",args,{cwd:repoRoot,encoding:"utf8"}).trim();
+  git("init","--quiet");
+  git("-c","user.name=Fixture","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","--allow-empty","-m","fixture");
+  const headSha=git("rev-parse","HEAD");
   const state = {
     slug,
     started_at: "2026-10-17T00:00:00.000Z",
     last_complete_step: 6,
     publish: { blog: "pending", wechat: "pending" },
     failed_step: null,
-    commit: "abc123",
+    commit: headSha.slice(0,12),
     pushed: true,
     source_url: sourceUrl ?? "https://example.invalid/articles/reconcile-test",
     publish_result: {
@@ -45,17 +50,15 @@ function fixture({ status = "completed", conclusion = "success", headSha = FULL_
   };
   writeFileSync(join(postDir, ".pipeline-state.json"), JSON.stringify(state, null, 2) + "\n");
 
-  const git=join(binDir,"git");
-  writeFileSync(git,`#!/usr/bin/env node\nconst args=process.argv.slice(2);if(args[0]==="rev-parse" && args[1]==="--verify" && ["abc123^{commit}","${FULL_SHA}^{commit}"].includes(args[2]))console.log("${FULL_SHA}");else process.exit(1);\n`);
-  chmodSync(git,0o755);
   const gh = join(binDir, "gh");
   writeFileSync(gh, `#!/usr/bin/env node\nconsole.log(JSON.stringify([{databaseId:123,status:${JSON.stringify(status)},conclusion:${JSON.stringify(conclusion)},headSha:${JSON.stringify(headSha)},url:"https://github.com/example/repo/actions/runs/123"}]))\n`);
   chmodSync(gh, 0o755);
+  if(process.platform==="win32")writeFileSync(gh+".cmd",`@node "${gh}" %*\r\n`);
 
   const preload = join(root, "fetch-preload.mjs");
   writeFileSync(preload, "globalThis.fetch = async (url) => ({ ok: true, status: 200, url: String(url) });\n");
 
-  return { root, postsRoot, repoRoot, binDir, preload, slug, statePath: join(postDir, ".pipeline-state.json") };
+  return { headSha, root, postsRoot, repoRoot, binDir, preload, slug, statePath: join(postDir, ".pipeline-state.json") };
 }
 
 function run(fx, ...args) {
@@ -65,7 +68,7 @@ function run(fx, ...args) {
       ...process.env,
       PIPELINE_POSTS_ROOT: fx.postsRoot,
       PIPELINE_REPO_ROOT: fx.repoRoot,
-      PATH: `${fx.binDir}:${process.env.PATH}`,
+      PATH: `${fx.binDir}${delimiter}${process.env.PATH}`,
     },
     encoding: "utf8",
   });
@@ -79,7 +82,7 @@ test("marks blog done only after successful workflow and reachable canonical URL
   const state = JSON.parse(readFileSync(fx.statePath, "utf8"));
   expect(state.publish.blog).toBe("done");
   expect(state.publish_result.blog.site_deployed).toBe(true);
-  expect(state.publish_result.blog.deployed_commit).toBe(FULL_SHA);
+  expect(state.publish_result.blog.deployed_commit).toBe(fx.headSha);
   expect(state.publish_result.blog.workflow_run_id).toBe(123);
   expect(state.publish_result.blog.site_http_status).toBe(200);
 });
@@ -113,7 +116,7 @@ test("interrupted publication can reconcile explicit commit from Step 5; failed 
     const before=JSON.stringify(state);writeFileSync(fx.statePath,before);
     expect(run(fx).status).not.toBe(0);
     expect(readFileSync(fx.statePath,"utf8")).toBe(before);
-    const result=run(fx,"--commit","abc123");
+    const result=run(fx,"--commit",fx.headSha.slice(0,12));
     if(conclusion==="failure") {
       expect(result.status).toBe(3);
       expect(readFileSync(fx.statePath,"utf8")).toBe(before);
@@ -131,14 +134,14 @@ test("verified deployment is idempotent and archives interrupted recovery notes"
  const fx=fixture();expect(run(fx).status).toBe(0);
  const before=readFileSync(fx.statePath,"utf8");const resume=resolve(fx.statePath,"../RESUME.md");writeFileSync(resume,"old recovery");
  expect(run(fx).status).toBe(0);expect(existsSync(resume)).toBe(false);
- expect(readFileSync(resume+".resolved-"+FULL_SHA.slice(0,12),"utf8")).toBe("old recovery");
+ expect(readFileSync(resume+".resolved-"+fx.headSha.slice(0,12),"utf8")).toBe("old recovery");
  expect(readFileSync(fx.statePath,"utf8")).toBe(before);
 });
 
 test("wait handles transient gh query and URL failures without requerying verified workflow",()=>{
  const fx=fixture();
  const queryCount=join(fx.root,"query-count");
- writeFileSync(join(fx.binDir,"gh"),`#!/usr/bin/env node\nconst fs=require("fs");const p=${JSON.stringify(queryCount)};const n=fs.existsSync(p)?Number(fs.readFileSync(p)):0;fs.writeFileSync(p,String(n+1));if(n===0){console.error("temporary network timeout");process.exit(1);}console.log(JSON.stringify([{databaseId:123,status:"completed",conclusion:"success",headSha:"${FULL_SHA}",url:"https://github.com/example/repo/actions/runs/123"}]));\n`);
+ writeFileSync(join(fx.binDir,"gh"),`#!/usr/bin/env node\nconst fs=require("fs");const p=${JSON.stringify(queryCount)};const n=fs.existsSync(p)?Number(fs.readFileSync(p)):0;fs.writeFileSync(p,String(n+1));if(n===0){console.error("temporary network timeout");process.exit(1);}console.log(JSON.stringify([{databaseId:123,status:"completed",conclusion:"success",headSha:"${fx.headSha}",url:"https://github.com/example/repo/actions/runs/123"}]));\n`);
  writeFileSync(fx.preload,"let n=0;globalThis.fetch=async(url)=>({ok:++n>1,status:n>1?200:503,url:String(url)});\n");
  const result=run(fx,"--wait","--timeout-seconds","5","--poll-seconds","0.05");
  expect(result.status,result.stderr).toBe(0);expect(readFileSync(queryCount,"utf8")).toBe("2");
